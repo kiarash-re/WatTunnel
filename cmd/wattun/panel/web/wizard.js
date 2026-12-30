@@ -73,7 +73,7 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
       test:st.v6&&st.localIPs.some(x=>x.family==='ipv6'),
       label:'Outbound IP',
       help:st.localIPs.length>1?'Single IP, priority failover, or load balance across outbound IPs of '+(multi?curHere():'this server')+'.':'Outbound local address for the carrier. Leave on Auto on single-IP servers.',
-      onChange:v=>{st.srcIP=v.src_ip;st.srcPool=v.src_pool;st.srcPoolMode=v.src_pool_mode;st.peerV4=v.peer_v4;st.peerV6=v.peer_v6}
+      onChange:v=>{const had=st.srcPool.length>=2;st.srcIP=v.src_ip;st.srcPool=v.src_pool;st.srcPoolMode=v.src_pool_mode;st.peerV4=v.peer_v4;st.peerV6=v.peer_v6;if((st.srcPool.length>=2)!==had)paintSix()}
     });
     srcIPB.replaceChildren(curSrcPicker.el)}
   function paintBindIP(){
@@ -88,7 +88,7 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
     const syncTag=()=>{const n=st.bind?st.bind.split(',').filter(Boolean).length:0;tag.textContent=n?n+(n===1?' IP':' IPs'):curBindPicker.defaultLabel};
     syncTag();
     bindB.replaceChildren(h('details.mo',wasOpen||st.bind?{open:true}:null,h('summary',null,'User listen IPs ',tag),curBindPicker.el))}
-  function paintSix(){const via=vias.find(k=>k.host===st.via),ok=st.where==='both'&&curHost().ip6&&via&&via.res&&via.res.ip6&&!(st.how==='pick'&&V4.has(st.car));if(!ok)st.v6=false;
+  function paintSix(){const via=vias.find(k=>k.host===st.via),ok=st.where==='both'&&st.srcPool.length<2&&curHost().ip6&&via&&via.res&&via.res.ip6&&!(st.how==='pick'&&V4.has(st.car));if(!ok)st.v6=false;
     sixB.replaceChildren(...(ok?[h('div.set.sm',null,h('div',null,h('b',null,'IPv6 between the servers'),h('p',null,'Both servers have IPv6. If it does not connect, the tunnel uses IPv4.')),toggle('IPv6 between the servers',st.v6,v=>{st.v6=v;paintSrcIP()}))]:[]))}
   let ipSeq=0;
   function loadLocalIPs(){const seq=++ipSeq,e=curEntry();
