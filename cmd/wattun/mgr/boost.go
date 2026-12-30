@@ -7,8 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
 
 // Kernel boost & optional BBRv3 (XanMod LTS kernel) installer.
@@ -209,58 +210,7 @@ func sysctlGet(k string) string {
 
 // parseBBRVersion returns 3 when BBRv3 is detected, 1 for BBRv1, or 0 if unknown.
 func parseBBRVersion(modinfoOut, sysModuleVer, kernelRelease string) int {
-	if v := parseMajorVersion(extractModinfoField(modinfoOut, "version")); v > 0 {
-		if v >= 3 {
-			return 3
-		}
-		return v
-	}
-	if v := parseMajorVersion(sysModuleVer); v > 0 {
-		if v >= 3 {
-			return 3
-		}
-		return v
-	}
-	// XanMod 6.x+ kernels compile BBRv3 in (CONFIG_TCP_CONG_BBR=y) even when
-	// modinfo has no separate .ko module version line.
-	rel := strings.ToLower(strings.TrimSpace(kernelRelease))
-	if strings.Contains(rel, "xanmod") && parseMajorVersion(rel) >= 6 {
-		return 3
-	}
-	if strings.TrimSpace(modinfoOut) != "" {
-		return 1
-	}
-	return 0
-}
-
-func extractModinfoField(out, field string) string {
-	prefix := strings.ToLower(field) + ":"
-	for _, line := range strings.Split(out, "\n") {
-		l := strings.TrimSpace(line)
-		if strings.HasPrefix(strings.ToLower(l), prefix) {
-			return strings.TrimSpace(l[len(prefix):])
-		}
-	}
-	return ""
-}
-
-func parseMajorVersion(s string) int {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0
-	}
-	end := 0
-	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
-		end++
-	}
-	if end == 0 {
-		return 0
-	}
-	v, err := strconv.Atoi(s[:end])
-	if err != nil {
-		return 0
-	}
-	return v
+	return sysutil.ParseBBRVersion(modinfoOut, sysModuleVer, kernelRelease)
 }
 
 func detectBBRVersion() int {
@@ -987,6 +937,7 @@ func boostApply() error {
 		}
 	}
 	boostQdisc()
+	sysutil.ResetBBRCache()
 	_ = bEnv.removeFile(boostOff())
 	Ok("Boost parameters written to " + boostSysctl() + " and applied.")
 	boostStatus(Stdout)
@@ -998,6 +949,7 @@ func boostUndo() {
 	_ = bEnv.mkdirAll(P.Conf, 0o700)
 	_ = bEnv.writeFile(boostOff(), nil, 0o600)
 	_ = bEnv.runCmd("sysctl", "--system")
+	sysutil.ResetBBRCache()
 	Ok("Removed " + boostSysctl() + " and reloaded system defaults.")
 	boostStatus(Stdout)
 }

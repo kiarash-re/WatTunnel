@@ -815,3 +815,24 @@ func TestMenuLinePairs(t *testing.T) {
 		t.Fatalf("menuLine: %q", got)
 	}
 }
+
+func TestHostLineBBRv3Badge(t *testing.T) {
+	homeTestHost(t)
+	orig := bbrStatusFn
+	t.Cleanup(func() { bbrStatusFn = orig })
+
+	bbrStatusFn = func() string { return "bbrv3" }
+	if got := hostLine(nil, map[string]*tunnelInfo{}); !strings.Contains(got, "· BBRv3 ·") {
+		t.Fatalf("hostLine with BBRv3 = %q, want '· BBRv3 ·'", got)
+	}
+
+	bbrStatusFn = func() string { return "bbr" }
+	if got := hostLine(nil, map[string]*tunnelInfo{}); strings.Contains(got, "BBRv3") {
+		t.Fatalf("hostLine with standard BBR = %q, must not show BBRv3", got)
+	}
+
+	bbrStatusFn = func() string { return "" }
+	if got := hostLine(nil, map[string]*tunnelInfo{}); strings.Contains(got, "BBRv3") {
+		t.Fatalf("hostLine without BBR = %q, must not show BBRv3", got)
+	}
+}

@@ -42,7 +42,7 @@ svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stro
 .main{padding:22px 24px 56px 12px;min-width:0}
 .head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px;min-height:52px}
 .head h1{font-size:26px;font-weight:500;letter-spacing:-.025em;line-height:1.2}
-.head p{color:var(--mut);margin-top:3px}.head .acts{display:flex;gap:8px}
+.head p{color:var(--mut);margin-top:3px}.head .acts{display:flex;align-items:center;gap:8px}
 /* bits */
 .btn{height:36px;padding:0 14px;border:0;border-radius:999px;background:var(--well);font-size:13px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;transition:background .15s,transform .2s var(--spring)}
 .btn:hover{background:var(--hover)}.btn:active{transform:scale(.97)}.btn.pri{background:var(--pri);color:var(--priT)}.btn.on-bg{background:var(--card)}.btn.red{color:var(--redT)}
@@ -237,7 +237,8 @@ button:hover>.i-restart{transform:rotate(120deg)}button:active>.i-restart{transf
 .bl{display:inline-block;transition:transform .2s var(--ease)}.btn.busy{pointer-events:none;opacity:.75}.on-bg{background:var(--card)}
 .lk{border:0;background:none;padding:0;color:var(--mut);font-size:13px;display:inline-flex;align-items:center;gap:7px;transition:color .15s}.lk:hover{color:var(--fg);text-decoration:underline;text-underline-offset:3px}
 .flr{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.flr .fl{margin:0}.nt .flr{margin-bottom:8px}
-.tag{font:500 11.5px var(--sans);font-style:normal;padding:2px 7px;border-radius:7px;background:var(--well);color:var(--mut);margin-left:7px;white-space:nowrap}.tag.new{color:var(--greenT);background:var(--greenB)}.tag.changed,.tag.secret{color:var(--orangeT);background:var(--orangeB)}
+.tag{font:500 11.5px var(--sans);font-style:normal;padding:2px 7px;border-radius:7px;background:var(--well);color:var(--mut);margin-left:7px;white-space:nowrap}.tag.new,.tag.bbr{color:var(--greenT);background:var(--greenB)}.ch h2 .tag.bbr{color:var(--greenT);font-weight:500}.tag.changed,.tag.secret{color:var(--orangeT);background:var(--orangeB)}
+.tg-pill{border:0;height:28px;padding:0 11px;font-size:12.5px;transition:filter .15s}.tg-pill:hover{filter:brightness(1.12)}
 .note{display:flex;align-items:center;gap:13px;background:var(--well);border-radius:16px;padding:14px 16px;margin-top:14px;font-size:13.5px;animation:rise .4s var(--ease)}.note>div{min-width:0;flex:1}.note b{font-weight:500}.note p{color:var(--mut);overflow-wrap:anywhere}.note>.btn{background:var(--hover)}.note>.btn.pri{background:var(--pri)}.note.warn{background:var(--orangeB)}.note.warn>.i{color:var(--orange)}.note.bad{background:var(--redB)}.note.bad>.i{color:var(--red)}.note.mb{margin:0 0 12px}.tcard .note{margin:0;padding:9px 9px 9px 12px;border-radius:13px;font-size:12.5px}.tcard .note .btn{height:28px;padding:0 12px}
 .hollow{padding:46px 0;text-align:center}.sk{display:grid;gap:12px;padding:10px 0}.sk i{height:14px;border-radius:7px;background:linear-gradient(90deg,var(--well) 25%,var(--hover) 45%,var(--well) 65%) 0 0/300% 100%;animation:skm 1.6s linear infinite}.sk i:nth-child(2){width:72%}.sk i:nth-child(3){width:46%}@keyframes skm{from{background-position:120% 0}to{background-position:-60% 0}}
 #toast div.bad{background:var(--redB);color:var(--redT)}

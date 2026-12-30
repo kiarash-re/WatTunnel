@@ -23,12 +23,15 @@ type HostMetrics struct {
 	DiskPct float64
 	// bytes received and sent since boot by the interface with the default route; -1 = unknown
 	NetRx, NetTx float64
+	// BBR is "bbrv3", "bbr", or "" (cached read-only detection).
+	BBR string
 }
 
 // ReadHostMetrics reads uptime, load average, CPU count, memory, swap, root disk usage and the network counters.
 func ReadHostMetrics() HostMetrics {
 	h := readHostMetrics("/proc")
 	h.DiskPct = DiskUsedPct("/")
+	h.BBR = BBRStatus()
 	return h
 }
 

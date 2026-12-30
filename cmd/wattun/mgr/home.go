@@ -275,6 +275,8 @@ func listedTunnels() []string {
 	return out
 }
 
+var bbrStatusFn = sysutil.BBRStatus
+
 func hostLine(names []string, infos map[string]*tunnelInfo) string {
 	h, _ := os.Hostname()
 	parts := []string{h}
@@ -288,6 +290,9 @@ func hostLine(names []string, infos map[string]*tunnelInfo) string {
 		parts = append(parts, "Entry side")
 	case "mixed":
 		parts = append(parts, "both sides")
+	}
+	if bbrStatusFn() == "bbrv3" {
+		parts = append(parts, "BBRv3")
 	}
 	up := 0
 	for _, n := range names {
