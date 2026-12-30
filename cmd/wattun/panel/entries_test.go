@@ -1,0 +1,420 @@
+package panel
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
+)
+
+func TestEntrySingleCompatibility(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	w := httptest.NewRecorder()
+	s.apiOverview(w)
+	var got map[string]json.RawMessage
+	if json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got) != 9 {
+		t.Fatal(w.Body.String())
+	}
+	for _, k := range []string{"host", "tunnels", "kharej", "twofa", "watchdog", "alerts", "latest", "geo", "seq"} {
+		if got[k] == nil {
+			t.Fatal("missing", k)
+		}
+	}
+	if s.entries.live() != nil {
+		t.Fatal("unexpected peer stream")
+	}
+	if _, err := os.Stat(s.entries.file); !os.IsNotExist(err) {
+		t.Fatal("entry file created before pairing")
+	}
+	ck := signIn(t, s, "")
+	for _, path := range []string{"entries/add", "entries/token", "entries/revoke", "entries/missing/remove"} {
+		if v := do(s, "POST", api+path, "{}", xr, ck); v.Code != 403 {
+			t.Fatal(path, v.Code)
+		}
+	}
+	if w := do(s, "GET", api+"tunnels/t1/logs", "", map[string]string{"X-Entry": "missing"}, ck); w.Code != 404 {
+		t.Fatal("fell back to local tunnel")
+	}
+}
+
+func TestEntryMergeExits(t *testing.T) {
+	ips := []string{"203.0.113.1", "203.0.113.2"}
+	exit := func(id, host string, seen int64, value float64) Kharej {
+		return Kharej{Identity: id, Host: host, Online: true, Via: []string{"hidden", "same"}, Link: "hidden", Res: &Host{CPUPct: value}, Seen: seen}
+	}
+	a := exit("one", "alias.example.org", 10, 10)
+	a.Res.IP = ips[0]
+	b := exit("one", "other.example.org", 20, 70)
+	c := exit("", ips[0], 30, 80)
+	d := exit("two", ips[1], 11, 9)
+	views := []entryView{
+		{ID: "", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{a, d}}},
+		{ID: "b", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{b}}},
+		{ID: "c", Online: false, entrySnapshot: entrySnapshot{Kharej: []Kharej{c}}}}
+	got := mergeExits(views)
+	if len(got) != 2 || len(got[0].Routes) != 3 || len(got[1].Routes) != 1 || got[0].Res.CPUPct != 70 || got[1].Host != ips[1] {
+		t.Fatalf("%+v", got)
+	}
+	for i, r := range got[0].Routes {
+		if r.Entry != views[i].ID || !slices.Equal(r.Tunnels, []string{"same"}) || r.Online != views[i].Online {
+			t.Fatalf("%+v", r)
+		}
+	}
+	alias := exit("one", "second.example.org", 1, 3)
+	alias.Via = append(alias.Via, "other")
+	views[0].Kharej = append(views[0].Kharej, alias)
+	views[2].Kharej[0].Host = "alias.example.org"
+	if merged := mergeExits(views); len(merged) != 2 || len(merged[0].Routes) != 3 || !slices.Equal(merged[0].Routes[0].Tunnels, []string{"same", "other"}) {
+		t.Fatalf("alias handling: %+v", merged)
+	}
+	for _, tc := range []struct {
+		hostA, hostB, idA, idB string
+		want                   int
+	}{
+		{"[2001:db8::1]:123", "2001:db8:0::1", "", "", 1},
+		{"A.Example.org.", "a.example.org", "", "", 1},
+		{ips[0], ips[0], "one", "two", 2},
+		{ips[0], ips[1], "", "", 2},
+		{"same", "same", "", "", 2},
+		{"10.0.0.1", "10.0.0.1", "", "", 2},
+	} {
+		views[0].Kharej = []Kharej{exit(tc.idA, tc.hostA, 1, 1)}
+		views[1].Kharej = []Kharej{exit(tc.idB, tc.hostB, 2, 2)}
+		if n := len(mergeExits(views[:2])); n != tc.want {
+			t.Errorf("%+v got %d", tc, n)
+		}
+	}
+}
+
+type entryBE struct {
+	fakeBE
+	mu    sync.Mutex
+	calls []string
+}
+
+func (b *entryBE) record(v string)        { b.mu.Lock(); defer b.mu.Unlock(); b.calls = append(b.calls, v) }
+func (b *entryBE) Unit(n, a string) error { b.record(a + " " + n); return nil }
+func (b *entryBE) SetPorts(n string, p []string) error {
+	b.record(n + " " + strings.Join(p, ","))
+	return nil
+}
+func (b *entryBE) Logs(n string, count int) []string {
+	return []string{fmt.Sprintf("peer %s %d", n, count)}
+}
+func (b *entryBE) ManagerArgv(args ...string) []string {
+	b.record(args[0])
+	return []string{os.Args[0], "-test.run=TestHelperNothing"}
+}
+
+func TestEntryTLSAndTunnelProxy(t *testing.T) {
+	primary, config := newTestServer(t, "")
+	peer, _ := newTestServer(t, "")
+	be := &entryBE{}
+	peer.be = be
+	peer.kh = []Kharej{{Host: "203.0.113.77", Via: []string{"t1"}, Online: true}}
+	primary.kh = peer.kh
+	peer.sample(time.Now())
+	peer.al.set("disk", "disk", "disk full", true, 0, time.Now())
+	var mu sync.Mutex
+	var last string
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "correct horse") || strings.Contains(string(b), "otp-secret") || r.Header.Get("Cookie") != "" {
+			t.Error("forwarded local credentials")
+		}
+		mu.Lock()
+		last = string(b)
+		mu.Unlock()
+		r.Body = io.NopCloser(strings.NewReader(string(b)))
+		peer.ServeHTTP(w, r)
+	}))
+	ts.TLS = &tls.Config{GetCertificate: peer.panelCertificate}
+	ts.StartTLS()
+	defer ts.Close()
+	peer.certs.cert = &ts.TLS.Certificates[0]
+	pc, sc := signIn(t, primary, ""), signIn(t, peer, "")
+	const pass = `"password":"correct horse battery"`
+	address := strings.TrimPrefix(ts.URL, "https://")
+	v := do(peer, "POST", api+"entries/token", fmt.Sprintf(`{%s,"address":%q}`, pass, address), xr, sc)
+	var token struct{ Token string }
+	if json.Unmarshal(v.Body.Bytes(), &token) != nil || v.Code != 200 {
+		t.Fatal(v.Code, v.Body)
+	}
+	inv, ok := parseInvite(token.Token)
+	if !ok {
+		t.Fatal("invalid invitation")
+	}
+	data, _ := base64.RawURLEncoding.DecodeString(inv.Ticket)
+	if strings.Contains(string(data), "watp1:") {
+		t.Fatal("cleartext credential")
+	}
+	bad := entryPeer{entryAddress: inv.entryAddress}
+	bad.Pin = strings.Repeat("0", 64)
+	if _, err := primary.entries.rpc(context.Background(), bad, "scepter.hello", map[string]any{"ticket": inv.Ticket}); err == nil {
+		t.Fatal("accepted wrong TLS key")
+	}
+	add := fmt.Sprintf(`{%s,"label":"north","token":%q}`, pass, token.Token)
+	if w := do(primary, "POST", api+"entries/add", add, xr, pc); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := do(primary, "POST", api+"entries/add", add, xr, pc); w.Code != 502 {
+		t.Fatal("reused invitation", w.Code)
+	}
+	p, ok := primary.entries.peer(inv.ID)
+	if !ok || p.Label != "north" {
+		t.Fatal("not paired")
+	}
+	for _, s := range []*Server{primary, peer} {
+		fi, err := os.Stat(s.entries.file)
+		if err != nil || fi.Mode().Perm() != 0600 {
+			t.Fatal("storage permissions", err)
+		}
+	}
+	restored := New(config, fakeBE{}, primary.dataDir)
+	restored.kh = primary.kh
+	if got, ok := restored.entries.peer(p.ID); !ok || got != p {
+		t.Fatal("pair lost on restart")
+	}
+	var reload entries
+	reload.load(peer.dataDir)
+	if reload.identity == nil || !slices.Equal(reload.identity.Certificate[0], peer.entries.identity.Certificate[0]) {
+		t.Fatal("entry key lost on restart")
+	}
+	if reload.config.Incoming != p.Claim || reload.config.Invite != nil {
+		t.Fatal("claim not persisted")
+	}
+	restored.refreshEntry(p, true)
+	w := do(restored, "GET", api+"overview", "", nil, pc)
+	var o panelOverview
+	if json.Unmarshal(w.Body.Bytes(), &o) != nil || len(o.Entries) != 2 || !o.Entries[1].Online || len(o.Entries[1].Watchdog) != 1 || len(o.Entries[1].Alerts) != 1 || len(o.Exits) != 1 || len(o.Exits[0].Routes) != 2 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "watp1:") || strings.Contains(w.Body.String(), inv.Ticket) {
+		t.Fatal("leaked secret in overview")
+	}
+	rows := restored.entries.live()[p.ID]
+	if len(rows) != 1 || rows[0].Name != "t1" || !rows[0].Alive {
+		t.Fatalf("bad live rows %+v", rows)
+	}
+	ch := restored.hub.sub()
+	defer restored.hub.unsub(ch)
+	restored.publishLive(time.Now(), []*liveRow{{Name: "t1", Down: 99}})
+	var frame struct {
+		Tunnels []liveRow
+		Entries map[string][]liveRow
+	}
+	if json.Unmarshal(<-ch, &frame) != nil || len(frame.Tunnels) != 1 || frame.Tunnels[0].Down != 99 || len(frame.Entries[p.ID]) != 1 {
+		t.Fatal("bad SSE", frame)
+	}
+	hdr := map[string]string{"X-Requested-With": "panel", "X-Entry": p.ID}
+	call := func(method, path, body string, status int) string {
+		t.Helper()
+		w := do(restored, method, api+path, body, hdr, pc)
+		if w.Code != status {
+			t.Fatalf("%s got %d want %d %s", path, w.Code, status, w.Body)
+		}
+		return w.Body.String()
+	}
+	if got := call("GET", "tunnels/t1/logs?n=12", "", 200); !strings.Contains(got, "peer t1 12") {
+		t.Fatal(got)
+	}
+	call("GET", "tunnels/unknown/logs", "", 404)
+	call("GET", "settings", "", 404)
+	call("POST", "entries/revoke", `{`+pass+`}`, 404)
+	call("POST", "tunnels/t1/delete", "{}", 403)
+	call("GET", "tunnels/t1/settings", "", 200)
+	call("PUT", "tunnels/t1/ports", `{"ports":["8443"],"password":"correct horse battery"}`, 200)
+	for _, verb := range []string{"start", "stop", "restart"} {
+		call("POST", "tunnels/t1/"+verb, `{"confirm":"t1"}`, 200)
+	}
+	for _, item := range [][2]string{
+		{"new", `{"where":"here","name":"new1","token":"wat1:abc","map":"443"}`},
+		{"tunnels/t1/speedtest", `{}`},
+		{"tunnels/t1/delete", `{` + pass + `,"Code":"otp-secret","confirm":"t1"}`},
+	} {
+		var j struct{ Job string }
+		result := call("POST", item[0], item[1], 200)
+		if json.Unmarshal([]byte(result), &j) != nil || j.Job == "" {
+			t.Fatal(result)
+		}
+		call("GET", "jobs/"+j.Job, "", 200)
+	}
+	be.mu.Lock()
+	calls := slices.Clone(be.calls)
+	be.mu.Unlock()
+	if !slices.Equal(calls, []string{"t1 8443", "start t1", "stop t1", "restart t1", "iran", "delete"}) {
+		t.Fatal(calls)
+	}
+	mu.Lock()
+	raw := []byte(last)
+	mu.Unlock()
+	var req wat.ScepterRequest
+	if json.Unmarshal(raw, &req) != nil {
+		t.Fatal("bad envelope")
+	}
+	pair, _ := wat.ParsePairingLine(p.Claim)
+	replay := httptest.NewRequest("POST", "https://"+p.Address+"/"+p.ID+"/", strings.NewReader(string(raw)))
+	replay.Header.Set("Authorization", "Bearer "+entryProof(pair, raw))
+	rec := httptest.NewRecorder()
+	peer.ServeHTTP(rec, replay)
+	if rec.Code != 404 {
+		t.Fatal("accepted replay")
+	}
+	if _, err := restored.entries.rpc(context.Background(), p, "entry.call", map[string]any{"method": "GET", "path": "settings"}); err == nil {
+		t.Fatal("peer accepted forbidden command")
+	}
+	if v := do(peer, "POST", api+"entries/revoke", `{`+pass+`}`, xr, sc); v.Code != 200 {
+		t.Fatal(v.Body)
+	}
+	call("GET", "tunnels/t1/logs", "", 502)
+	restored.refreshEntry(p, true)
+	if len(restored.entries.live()) != 0 {
+		t.Fatal("stale live rates")
+	}
+	if v := do(restored, "POST", api+"entries/"+p.ID+"/remove", `{`+pass+`}`, xr, pc); v.Code != 200 {
+		t.Fatal(v.Body)
+	}
+	call("POST", "tunnels/t1/restart", "{}", 404)
+	again := New(config, fakeBE{}, primary.dataDir)
+	if _, ok := again.entries.peer(p.ID); ok {
+		t.Fatal("removed pairing revived")
+	}
+	audit, _ := os.ReadFile(filepath.Join(primary.dataDir, "audit.jsonl"))
+	if strings.Contains(string(audit), "wate1:") || strings.Contains(string(audit), "watp1:") {
+		t.Fatal("credential in audit")
+	}
+}
+
+func TestEntryInvitationValidation(t *testing.T) {
+	for _, tok := range []string{"", "wat1:token", "wate1:", "wate1:" + strings.Repeat("A", 2049)} {
+		if _, ok := parseInvite(tok); ok {
+			t.Fatal("invalid invitation accepted")
+		}
+	}
+	s, _ := newTestServer(t, "")
+	ts := httptest.NewTLSServer(s)
+	defer ts.Close()
+	s.certs.cert = &ts.TLS.Certificates[0]
+	ck := signIn(t, s, "")
+	w := do(s, "POST", api+"entries/token", `{"address":"[2001:db8::1]:8443","password":"correct horse battery"}`, xr, ck)
+	var j struct{ Token string }
+	if json.Unmarshal(w.Body.Bytes(), &j) != nil {
+		t.Fatal(w.Body)
+	}
+	inv, ok := parseInvite(j.Token)
+	if !ok {
+		t.Fatal(w.Body)
+	}
+	if r := do(s, "POST", api+"entries/add", fmt.Sprintf(`{"password":"correct horse battery","label":"self","token":%q}`, j.Token), xr, ck); r.Code != 409 {
+		t.Fatal("self pairing", r.Code)
+	}
+	for _, addr := range []string{"127.0.0.1:0", "127.0.0.1:8443/other", "[fe80::1%eth0]:443", "invalid.example:443", "0.0.0.0:443"} {
+		bad := inv
+		bad.Address = addr
+		raw, _ := json.Marshal(bad)
+		if _, ok := parseInvite("wate1:" + base64.RawURLEncoding.EncodeToString(raw)); ok {
+			t.Error("accepted address", addr)
+		}
+	}
+	e := &s.entries
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, _ := base64.RawURLEncoding.DecodeString(inv.Ticket)
+	b[len(b)-1] ^= 1
+	if _, ok := e.claim(base64.RawURLEncoding.EncodeToString(b)); ok {
+		t.Fatal("modified ticket accepted")
+	}
+	e.config.Until = time.Now().Add(-time.Minute).Unix()
+	if _, ok := e.claim(inv.Ticket); ok {
+		t.Fatal("expired ticket accepted")
+	}
+}
+
+func TestEntryRequestAuthentication(t *testing.T) {
+	p := &wat.PairingConfig{Ver: 1}
+	p.Caps, _ = wat.CapFromName("full")
+	var e entries
+	e.load(t.TempDir())
+	e.config = entryConfig{ID: "test", Incoming: p.Line()}
+	r := httptest.NewRequest("POST", "https://example.org/test/", nil)
+	q := wat.ScepterRequest{V: 1, ID: RandToken(18), TS: time.Now().Unix(), TTL: 60, Cmd: "entry.live"}
+	raw, _ := json.Marshal(q)
+	if _, ok := e.authorize(r, raw, q); ok {
+		t.Fatal("missing proof accepted")
+	}
+	r.Header.Set("Authorization", "Bearer "+entryProof(p, raw))
+	if _, ok := e.authorize(r, append(raw, ' '), q); ok {
+		t.Fatal("changed payload accepted")
+	}
+	if _, ok := e.authorize(r, raw, q); !ok {
+		t.Fatal("fresh proof refused")
+	}
+	if _, ok := e.authorize(r, raw, q); ok {
+		t.Fatal("replay accepted")
+	}
+	q.ID = RandToken(18)
+	q.TS -= 121
+	raw, _ = json.Marshal(q)
+	r.Header.Set("Authorization", "Bearer "+entryProof(p, raw))
+	if _, ok := e.authorize(r, raw, q); ok {
+		t.Fatal("expired proof accepted")
+	}
+}
+
+func TestMergeExitsEdgeCases(t *testing.T) {
+	if got := exitAddress("exit.example.com:8443"); got != "exit.example.com" {
+		t.Fatalf("exitAddress domain:port = %q, want exit.example.com", got)
+	}
+	if !entryRoute("schedule") || !entryRoute("audit") {
+		t.Fatal("schedule and audit must be allowed in entryRoute")
+	}
+	// 1. Same domain without Identity: primary online (has Res.IP) + peer offline (domain only) -> 1 card
+	exits := mergeExits([]entryView{
+		{ID: "local", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Host: "exit.example.com", Online: true, Seen: 100, Via: []string{"t1"}, Res: &Host{IP: "203.0.113.10"}},
+		}}},
+		{ID: "peer-1", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Host: "exit.example.com", Online: false, Via: []string{"t2"}},
+		}}},
+	})
+	if len(exits) != 1 || len(exits[0].Routes) != 2 {
+		t.Fatalf("domain online+offline split: got %d exits (%+v)", len(exits), exits)
+	}
+	// 2. Dual-stack IPv4+IPv6 without Identity -> 1 card
+	exits = mergeExits([]entryView{
+		{ID: "local", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Host: "203.0.113.10", Online: true, Seen: 100, Via: []string{"t1"}, Res: &Host{IP: "203.0.113.10", IP6: "2001:db8::10"}},
+		}}},
+		{ID: "peer-1", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Host: "2001:db8::10", Online: false, Via: []string{"t2"}},
+		}}},
+	})
+	if len(exits) != 1 || len(exits[0].Routes) != 2 {
+		t.Fatalf("dual-stack v4+v6 split: got %d exits (%+v)", len(exits), exits)
+	}
+	// 3. Cloned VPS images sharing identical /etc/machine-id but different public IPv4 -> 2 separate cards
+	exits = mergeExits([]entryView{
+		{ID: "local", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Identity: "cloned-id", Host: "198.51.100.1", Online: true, Seen: 100, Via: []string{"t1"}, Res: &Host{IP: "198.51.100.1"}},
+		}}},
+		{ID: "peer-1", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Identity: "cloned-id", Host: "203.0.113.2", Online: true, Seen: 100, Via: []string{"t2"}, Res: &Host{IP: "203.0.113.2"}},
+		}}},
+	})
+	if len(exits) != 2 {
+		t.Fatalf("cloned machine-id merged distinct exits: got %d exits (%+v)", len(exits), exits)
+	}
+}

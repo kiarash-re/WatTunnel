@@ -45,12 +45,14 @@ const product, productRepo = "WatTunnel", "https://github.com/JohnWatsoon/WatTun
 
 // Server is one running panel.
 type Server struct {
-	cfgMu   sync.Mutex
-	cfg     *Config
-	be      Backend
-	g       *guard
-	base    string // "/<secret>/"
-	dataDir string
+	entries     entries
+	entryActive atomic.Int64
+	cfgMu       sync.Mutex
+	cfg         *Config
+	be          Backend
+	g           *guard
+	base        string // "/<secret>/"
+	dataDir     string
 
 	liveMu  sync.Mutex
 	live    map[string]*liveRow
@@ -105,6 +107,7 @@ func New(cfg *Config, be Backend, dataDir string) *Server {
 	s := &Server{cfg: cfg, be: be, g: newGuard(), base: "/" + cfg.Path + "/", dataDir: dataDir,
 		live: map[string]*liveRow{}, last: map[string]lastStats{}, lossW: map[string][]lossMark{}, crash: map[string][]crashMark{}, hub: newHub(),
 		khWake: make(chan struct{}, 1), geoWake: make(chan struct{}, 1)}
+	s.entries.load(dataDir)
 	s.wd = newWatchdog(filepath.Join(dataDir, "outages.jsonl"))
 	s.jobs, s.certs, s.tr, s.al = newJobs(""), &certStore{}, newTraffic(dataDir), newAlerts(dataDir)
 	s.tg = newTelegramNotifier(s.sendTelegramWithSavedConfig)
@@ -154,11 +157,11 @@ func RunContext(ctx context.Context, file string, be Backend) error {
 		}
 		cfg.Save()
 	}
-	s.StartPollers()
+	s.startPollers(ctx)
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           s,
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: s.certs.get},
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: s.panelCertificate},
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		ErrorLog:          log.New(discard{}, "", 0), // TLS handshake noise from scanners
@@ -212,8 +215,15 @@ func (s *Server) conf() *Config {
 
 // StartPollers starts the live sampler, Kharej poller, Geo poller, and initial release check (they run until the process ends).
 func (s *Server) StartPollers() {
-	ctx := context.Background()
+	s.startPollers(context.Background())
+}
+
+func (s *Server) startPollers(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	_ = s.be.Host() // kick off background public-IP resolution immediately so pollGeo has it right away
+	go s.pollEntries(ctx)
 	go s.pollLive(ctx)
 	go s.pollKharej(ctx)
 	go s.pollGeo(ctx)
@@ -259,16 +269,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	cfg := s.conf()
 	base := "/" + cfg.Path + "/"
-	if !allowed(cfg.Allow, ip) {
+	if !allowed(cfg.Allow, ip) || s.g.banned(ip) {
 		notFound(w, r)
 		return
 	}
-	if r.URL.Path == strings.TrimSuffix(base, "/") && !s.g.banned(ip) {
+	if r.URL.Path == strings.TrimSuffix(base, "/") {
 		http.Redirect(w, r, base, http.StatusFound)
 		return
 	}
-	if !strings.HasPrefix(r.URL.Path, base) || s.g.banned(ip) {
-		notFound(w, r)
+	if !strings.HasPrefix(r.URL.Path, base) {
+		s.entryRPC(w, r, ip)
 		return
 	}
 	h := w.Header()
@@ -591,24 +601,6 @@ func validUsername(u string) bool {
 	return true
 }
 
-func (s *Server) apiOverview(w http.ResponseWriter) {
-	s.khMu.Lock()
-	kh := s.kh
-	s.khMu.Unlock()
-	if kh == nil {
-		kh = []Kharej{}
-	}
-	tun := s.be.Tunnels()
-	if tun == nil {
-		tun = []Tunnel{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"host": s.be.Host(), "tunnels": tun, "kharej": kh, "twofa": s.conf().TOTP != "",
-		"watchdog": s.wd.summary(tunnelNames(tun), time.Now()), "alerts": s.al.list(), "latest": s.latestVersion(), "geo": s.geoAll(),
-		"seq": s.ovSeq.Load(),
-	})
-}
-
 func tunnelNames(t []Tunnel) []string {
 	out := make([]string, len(t))
 	for i, x := range t {
@@ -665,7 +657,7 @@ func (s *Server) pollLive(ctx context.Context) {
 	for {
 		s.sample(time.Now())
 		every := time.Second
-		if s.hub.count() == 0 {
+		if s.hub.count() == 0 && time.Now().Unix()-s.entryActive.Load() > 10 {
 			every = 5 * time.Second
 		}
 		select {
@@ -776,7 +768,11 @@ func (s *Server) sample(now time.Time) {
 
 func (s *Server) publishLive(at time.Time, rows []*liveRow) {
 	if s.hub.count() > 0 {
-		b, _ := json.Marshal(map[string]any{"t": at.Unix(), "ov_seq": s.ovSeq.Load(), "tunnels": rows})
+		frame := map[string]any{"t": at.Unix(), "ov_seq": s.ovSeq.Load(), "tunnels": rows}
+		if live := s.entries.live(); len(live) > 0 {
+			frame["entries"] = live
+		}
+		b, _ := json.Marshal(frame)
 		s.hub.publish(b)
 	}
 }
@@ -869,7 +865,7 @@ func (s *Server) pollKharej(ctx context.Context) {
 	for {
 		s.syncKharej()
 		every := 10 * time.Second
-		if s.hub.count() == 0 {
+		if s.hub.count() == 0 && time.Now().Unix()-s.entryActive.Load() > 10 {
 			every = 30 * time.Second
 		}
 		select {

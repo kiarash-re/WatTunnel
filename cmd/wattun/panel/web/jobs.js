@@ -1,7 +1,7 @@
 // Jobs: everything that takes a while runs on the server on its own. Any view can watch one, now or weeks later: the
 // log is parsed the same way for both.
 import {h,sv,ico,btn,tip,tb,spin,dlg,fx,odo,seg,small,card,head,copy,when,dur,pickOne,RM,sum,pillOf,onLeave,ask,nowS} from './ui.js';
-import {S,act,api,get,onJobs,running,jobDetail,jobTunnel,jobStarted,tun,enc,saveBlob,toastErr,usual,hooks,jobsKnown} from './store.js';
+import {S,entryHeaders,act,api,get,onJobs,running,jobDetail,jobTunnel,jobStarted,tun,enc,saveBlob,toastErr,usual,hooks,jobsKnown} from './store.js';
 import {dial} from './charts.js';
 import {go,redraw} from './app.js';
 import {newTunnel} from './wizard.js';
@@ -152,5 +152,5 @@ export function jobsPage(a){if(!jobsKnown()){onLeave(onJobs(()=>redraw()));retur
   get('schedule').then(x=>{if(!x)return;const at=t=>t?t<nowS()?'due now':new Date(t*1000).toLocaleDateString('en-US',{weekday:'short'})+' '+when(t).split(' ').pop():'off';sched.replaceChildren(...[['gauge','Speed test of every tunnel',x.speed,x.speed_every],['box','Backup of this server',x.backup,x.backup_every],['shield','Certificate renewal',x.cert]].map(([i,l,t,e])=>h('div.kv',null,h('span.kvi',null,ico(i),l),h('span.mut.n',null,at(t)))))});
   return[head('Jobs','Every test, update and backup is kept. Open one to see its result again.',seg([['all','All'],['speed','Speed tests'],['test','Carrier tests'],['tune','Tuning'],['other','Other'],['failed','Failed']],flt,k=>{flt=k;sel='';list.redo();cur='';show()},'Kind')),h('div.grid.top',null,h('div.c5.stack',null,h('section.card.jll',null,list),h('section.card',null,h('div.ch',null,h('h2',null,'Coming up',small('runs by itself')),btn('Schedules','',()=>go('settings/schedules'))),sched)),view)]}
 /* a file answer: the password check first, then the browser saves it */
-export async function download(path,body){let r;try{r=await fetch('api/'+path,{method:'POST',headers:{'X-Requested-With':'panel','Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)})}catch(e){return toastErr('No answer from the server.')}
+export async function download(path,body){let r;try{r=await fetch('api/'+path,{method:'POST',headers:{...entryHeaders(path),'X-Requested-With':'panel','Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)})}catch(e){return toastErr('No answer from the server.')}
   if(!r.ok){let j={};try{j=await r.json()}catch(e){}return toastErr(j.error||'Failed ('+r.status+')')}const m=/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition')||'');saveBlob(await r.blob(),m?m[1]:'download')}

@@ -3899,6 +3899,46 @@ install; non-interactive installs turn it on only with `WAT_PANEL=1` (add `WAT_P
 domain). An update never turns it on or off; it
 restarts a running panel so it serves the new binary. Uninstall removes the unit and its data.
 
+### Managing several Entry servers from one panel
+
+Run this version of the panel on each Entry. Choose one as the primary.
+The primary needs direct access to the HTTPS panel port of each peer, including through
+the peer’s panel IP allowlist. Use a domestic route that stays available when international
+links fail. No shared database, relay, new listener or access to an Exit is required for pairing.
+
+1. On the peer, open **Servers → More for this server → Make an entry token**.
+   Enter the IP and panel port reachable from the primary. Copy the private, single-use
+   token. It expires in ten minutes.
+2. On the primary, open **Servers → More for this server → Add an entry server**.
+   Give it a unique name and paste the token. Once paired, the Servers page has an
+   **Add an entry server** button and an **Entry pairing** menu.
+3. **Overview** combines live rates, alerts and 24-hour uptime. **Servers** shows
+   each Entry and one card per Exit. Choose a tunnel directly, or select an Entry on
+   **Tunnels** before creating one. Changing Entry also changes which jobs, logs and
+   traffic history you see. Account settings belong to the primary panel.
+4. Remove a peer from its card to forget it locally, including while offline. On the
+   peer, **Revoke entry access** invalidates outstanding tokens and the primary’s
+   credential. Neither action stops tunnels. Pair again after changing the peer’s IP,
+   port or dedicated Entry TLS key. Browser certificate renewal leaves the Entry key intact.
+   Claiming a new token replaces the previous primary.
+
+The Entry link uses Scepter request and response envelopes over TLS 1.3 on the existing
+panel listener. The token pins the peer’s public key and carries an XChaCha20-Poly1305
+ticket only the peer can open. A successful `scepter.hello` exchanges the ticket for a
+private `watp1` credential. Keep the mode-0600 `entries.json` in the panel data directory
+and the separate `entry.key` private. Keep both server clocks within one minute of each
+other. Each request has a fresh ID and keyed proof. The primary enforces the browser session and reauthentication
+tiers and never forwards login credentials. The peer runs the existing tunnel and Exit
+handlers locally, using its own Exit pairing capabilities. Peers do not forward requests
+to other Entries. A paired primary is trusted to manage and delete tunnels.
+
+New Exits report a scoped machine fingerprint in the Scepter hello. For older Exits,
+the panel uses the reported public IP or a normalized public dial address. It keeps
+distinct fingerprints separate even behind a shared address. With older Exits on a
+shared public IP, that address alone may be ambiguous. The freshest reachable host
+reading supplies the gauges once. An unreachable Entry retains its last known inventory
+in memory and contributes no live traffic.
+
 ### Commands
 
 | Command | What it does |

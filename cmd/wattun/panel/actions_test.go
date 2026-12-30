@@ -95,11 +95,11 @@ func TestRouteTable(t *testing.T) {
 	// owner 2026-11-28: only deleting (and restore, panel access) asks for the password again
 	for _, r := range routes {
 		if k := r.method + " " + r.pattern; r.tier == tierFull && !map[string]bool{"POST tunnels/*/delete": true,
-			"POST kharej/*/delete": true, "POST kharej/*/remove": true, "POST restore": true, "PUT settings/panel": true}[k] {
+			"POST kharej/*/delete": true, "POST kharej/*/remove": true, "POST entries/add": true, "POST entries/token": true, "POST entries/*/remove": true, "POST entries/revoke": true, "POST restore": true, "PUT settings/panel": true}[k] {
 			t.Fatalf("%s must not ask for the password", k)
 		}
 	}
-	for _, must := range []string{"POST tunnels/*/delete", "POST kharej/*/delete", "POST kharej/*/remove", "POST restore", "PUT settings/panel"} {
+	for _, must := range []string{"POST entries/add", "POST entries/token", "POST entries/*/remove", "POST entries/revoke", "POST tunnels/*/delete", "POST kharej/*/delete", "POST kharej/*/remove", "POST restore", "PUT settings/panel"} {
 		found := false
 		for _, r := range routes {
 			if r.method+" "+r.pattern == must && r.tier == tierFull {
