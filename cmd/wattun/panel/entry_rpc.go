@@ -156,7 +156,7 @@ func (s *Server) entryRPC(w http.ResponseWriter, r *http.Request, ip string) {
 // enrollment and recursive forwarding are never available over this link.
 func entryRoute(pattern string) bool {
 	switch pattern {
-	case "new", "bulk", "kharej-add", "jobs", "jobs/*", "jobs/*/ctl", "traffic", "traffic.csv", "throughput", "uptime", "speedtests", "hosts", "procs", "alerts":
+	case "new", "bulk", "kharej-add", "jobs", "jobs/*", "jobs/*/ctl", "traffic", "traffic.csv", "throughput", "uptime", "speedtests", "hosts", "procs", "alerts", "schedule", "audit":
 		return true
 	}
 	return strings.HasPrefix(pattern, "tunnels/*/") || strings.HasPrefix(pattern, "kharej/*/")

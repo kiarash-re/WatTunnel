@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -116,7 +117,7 @@ func (s *Server) refreshEntry(p entryPeer, force bool) {
 	e.mu.Lock()
 	x := e.cache[p.ID]
 	full := force || !x.online || time.Since(x.full) >= 10*time.Second
-	if x.busy || !slices.Contains(e.config.Peers, p) || (!force && s.hub.count() == 0 && time.Since(x.full) < 30*time.Second) {
+	if x.busy || !slices.Contains(e.config.Peers, p) || (!force && !x.online && time.Since(x.full) < 10*time.Second) || (!force && s.hub.count() == 0 && time.Since(x.full) < 30*time.Second) {
 		e.mu.Unlock()
 		return
 	}
@@ -179,6 +180,8 @@ func exitAddress(host string) string {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if ap, err := netip.ParseAddrPort(host); err == nil {
 		host = ap.Addr().String()
+	} else if h, _, err := net.SplitHostPort(host); err == nil {
+		host = strings.TrimSuffix(h, ".")
 	}
 	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
 		ip = ip.Unmap()
@@ -189,6 +192,16 @@ func exitAddress(host string) string {
 	}
 	if domainRe.MatchString(host) {
 		return host
+	}
+	return ""
+}
+
+func exitPublicIPv4(raw string) string {
+	if ip, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(raw), "[]")); err == nil {
+		ip = ip.Unmap()
+		if ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+			return ip.String()
+		}
 	}
 	return ""
 }
@@ -211,12 +224,33 @@ func exitAliases(k Kharej) []string {
 }
 
 func mergeExits(entries []entryView) []sharedExit {
+	// Cloned VPS images can share /etc/machine-id. If the same Identity
+	// reports two different public IPv4 addresses, treat it as ambiguous
+	// and fall back to address/alias matching instead of merging distinct hosts.
+	idIPv4 := map[string]string{}
+	ambiguousID := map[string]bool{}
+	for _, v := range entries {
+		for _, k := range v.Kharej {
+			if k.Identity == "" || k.Res == nil {
+				continue
+			}
+			v4 := exitPublicIPv4(k.Res.IP)
+			if v4 == "" {
+				continue
+			}
+			if prev, ok := idIPv4[k.Identity]; ok && prev != v4 {
+				ambiguousID[k.Identity] = true
+			} else {
+				idIPv4[k.Identity] = v4
+			}
+		}
+	}
 	// Only bridge an older/offline report to a fingerprint when that
 	// address identifies exactly one machine (two hosts may share a NAT).
 	ids := map[string]string{}
 	for _, v := range entries {
 		for _, k := range v.Kharej {
-			if k.Identity == "" {
+			if k.Identity == "" || ambiguousID[k.Identity] {
 				continue
 			}
 			for _, a := range exitAliases(k) {
@@ -230,10 +264,14 @@ func mergeExits(entries []entryView) []sharedExit {
 	}
 	var out []sharedExit
 	byID := map[string]int{}
+	byAlias := map[string]int{}
 	for _, v := range entries {
 		for _, k := range v.Kharej {
 			aliases := exitAliases(k)
 			id := k.Identity
+			if ambiguousID[id] {
+				id = ""
+			}
 			if id == "" {
 				for _, a := range aliases {
 					if ids[a] == "" {
@@ -246,19 +284,32 @@ func mergeExits(entries []entryView) []sharedExit {
 					id = ids[a]
 				}
 			}
-			key := "id:" + id
-			if id == "" {
-				if len(aliases) > 0 {
-					key = "address:" + aliases[0]
-				} else {
-					key = "local:" + v.ID + "/" + k.Host
+			i, ok := -1, false
+			if id != "" {
+				i, ok = byID["id:"+id]
+			} else if len(aliases) > 0 {
+				for _, a := range aliases {
+					if idx, hit := byAlias[a]; hit {
+						i, ok = idx, true
+						break
+					}
 				}
+			} else {
+				i, ok = byID["local:"+v.ID+"/"+k.Host]
 			}
-			i, ok := byID[key]
 			if !ok {
 				i = len(out)
-				byID[key] = i
+				if id != "" {
+					byID["id:"+id] = i
+				} else if len(aliases) == 0 {
+					byID["local:"+v.ID+"/"+k.Host] = i
+				}
 				out = append(out, sharedExit{Host: k.Host})
+			}
+			for _, a := range aliases {
+				if _, exists := byAlias[a]; !exists {
+					byAlias[a] = i
+				}
 			}
 			x := &out[i]
 			online := v.Online && k.Online

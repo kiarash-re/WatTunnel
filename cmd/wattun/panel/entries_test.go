@@ -373,3 +373,48 @@ func TestEntryRequestAuthentication(t *testing.T) {
 		t.Fatal("expired proof accepted")
 	}
 }
+
+func TestMergeExitsEdgeCases(t *testing.T) {
+	if got := exitAddress("exit.example.com:8443"); got != "exit.example.com" {
+		t.Fatalf("exitAddress domain:port = %q, want exit.example.com", got)
+	}
+	if !entryRoute("schedule") || !entryRoute("audit") {
+		t.Fatal("schedule and audit must be allowed in entryRoute")
+	}
+	// 1. Same domain without Identity: primary online (has Res.IP) + peer offline (domain only) -> 1 card
+	exits := mergeExits([]entryView{
+		{ID: "local", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Host: "exit.example.com", Online: true, Seen: 100, Via: []string{"t1"}, Res: &Host{IP: "203.0.113.10"}},
+		}}},
+		{ID: "peer-1", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Host: "exit.example.com", Online: false, Via: []string{"t2"}},
+		}}},
+	})
+	if len(exits) != 1 || len(exits[0].Routes) != 2 {
+		t.Fatalf("domain online+offline split: got %d exits (%+v)", len(exits), exits)
+	}
+	// 2. Dual-stack IPv4+IPv6 without Identity -> 1 card
+	exits = mergeExits([]entryView{
+		{ID: "local", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Host: "203.0.113.10", Online: true, Seen: 100, Via: []string{"t1"}, Res: &Host{IP: "203.0.113.10", IP6: "2001:db8::10"}},
+		}}},
+		{ID: "peer-1", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Host: "2001:db8::10", Online: false, Via: []string{"t2"}},
+		}}},
+	})
+	if len(exits) != 1 || len(exits[0].Routes) != 2 {
+		t.Fatalf("dual-stack v4+v6 split: got %d exits (%+v)", len(exits), exits)
+	}
+	// 3. Cloned VPS images sharing identical /etc/machine-id but different public IPv4 -> 2 separate cards
+	exits = mergeExits([]entryView{
+		{ID: "local", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Identity: "cloned-id", Host: "198.51.100.1", Online: true, Seen: 100, Via: []string{"t1"}, Res: &Host{IP: "198.51.100.1"}},
+		}}},
+		{ID: "peer-1", Online: true, entrySnapshot: entrySnapshot{Kharej: []Kharej{
+			{Identity: "cloned-id", Host: "203.0.113.2", Online: true, Seen: 100, Via: []string{"t2"}, Res: &Host{IP: "203.0.113.2"}},
+		}}},
+	})
+	if len(exits) != 2 {
+		t.Fatalf("cloned machine-id merged distinct exits: got %d exits (%+v)", len(exits), exits)
+	}
+}
