@@ -43,7 +43,7 @@ function exitCard(cls){const K=S.ov.kharej;if(!K.length)return card(cls,'Exit se
 function hereCard(cls){const o=S.ov.host,L=latest(),bk=h('span.n',null,'–');if(!entryID)get('backups').then(j=>{const b=j&&j.backups&&j.backups[0];bk.textContent=b?when(b.t):'never'});const up=h('span.n');live(()=>up.textContent='up '+dur(S.ov.host.uptime_s));
   return card(cls,'This server',up,serverName(S.ov.label,hereName()),hostBars(()=>S.ov.host),h('div.mt',null,h('div.kv',null,h('span',null,'Version'),h('span.n',null,o.version+(L&&newer(L,o.version)?', '+L+' is out':', newest'),bbrTag(o.bbr))),!entryID&&h('div.kv',null,h('span',null,'Last backup'),bk),h('div.kv',null,h('span',null,entryID?'Primary two-step sign-in':'Two-step sign-in'),S.ov.twofa?h('span',null,'on'):btn('Turn on','',()=>go('settings/account')))))}
 export function overviewPage(view){
-  if(S.ov.entries&&view!=='entry')return allOverview();
+  if(S.ov.entries&&S.fleetScope!==false&&view!=='entry')return allOverview();
   if(entryID&&!S.ov.online)return [head('Overview',S.ov.label+' is unreachable. Waiting to reconnect.')];
   const T=tunnels(),kh=S.ov.host.role==='kharej';
   if(!T.length)return[head('Overview',kh?'This is an exit server. Its tunnels are made from the entry server.':'Nothing runs here yet.',tgPill()),h('div.grid',null,kh?pairCard('c8'):h('div.c8.stack',null,empty()),h('div.c4.stack',null,hereCard(''),needCard('')))];

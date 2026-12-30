@@ -1,6 +1,6 @@
 // Network views share the native cards, live chart, ribbons and dialogs.
 // Actions on a tunnel always open the owning Entry, even for namesakes.
-import {h,btn,ib,menu,head,card,small,live,part,pillOf,pickOne,info,ask,toast,rate,mb,when,copy} from './ui.js';
+import {h,btn,ib,menu,head,card,small,serverName,live,part,pillOf,pickOne,info,ask,toast,rate,mb,dur,when,copy} from './ui.js';
 import {S,api,act,entryID,switchEntry,loadOverview,fleetRows,fleetVersions,cityOf,exitLabel,toastErr} from './store.js';
 import {ribbons} from './charts.js';
 import {plot} from './plot.js';
@@ -13,18 +13,27 @@ const entries=()=>S.ov.entries||[];
 const entry=id=>entries().find(e=>e.id===id);
 const open=(e,page)=>switchEntry(e.id,page);
 const status=on=>pillOf(on?'up':'down',on?'Online':'Unreachable');
-const link=(label,fn)=>h('button.lk',{type:'button',onclick:fn},label);
+const count=(n,what)=>n+' '+what+(n===1?'':'s');
+const entryNames=e=>(e.tunnels||[]).map(t=>t.name);
+const exitName=k=>k.label||cityOf(k.host)||k.host;
+// The native dot display needs a pixel ratio to size its canvas.
+const nameplate=(label,fallback)=>globalThis.devicePixelRatio?serverName(label,fallback):serverName(label||fallback);
 function tunnelLinks(e,names){
-  const dots=names.map(()=>h('i.d'));
+  if(!names.length)return h('span.mut',null,'No tunnels');
+  const pills=names.map(n=>h('button.pill.off',{type:'button',css:{border:0,'max-width':'100%'},
+    onclick:()=>open(e,'tunnels/'+n)},h('i'),h('span',{css:{overflow:'hidden','text-overflow':'ellipsis'}},n)));
   live(()=>{
-    const rows=new Map(fleetRows(e).map(r=>[r.name,r]));
+    const current=entry(e.id),rows=new Map(fleetRows(current).map(r=>[r.name,r]));
     names.forEach((n,i)=>{
-      const r=rows.get(n),t=e.tunnels?.find(x=>x.name===n);
-      const state=!e.online||!r||!t?'Checking':!t.active?t.enabled?'Down':'Stopped':r.metrics&&!r.alive?'No link':'Up';
-      dots[i].style.color=state==='Up'?'var(--green)':state==='Down'||state==='No link'?'var(--red)':'var(--dim)';
-      dots[i].title=state})});
-  return h('span.vias',null,names.map((n,i)=>link([dots[i],n],()=>open(e,'tunnels/'+n))))}
-const list=(e,names)=>names.length?tunnelLinks(e,names):h('span.mut',null,'No tunnels');
+      const r=rows.get(n),t=current?.tunnels?.find(x=>x.name===n);
+      const state=!current?.online||!t?'Checking':!t.active?t.enabled?'Down':'Stopped':!r?'Checking':r.metrics&&!r.alive?'No link':'Up';
+      const cls=state==='Up'?'up':state==='Down'||state==='No link'?'down':'off';
+      const pill=pills[i];
+      if(pill.title===state)return;
+      pill.className='pill '+cls;
+      pill.title=state;
+      pill.setAttribute('aria-label',e.label+' · '+n+' · '+state)})});
+  return h('span.vias',null,pills)}
 
 async function invite(){
   const r=await act('entries/token',{title:'Make an entry pairing token?',full:true,ok:'Make token',
@@ -68,29 +77,52 @@ export function renameButton(kind,id,value){
       fields:[{k:'label',label:'Server name',value,ph:name,hint:'Up to 48 characters. '+hint}]});
     if(r)await loadOverview()})}
 
+function speed(online,read){
+  const v=h('b.n',null,'–');
+  if(online)live(()=>{v.textContent=rate(read())+' MB/s'});
+  return v}
+const entrySpeed=e=>speed(e.online,()=>fleetRows(e).reduce((sum,t)=>sum+t.down,0));
+function exitSpeed(k){
+  // Identical tunnel names on different entries are separate traffic.
+  const routes=k.routes.filter(r=>r.online).map(r=>[r.entry,new Set(r.tunnels)]);
+  return speed(k.online,()=>{
+    let sum=0;
+    for(const [id,names] of routes)
+      for(const t of fleetRows(entry(id)))if(names.has(t.name))sum+=t.down;
+    return sum})}
+const download=(on,value)=>h('div.lrow',null,h('span.mut.sm13',null,'Download'),h('div.ln'+(on?'':'.off')),value);
+
 function entryCard(e){
-  const t=e.tunnels||[],speed=h('span.n');
-  live(()=>{speed.textContent=e.online?rate(fleetRows(e).reduce((s,r)=>s+r.down,0))+' MB/s':'–'});
-  return card('c6.srv',[e.label,small(e.id?'Entry server':'Primary entry')],status(e.online),
-    h('p.mut.mb',null,[e.host.name,e.host.ip,e.host.version].filter(Boolean).join(' · '),bbrTag(e.host.bbr)),
-    e.online?hostBars(()=>entry(e.id)?.host):h('p.mut',null,e.seen?'Last seen '+when(e.seen):'Waiting for the first reading.'),
-    h('div.kv',null,'Download',speed),h('div.kv',null,'Tunnels',list(e,t.map(x=>x.name))),
+  const host=()=>entry(e.id)?.host,up=h('span.n'),ip=e.host?.ip||e.host?.ip6;
+  if(e.online)live(()=>{const t=host()?.uptime_s;up.textContent=t?(ip?' · ':'')+'up '+dur(t):''});
+  return card('c6.srv',[e.id?'Entry server':'Primary entry',small(e.host?.version),bbrTag(e.host?.bbr)],status(e.online),
+    h('div',null,nameplate(e.label,cityOf(e.host?.ip)||e.host?.name),h('p.mut.sm13',null,h('span.m',null,ip),up)),
+    download(e.online,entrySpeed(e)),
+    e.online?hostBars(host):h('p.mut',null,e.seen?'Last seen '+when(e.seen):'Waiting for the first reading.'),
+    h('div.kv',null,h('span',null,'Tunnels'),tunnelLinks(e,entryNames(e))),
     h('div.wb.end',null,e.online&&btn('Tunnels','',()=>open(e,'tunnels'),'route'),e.online&&btn('Manage','',()=>open(e,'servers/entry'),'gear'),
       renameButton('entry',e.id,e.label),e.id&&ib('trash','Remove '+e.label,()=>remove(e))))}
-function exitCard(k){
-  const speed=h('span.n');
-  live(()=>{
-    let sum=0;
-    for(const r of k.routes)if(r.online){
-      const names=new Set(r.tunnels);
-      for(const t of fleetRows(entry(r.entry)))if(names.has(t.name))sum+=t.down}
-    speed.textContent=k.online?rate(sum)+' MB/s':'–'});
-  return card('c6.srv.ex',[k.label||cityOf(k.host)||'Exit server',small(k.host),bbrTag(k.res&&k.res.bbr)],status(k.online),
-    k.version&&h('div.kv',null,'Version',h('span.n',null,k.version)),
-    k.res&&hostBars(()=>k.res),h('div.kv',null,'Download',speed),
-    k.routes.map(r=>{const e=entry(r.entry);return h('div.kv',null,
-      h('span',null,link(e.label,()=>open(e,'servers/entry/'+r.host)),!r.online&&' · unreachable'),list(e,r.tunnels))}),
-    h('div.wb.end',null,renameButton('exit',k.host,k.label||exitLabel(k.host)),k.routes.filter(r=>r.online).map(r=>btn('Manage via '+entry(r.entry).label,'',()=>switchEntry(r.entry,'servers/entry/'+r.host)))))}
+
+function manageExit(button,k){
+  const routes=k.routes.filter(r=>r.online),manage=r=>switchEntry(r.entry,'servers/entry/'+r.host);
+  if(!routes.length)return go('servers');
+  if(routes.length===1)return manage(routes[0]);
+  menu(button,routes.map(r=>['server','Manage via '+entry(r.entry).label,()=>manage(r)]))}
+function exitCard(k,index){
+  // The slot and its routes are keyed together, even when two exits share a dial host.
+  const host=()=>S.ov.exits?.[index]?.res;
+  const label=k.label||exitLabel(k.host);
+  return card('c6.srv.ex',['Exit server',bbrTag(k.res?.bbr)],status(k.online),
+    h('div',null,nameplate(label,cityOf(k.host)||k.host),
+      h('p.mut.sm13',null,h('span.m',null,k.host),k.version&&' · version '+k.version)),
+    download(k.online,exitSpeed(k)),k.res&&hostBars(host),
+    h('div.kts',null,k.routes.map(r=>{
+      const e=entry(r.entry);
+      return h('div.kv',null,h('span.lgn',{css:{'overflow-wrap':'anywhere'}},
+        h('i.d',{title:r.online?'Online':'Unreachable',css:{color:r.online?'var(--green)':'var(--red)'}}),e.label),
+        tunnelLinks(e,r.tunnels))})),
+    h('div.wb.end',null,k.routes.some(r=>r.online)&&btn('Manage','',ev=>manageExit(ev.currentTarget,k),'gear'),
+      renameButton('exit',k.host,label)))}
 export async function checkFleet(){
   const r=await act('entries/update-check');
   if(!r)return;
@@ -118,16 +150,26 @@ export async function addExitFleet(){
   if(bad.length===res.length)return toastErr(bad.map(x=>x.e.label+': '+(x.err||'failed')).join('; '));
   toast(bad.length?'Started on '+(res.length-bad.length)+' of '+res.length+' entries ('+bad.map(x=>x.e.label).join(', ')+' failed)':'Pairing started on '+res.length+' '+(res.length===1?'entry':'entries'),bad.length>0);
   loadOverview()}
+const section=(title,n)=>h('div.srv-sec.c12',null,h('span.fl',{css:{margin:0}},title),small(n));
+// Only card structure belongs in the keys. Gauges and tunnel status read the latest snapshot on each tick.
+const entryKey=e=>[e.label,e.online,e.online?0:e.seen,e.host?.name,e.host?.ip,e.host?.ip6,cityOf(e.host?.ip),
+  e.host?.version,e.host?.bbr,entryNames(e)];
+const exitKey=k=>[k.host,k.label,exitLabel(k.host),cityOf(k.host),k.online,k.version,!!k.res,k.res?.bbr,
+  k.routes.map(r=>[r.entry,entry(r.entry).label,r.host,r.online,r.tunnels])];
 export function allServers(){
-  const X=S.ov.exits||[],{latest,behind,manual}=fleetVersions(),n=behind.length;
-  const summary=entries().length+' entry servers · '+X.length+' exit servers'+
+  const E=entries(),X=S.ov.exits||[],{latest,behind,manual}=fleetVersions(),n=behind.length;
+  const summary=count(E.length,'entry server')+' · '+count(X.length,'exit server')+
     (latest?' · Latest version '+latest:'')+(n?' · '+n+' behind':'')+
     (manual.length?' · Update '+manual.join(', ')+' from the exit console.':'');
   return [head('Servers',summary,
     n>0&&btn('Update all','pri',updateFleet,'down'),btn('Check for updates','on-bg',checkFleet,'restart'),
-    btn('Add an entry server','on-bg',addEntry,'plus'),btn('Add an exit server',n?'on-bg':'pri',addExitFleet,'plus'),
+    btn('Add entry','on-bg',addEntry,'plus'),btn('Add exit',n?'on-bg':'pri',addExitFleet,'plus'),
     ib('more','Entry pairing',ev=>menu(ev.currentTarget,entryActions().slice(1)))),
-    h('div.grid',null,entries().map(e=>part('entry-'+e.id,[e.online,e.host,e.tunnels,e.label,e.online?0:e.seen],()=>entryCard(e))),X.map((k,i)=>part('exit-'+i,[k,cityOf(k.host),entries().map(e=>[e.id,e.label,e.tunnels])],()=>exitCard(k))))]}
+    h('div.grid',null,section('Entry servers',E.length),
+      E.map(e=>part('entry-'+e.id,entryKey(e),()=>entryCard(e))),
+      section('Exit servers',X.length),
+      X.length?X.map((k,i)=>part('exit-'+i,exitKey(k),()=>exitCard(k,i))):
+        card('c12','No exit server yet',btn('Add exit','',addExitFleet,'plus'),h('p.mut',null,'Pair an exit server with one or more entries using its token.')))]}
 
 function networkChart(){
   const dn=h('span.n'),up=h('b.n'),cn=h('b.n'),count=h('b.n');
@@ -140,15 +182,40 @@ function networkChart(){
     h('div.liveh',null,h('div.big.lbig.dn',null,dn,h('span.u',null,'MB/s down')),
       h('div.st',null,h('div',null,h('span',null,'Upload'),up),h('div',null,h('span',null,'Connections'),cn),
         h('div',null,h('span',null,'Tunnels up'),count))),ch)}
+
+function needsCard(alerts){
+  return card('c4',['Needs you',small(alerts.length)],null,
+    alerts.length?alerts.map(([e,text,bad])=>h('div.set.sm.need.'+(bad?'bad':'warn'),null,
+      h('div',{css:{'overflow-wrap':'anywhere'}},h('b',null,h('i.d'),e.label),h('p',null,text)),
+      btn('Open','',()=>e.online?open(e,'activity'):go('servers')))):
+    h('div.calm',null,h('div.calmd',{'aria-hidden':'true'},Array.from({length:35},(_,i)=>h('i',{css:{'--x':i%7,'--y':Math.floor(i/7)}}))),
+      h('p',null,'No active alerts.')))}
+function summaryRow(name,detail,online,value,action){
+  return h('button.xr',{type:'button',onclick:action},
+    h('i.d',{css:{color:online?'var(--green)':'var(--red)'}}),
+    h('span',{css:{'grid-column':'span 2','overflow-wrap':'anywhere'}},h('b',{dir:'auto'},name),h('em',null,detail)),
+    online?value:h('span.mut.sm13',null,'Unreachable'))}
+const onlineCount=servers=>small(servers.filter(x=>x.online).length+' of '+servers.length+' online');
+function entrySummary(E){
+  return card('c6',['Entry servers',onlineCount(E)],btn('Servers','',()=>go('servers'),'server'),
+    h('div.xs',null,E.map(e=>summaryRow(e.label,[e.host?.ip||e.host?.ip6,count(e.tunnels?.length||0,'tunnel')].filter(Boolean).join(' · '),
+      e.online,entrySpeed(e),()=>open(e,'overview/entry')))))}
+function exitSummary(X){
+  return card('c12',['Exit servers',onlineCount(X)],btn('Add exit','',addExitFleet,'plus'),
+    X.length?h('div.xs',null,X.map(k=>summaryRow(exitName(k),
+      [exitName(k)!==k.host&&k.host,k.routes.map(r=>entry(r.entry).label).join(', ')].filter(Boolean).join(' · '),
+      k.online,exitSpeed(k),ev=>manageExit(ev.currentTarget,k)))):h('p.mut',null,'No exit server paired yet.'))}
 export function allOverview(){
-  const E=entries(),T=E.flatMap(e=>e.tunnels||[]),alerts=E.flatMap(e=>e.online?(e.alerts||[]).map(a=>[e,a.text]):[[e,'Entry unreachable']]);
-  const W=E.flatMap(e=>e.online?(e.watchdog||[]).map(w=>({...w,name:e.label+' · '+w.name,off:!e.tunnels.find(t=>t.name===w.name)?.active})):[]);
-  return [head('Overview',T.length+' tunnels · '+E.filter(e=>e.online).length+' of '+E.length+' entry servers online',
+  const E=entries(),X=S.ov.exits||[],tunnelCount=E.reduce((n,e)=>n+(e.tunnels?.length||0),0);
+  const alerts=E.flatMap(e=>e.online?(e.alerts||[]).map(a=>[e,a.text,['down','crash','kharej'].includes(a.kind)]):[[e,'Entry unreachable',true]]);
+  const W=E.flatMap(e=>e.online?(e.watchdog||[]).map(w=>({...w,name:e.label+' · '+w.name,off:!e.tunnels?.find(t=>t.name===w.name)?.active})):[]);
+  const summary=count(tunnelCount,'tunnel')+' · '+E.filter(e=>e.online).length+' of '+E.length+' entry servers online';
+  return [head('Overview',summary,
     S.ov.tg_on&&h('button.pill.up.tg-pill',{type:'button',onclick:()=>go('settings/alerts')},h('i'),'Telegram alerts on'),
-    pickOne([['*','All entries'],...E.map(e=>[e.id,e.label])],'*',id=>id!=='*'&&switchEntry(id,'overview/entry'),'Entry overview'),
-    btn('Manage tunnels','pri',()=>switchEntry(entryID,'tunnels'),'route')),
+    btn('Manage tunnels','pri',()=>go('tunnels'),'route')),
     h('div.grid.ov',null,part('network',1,networkChart),
-      card('c4',['Needs you',small(alerts.length)],null,alerts.length?alerts.map(([e,text])=>h('div.kv',null,
-        link(e.label,()=>open(e,e.online?'activity':'servers')),h('span',null,text))):h('p.mut',null,'No active alerts.')),
-      card('c6',['Uptime',small('last 24 h')],null,W.length?ribbons(W):h('p.mut',null,'No readings yet.')),
-      card('c6','Entry servers',null,E.map(e=>h('div.kv',null,link(e.label,()=>open(e,'overview/entry')),list(e,(e.tunnels||[]).map(t=>t.name)),status(e.online)))))]}
+      part('fleet-alerts',alerts.map(([e,text,bad])=>[e.id,e.label,e.online,text,bad]),()=>needsCard(alerts)),
+      part('fleet-uptime',[W.map(w=>[w.name,w.outages,w.ongoing_since,w.off,!!w.seen]),Math.floor(Date.now()/300000)],
+        ()=>card('c6',['Uptime',small('last 24 h')],null,W.length?ribbons(W):h('p.mut',null,'No readings yet.'))),
+      part('fleet-entries',E.map(e=>[e.id,e.label,e.online,e.host?.ip,e.host?.ip6,e.tunnels?.length]),()=>entrySummary(E)),
+      part('fleet-exits',X.map(exitKey),()=>exitSummary(X)))]}

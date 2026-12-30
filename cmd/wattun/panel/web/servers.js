@@ -85,7 +85,7 @@ export function pairCard(cls){const st=h('span'),box=h('div'),c=card(cls+'.pairc
     box.replaceChildren(h('div.plink',{'aria-hidden':'true'},h('i'),h('div.ln'+(on?'':'.off')),h('i')),p.state?h('p.mut.sm13',null,p.state):'',cls==='c12'?on?linked():steps():'',h('div.wb.end',null,!p.made?btn('Make the pairing token','pri',()=>act('pairing',{body:{action:'make'},title:'Make the pairing token?',ok:'Make it',confirm:'Opens the hidden pairing link on this server, a minute at most. The token shows up here afterwards.'}).then(r=>r&&setTimeout(load,4000)),'key'):[btn('Show the token','pri',async()=>{const x=await act('pairing',{body:{action:'show'},title:'Show the pairing token'});if(x)info('Pairing token',h('div',null,h('p.mut.mb',null,'It holds the key of the link. Paste it only into your own entry server, under Servers, Add an exit server.'),tokenBox(x.token,x.svg)))},'eye'),btn('Make a new one','',()=>act('pairing',{body:{action:'rotate'},danger:true,ok:'Make a new token',title:'New pairing token?',confirm:'The old token stops working. The entry server that is paired now loses its link and has to add this server again.'}).then(r=>r&&setTimeout(load,4000)))]))});load();return c}
 /* ---- the page ---- */
 export function serversPage(view,host){
-  if(S.ov.entries&&view!=='entry')return allServers();
+  if(S.ov.entries&&S.fleetScope!==false&&view!=='entry')return allServers();
   if(S.ov.entries&&host){
     const k=S.ov.kharej.find(x=>x.host===host);
     return [head('Exit server',host,btn('All exits on this entry','on-bg',()=>go('servers/entry'),'back')),
