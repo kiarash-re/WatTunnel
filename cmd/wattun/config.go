@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -431,4 +432,92 @@ func (w *cfgWatcher) check() {
 			w.onLimits(cfg)
 		}
 	}
+}
+
+func parseBindList(value string) []string {
+	var hosts []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(value, ",") {
+		host := strings.TrimSpace(part)
+		if strings.HasSuffix(host, "]:") {
+			host = strings.TrimSuffix(host, ":")
+		}
+		host = strings.Trim(host, "[]")
+		if ip := net.ParseIP(host); ip != nil {
+			host = ip.String()
+		}
+		if host != "" && !seen[host] {
+			hosts = append(hosts, host)
+			seen[host] = true
+		}
+	}
+	if len(hosts) == 0 {
+		return []string{"0.0.0.0"}
+	}
+	return hosts
+}
+
+func parseSrcPool(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	var sources []string
+	seen := map[string]bool{}
+	for _, part := range strings.Split(value, ",") {
+		ip := net.ParseIP(strings.Trim(strings.TrimSpace(part), "[]"))
+		if ip == nil {
+			return nil, fmt.Errorf("invalid -src-pool IP %q", part)
+		}
+		if !seen[ip.String()] {
+			sources = append(sources, ip.String())
+			seen[ip.String()] = true
+		}
+	}
+	return sources, nil
+}
+
+type sourceRoute struct{ src, peer string }
+
+func sourceRoutes(sources []string, fallback, v4, v6 string, udp bool) []sourceRoute {
+	var routes []sourceRoute
+	for _, src := range sources {
+		is4 := net.ParseIP(src).To4() != nil
+		preferred, network := v6, "ip6"
+		if is4 {
+			preferred, network = v4, "ip4"
+		}
+		for _, endpoint := range append([]string{preferred}, strings.Split(fallback, ",")...) {
+			endpoint = strings.TrimSpace(endpoint)
+			host, port, err := net.SplitHostPort(endpoint)
+			if err != nil || host == "" || port == "" {
+				continue
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				if (ip.To4() != nil) != is4 {
+					continue
+				}
+			} else {
+				ips, err := net.DefaultResolver.LookupIP(context.Background(), network, host)
+				if err != nil || len(ips) == 0 {
+					continue
+				}
+				// UDP resolves without a family hint. TCP uses the local address
+				// to select its family and needs the hostname for TLS.
+				if udp {
+					endpoint = net.JoinHostPort(ips[0].String(), port)
+				}
+			}
+			routes = append(routes, sourceRoute{src, endpoint})
+			break
+		}
+	}
+	return routes
+}
+
+func validateSrcPoolMode(mode string) error {
+	switch mode {
+	case "active-backup", "adaptive", "balanced":
+		return nil
+	}
+	return fmt.Errorf("invalid -src-pool-mode %q (want active-backup, adaptive or balanced)", mode)
 }

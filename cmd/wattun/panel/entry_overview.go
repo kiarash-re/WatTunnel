@@ -15,13 +15,14 @@ import (
 // Snapshots contain only one Entry's state. A peer that has peers of its
 // own cannot cause recursive polling or duplicate the primary's counters.
 type entrySnapshot struct {
-	Host     Host           `json:"host"`
-	Tunnels  []Tunnel       `json:"tunnels"`
-	Kharej   []Kharej       `json:"kharej"`
-	Watchdog []wdTunnel     `json:"watchdog"`
-	Alerts   []alert        `json:"alerts"`
-	Geo      map[string]Geo `json:"geo"`
-	Latest   string         `json:"latest"`
+	IPRoles  map[string]string `json:"ip_roles,omitempty"`
+	Host     Host              `json:"host"`
+	Tunnels  []Tunnel          `json:"tunnels"`
+	Kharej   []Kharej          `json:"kharej"`
+	Watchdog []wdTunnel        `json:"watchdog"`
+	Alerts   []alert           `json:"alerts"`
+	Geo      map[string]Geo    `json:"geo"`
+	Latest   string            `json:"latest"`
 }
 type entryView struct {
 	ID     string `json:"id"`
@@ -46,7 +47,7 @@ func (s *Server) localOverview() entrySnapshot {
 	if kh == nil {
 		kh = []Kharej{}
 	}
-	return entrySnapshot{Host: s.be.Host(), Tunnels: tun, Kharej: kh, Watchdog: s.wd.summary(tunnelNames(tun), time.Now()), Alerts: s.al.list(), Latest: s.latestVersion(), Geo: s.geoAll()}
+	return entrySnapshot{IPRoles: s.ipRoles(), Host: s.be.Host(), Tunnels: tun, Kharej: kh, Watchdog: s.wd.summary(tunnelNames(tun), time.Now()), Alerts: s.al.list(), Latest: s.latestVersion(), Geo: s.geoAll()}
 }
 
 type panelOverview struct {

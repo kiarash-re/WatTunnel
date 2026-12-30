@@ -507,15 +507,66 @@ func (s *Server) apiTunnelSettings(c *call) {
 		c.fail(http.StatusNotFound, "no such tunnel")
 		return
 	}
-	c.ok(s.be.Settings(c.arg[0]))
+	data, err := json.Marshal(s.be.Settings(c.arg[0]))
+	var out map[string]any
+	if err != nil || json.Unmarshal(data, &out) != nil || out == nil {
+		c.fail(500, "cannot read settings")
+		return
+	}
+	v := currentTunnelIPs(c.arg[0])
+	out["bind"], out["src_pool"], out["src_pool_mode"], out["peer_v4"], out["peer_v6"] = v.Bind, v.SrcPool, v.SrcPoolMode, v.PeerV4, v.PeerV6
+	c.ok(out)
 }
 
 func (s *Server) apiTunnelSettingsSet(c *call) {
 	var in struct{ Set map[string]string }
-	if _, ok := s.tunnel(c.arg[0]); !ok || c.json(&in) != nil || len(in.Set) == 0 || len(in.Set) > 32 {
-		c.fail(http.StatusBadRequest, "nothing to change")
+	var fields map[string]json.RawMessage
+	if _, ok := s.tunnel(c.arg[0]); !ok || c.json(&in) != nil || c.json(&fields) != nil || len(in.Set) > 32 {
+		c.fail(400, "bad settings")
 		return
 	}
+	old := currentTunnelIPs(c.arg[0])
+	v := old
+	v.SrcPool = slices.Clone(old.SrcPool)
+	hasIPs := false
+	for _, key := range []string{"bind", "src-pool", "src-pool-mode", "peer-v4", "peer-v6"} {
+		field := strings.ReplaceAll(key, "-", "_")
+		if raw, ok := fields[field]; ok {
+			if string(raw) == "null" {
+				c.fail(400, "invalid "+field)
+				return
+			}
+			hasIPs = true
+		}
+		if val, ok := in.Set[key]; ok {
+			hasIPs = true
+			delete(in.Set, key)
+			switch key {
+			case "bind":
+				v.Bind = val
+			case "src-pool":
+				v.SrcPool = nil
+				if val != "" {
+					v.SrcPool = strings.Split(val, ",")
+				}
+			case "src-pool-mode":
+				v.SrcPoolMode = val
+			case "peer-v4":
+				v.PeerV4 = val
+			case "peer-v6":
+				v.PeerV6 = val
+			}
+		}
+	}
+	if !hasIPs && len(in.Set) == 0 {
+		c.fail(400, "nothing to change")
+		return
+	}
+	if hasIPs && (c.json(&v) != nil || v.Normalize() != nil) {
+		c.fail(400, "invalid tunnel IP settings")
+		return
+	}
+	changed := hasIPs && (v.Bind != old.Bind || !slices.Equal(v.SrcPool, old.SrcPool) || v.SrcPoolMode != old.SrcPoolMode || v.PeerV4 != old.PeerV4 || v.PeerV6 != old.PeerV6)
 	if raw, ok := in.Set["src-ip"]; ok {
 		norm, valid := sysutil.NormalizeSrcIP(raw)
 		if !valid {
@@ -533,12 +584,22 @@ func (s *Server) apiTunnelSettingsSet(c *call) {
 		note string
 		err  error
 	)
-	if sn, ok := s.be.(interface {
-		ApplySettingsNote(string, map[string]string) (string, error)
-	}); ok {
-		note, err = sn.ApplySettingsNote(c.arg[0], in.Set)
-	} else {
-		err = s.be.ApplySettings(c.arg[0], in.Set)
+	if len(in.Set) > 0 {
+		if sn, ok := s.be.(interface {
+			ApplySettingsNote(string, map[string]string) (string, error)
+		}); ok {
+			note, err = sn.ApplySettingsNote(c.arg[0], in.Set)
+		} else {
+			err = s.be.ApplySettings(c.arg[0], in.Set)
+		}
+	}
+	if err == nil && changed {
+		keys = append(keys, "tunnel IPs")
+		err = v.apply(c.arg[0])
+		if err == nil {
+			note = "Tunnel IP settings saved and tunnel restarted."
+			s.ovSeq.Add(1)
+		}
 	}
 	s.audit(c, "settings "+strings.Join(keys, " "), c.arg[0], errText(err))
 	if err != nil {
@@ -856,6 +917,7 @@ var kharejCarriers = map[string]bool{"auto": true, "wss": true, "grpc": true, "t
 
 func (s *Server) apiNew(c *call) {
 	var in struct {
+		TunnelIPConfig
 		Where, Token, Map, Name, Via, Carrier, Test, Pick, Domain string
 		SrcIP                                                     string   `json:"src_ip"`
 		Use                                                       []string // tested rows of the pairing test: no new test (4.5.1)
@@ -905,6 +967,13 @@ func (s *Server) apiNew(c *call) {
 		return
 	}
 	in.SrcIP = srcIP
+	if err := in.TunnelIPConfig.Normalize(); err != nil {
+		c.fail(400, err.Error())
+		return
+	}
+	if in.Bind == "" {
+		in.Bind = s.defaultBind()
+	}
 	iranArgs := func(tok string) []string {
 		a := []string{"iran", "--token", tok, "--map", in.Map}
 		if in.Name != "" {
@@ -932,6 +1001,20 @@ func (s *Server) apiNew(c *call) {
 		}
 		return append(a, "--yes")
 	}
+	createHere := func(id, tok string, say func(string, ...any)) (string, error) {
+		here := in.Name
+		err := runInto(s.be.ManagerArgv(iranArgs(tok)...), func(f string, a ...any) {
+			l := fmt.Sprintf(f, a...)
+			if n, ok := strings.CutPrefix(l, "TUNNEL="); ok {
+				here = strings.TrimSpace(n)
+			}
+			say("%s", l)
+		}, "WAT_AT_CTL="+s.jobs.path(id, "ctl"))
+		if err == nil && !in.TunnelIPConfig.empty() {
+			err = in.TunnelIPConfig.apply(here)
+		}
+		return here, err
+	}
 	switch in.Where {
 	case "here":
 		in.Token = strings.TrimSpace(in.Token)
@@ -939,7 +1022,16 @@ func (s *Server) apiNew(c *call) {
 			c.fail(http.StatusBadRequest, "Paste the token exit server printed (it starts with wat1:).")
 			return
 		}
-		id, err := s.jobs.run("create", "New tunnel from a token", c.sess.User, s.be.ManagerArgv(iranArgs(in.Token)...))
+		var id string
+		var err error
+		if in.TunnelIPConfig.empty() {
+			id, err = s.jobs.run("create", "New tunnel from a token", c.sess.User, s.be.ManagerArgv(iranArgs(in.Token)...))
+		} else {
+			id, err = s.jobs.doID("create", "New tunnel from a token", c.sess.User, func(id string, say func(string, ...any)) error {
+				_, err := createHere(id, in.Token, say)
+				return err
+			})
+		}
 		s.jobReply(c, "new tunnel (token)", in.Name, id, err)
 	case "both":
 		if !kharejCarriers[in.Carrier] {
@@ -980,14 +1072,7 @@ func (s *Server) apiNew(c *call) {
 				return err
 			}
 			say("The exit server made it. Writing this side and starting it ...")
-			here := in.Name // left empty, the entry side picks one and prints it
-			err = runInto(s.be.ManagerArgv(iranArgs(tok)...), func(f string, a ...any) {
-				l := fmt.Sprintf(f, a...)
-				if n, ok := strings.CutPrefix(l, "TUNNEL="); ok {
-					here = n
-				}
-				say("%s", l)
-			}, "WAT_AT_CTL="+s.jobs.path(id, "ctl"))
+			here, err := createHere(id, tok, say)
 			if err != nil {
 				// undo both halves, so the same name can be tried again (a kept half blocked it: "already used")
 				say("This side failed: removing the tunnel here and %s on the exit server again ...", far)

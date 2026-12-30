@@ -17,6 +17,7 @@ import (
 
 // Config is panel.conf. It is NOT a .yml on purpose: the managers list every $CONF/*.yml as a tunnel.
 type Config struct {
+	IPRoles  map[string]string
 	Port     int
 	Path     string // secret path segment, no slashes
 	Title    string // page title and TOTP issuer; never the product name (no fingerprints)
@@ -96,6 +97,20 @@ func LoadConfig(file string) (*Config, error) {
 			c.ACMEName = v
 		case "acme-auto":
 			c.ACMEAuto = v != "off"
+		case "ip-roles":
+			raw := map[string]string{}
+			for _, pair := range splitList(v) {
+				ip, role, ok := strings.Cut(pair, "=")
+				if !ok {
+					return nil, fmt.Errorf("invalid ip-roles entry")
+				}
+				raw[ip] = role
+			}
+			var valid bool
+			c.IPRoles, valid = normalizeRoles(raw)
+			if !valid {
+				return nil, fmt.Errorf("invalid ip-roles")
+			}
 		case "allow":
 			c.Allow = splitList(v)
 		case "alert-loss":
@@ -158,6 +173,9 @@ func (c *Config) SaveAs(file string) error {
 	}
 	if !c.ACMEAuto {
 		b.WriteString("acme-auto: off\n")
+	}
+	if roles := formatRoles(c.IPRoles); roles != "" {
+		fmt.Fprintf(&b, "ip-roles: %s\n", roles)
 	}
 	if len(c.Allow) > 0 {
 		fmt.Fprintf(&b, "allow: %s\n", strings.Join(c.Allow, ","))

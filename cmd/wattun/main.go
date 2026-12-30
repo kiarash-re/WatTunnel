@@ -164,7 +164,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	maps := fs.String("map", "", "client: listenPort:serverPort[,...]")
 	udpMaps := fs.String("udp", "", "client: UDP forwarding, PORT or listenPort:serverPort[@bind][,...] (both ends need wattun >= 1.2.0)")
 	udpIdle := fs.Duration("udp-idle", 180*time.Second, "UDP flows with no traffic for this long are closed (180s covers WireGuard's 120s rekey window without keepalive)")
-	bind := fs.String("bind", "0.0.0.0", "client: listen address")
+	bind := fs.String("bind", "0.0.0.0", "client: comma-separated listen addresses")
 	offset := fs.Int("port-offset", 0, "client: add this to every listen port (second slot)")
 	lanes := fs.Int("lanes", 4, "client: ICMP identifiers to stripe over")
 	keepSlow := fs.String("keep-slow", "", "pool carriers: on = never close a pool connection for delivering below its share, off = always run that check, empty = the default (on for reverse and direct tcp|tls, off for ws|wss|h2|h2c|grpc through a CDN); on suits a direct HTTP carrier on a route that cuts flows, where the check can retire the connection that was about to recover (3.0.0)")
@@ -239,9 +239,13 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	host := fs.String("host", "", "client, ws|wss|h2|h2c|grpc carrier: Host header / authority (default: -peer)")
 	plain := fs.Bool("plain", false, "grpc carrier: cleartext h2c instead of TLS (behind a proxy that terminates TLS)")
 	reverse := fs.Bool("reverse", false, "tcp|tls|ws|wss|h2|h2c|grpc carriers: the client listens on -listen and the server dials -peer; icmp carrier: the server sends the requests to -peer (the client's IP) and the client answers with replies (both ends need wattun >= 2.0.0 and -reverse); udp carrier: the client binds -listen and never sends first, the server punches datagrams to -peer (the client's address) and the client answers to the source of the latest one (3.0.0, both ends)")
+	srcPool := fs.String("src-pool", "", "client: ordered comma-separated source IPs for one direct carrier")
+	srcPoolMode := fs.String("src-pool-mode", "active-backup", "client: active-backup|adaptive|balanced")
+	peerV4 := fs.String("peer-v4", "", "client: IPv4 source pool peer host:port")
+	peerV6 := fs.String("peer-v6", "", "client: IPv6 source pool peer host:port")
 	srcIP := fs.String("src-ip", "", "client: outbound source IP address for carriers (or per-carrier -src-ip-NAME)")
 	dnsListen := fs.String("dns-listen", "", "client: local address to listen for DNS queries (e.g. 127.0.0.1:53 or 127.0.0.1:5353) and forward them via the tunnel's DNS relay (2.9.0)")
-	pathProbeMax := fs.Duration("path-probe-max", 0, "client, bonded carriers: maximum probe backoff for dead paths (default 30s; blackout mode: 6s)")
+	pathProbeMax := fs.Duration("path-probe-max", 0, "client, bonded carriers: maximum probe backoff for dead paths (default 30s; source pool: 5m; blackout mode: 6s)")
 	bondMode := fs.String("bond-mode", "balanced", "client/server, bonded carriers: balanced|active-backup|replicate|adaptive (default: balanced). adaptive (4.1.2): one active leg, a better leg takes over after -bond-switch-after and at most once per -bond-cooldown, a dead leg fails over at once; each end picks its own sending leg, an older peer reads it as balanced")
 	bondSwitchAfter := fs.Duration("bond-switch-after", 5*time.Minute, "bonded carriers, -bond-mode adaptive: how long a leg must score at least 20% better than the active leg, without a break, before it takes over")
 	bondCooldown := fs.Duration("bond-cooldown", 30*time.Minute, "bonded carriers, -bond-mode adaptive: least time between two quality switches (a failover of a dead leg ignores it)")
@@ -643,9 +647,17 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			*conns = min(hp.DefaultPoolConns, max(floor, hp.DefaultPoolConns/nPool))
 		}
 	}
+	if err := validateSrcPoolMode(*srcPoolMode); err != nil {
+		return err
+	}
+	sources, poolErr := parseSrcPool(*srcPool)
+	if poolErr != nil {
+		return poolErr
+	}
+	sourceBond := len(sources) >= 2 && !server && !anyRev && len(names) == 1 && (bases[0] == "udp" || poolCarriers[bases[0]])
 	if *nSess <= 0 {
 		// only the carriers the -sessions clone loop below supports; ptcp and spray got 2+ here and exited (4.0.6)
-		if !server && !*reverse && len(names) == 1 && (poolCarriers[bases[0]] || kernTunCarrier[bases[0]] || bases[0] == "udp") {
+		if !sourceBond && !server && !*reverse && len(names) == 1 && (poolCarriers[bases[0]] || kernTunCarrier[bases[0]] || bases[0] == "udp") {
 			*nSess = hp.DefaultSessions
 		} else {
 			*nSess = 1
@@ -661,6 +673,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		switch {
 		case *nSess < 1 || *nSess > maxSessions:
 			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions must be 1..%d, got %d", maxSessions, *nSess)}
+		case sourceBond:
+			return tunnelExitError{code: 2, msg: "-sessions > 1 is incompatible with source bonding"}
 		case len(names) > 1 || rawIPCarrier[names[0]] || shapedUDPCarrier[names[0]]:
 			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions > 1 works with one udp|tcp|tls|ws|wss|h2|h2c|grpc|gre-tcp|ipip-tcp carrier, not %q", *carrier)}
 		case anyRev:
@@ -824,9 +838,12 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	var tlsPools []*wat.TCPPoolClient // dialing pool clients, for the tls_fp / ech stats
 	var pools []*wat.PoolMeter        // every pool of this tunnel, for its connection counts in /stats
 	// build opens one carrier; the single-carrier case is exactly the old code path.
-	build := func(leg string) (pio wat.PacketIO, raw wat.RawIO, buildErr error) {
+	build := func(leg string, route sourceRoute) (pio wat.PacketIO, raw wat.RawIO, buildErr error) {
 		peer, listen := pick(peerBy, *peer, leg), pick(listenBy, *udpListen, leg)
 		src := pick(srcIPBy, *srcIP, leg)
+		if route.src != "" {
+			src, peer = route.src, route.peer
+		}
 		carrier, rev := revLeg(leg) // a -rev leg is its pool carrier with the dial direction swapped (4.1.2)
 		rev = rev || *reverse
 		var srcNetIP net.IP
@@ -1195,9 +1212,35 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	tm.Mode = *bondMode
 	tm.SwitchAfter, tm.Cooldown = *bondSwitchAfter, *bondCooldown
 	tm.MtuAdapt = *mtuAdapt // Hornet-MTU (3.3.9): each end clamps its own send paths; off keeps every path as before
-	if len(names) == 1 {
+	if sourceBond {
+		leg := bases[0]
+		tm.Mode = *srcPoolMode
+		if !explicit["path-probe-max"] && !cfgKeys["path-probe-max"] {
+			tm.ProbeMax = 5 * time.Minute
+		}
+		var kids []wat.PacketIO
+		var labels []string
+		for _, route := range sourceRoutes(sources, pick(peerBy, *peer, leg), *peerV4, *peerV6, leg == "udp") {
+			child, _, err := build(leg, route)
+			if err != nil {
+				logf("skipping %s@%s: %v", leg, route.src, err)
+				continue
+			}
+			kids = append(kids, child)
+			labels = append(labels, leg+"@"+route.src)
+		}
+		if len(kids) == 0 {
+			return errors.New("-src-pool: no usable source with a matching peer")
+		}
+		bond, err := wat.NewBondIO(kids, wat.BondOptions{Names: labels, Timings: tm, Mode: *srcPoolMode})
+		if err != nil {
+			return err
+		}
+		pio = bond
+		names = labels
+	} else if len(names) == 1 {
 		var berr error
-		pio, raw, berr = build(bases[0])
+		pio, raw, berr = build(bases[0], sourceRoute{})
 		if berr != nil {
 			return berr
 		}
@@ -1206,7 +1249,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		var raws []wat.RawIO
 		var lanesPer []int
 		for _, n := range bases { // bases: build() switches on the carrier name; the suffixed names slice is the leg label
-			p, r, berr := build(n)
+			p, r, berr := build(n, sourceRoute{})
 			if berr != nil {
 				return berr
 			}
@@ -1883,12 +1926,12 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 	} else {
 		cfgPorts := fileCfg != nil && fileCfg.PortsSet
-		bindHost := strings.Trim(strings.TrimSpace(*bind), "[]")
+		bindHosts := parseBindList(*bind)
 		if *maps != "" || !cfgPorts && *udpMaps == "" && *dnsListen == "" { // without -map and without ports: keep the old "bad -map entry" failure
 			for _, m := range strings.Split(*maps, ",") {
-				bindAddr := bindHost
+				hosts := bindHosts
 				if at := strings.Index(m, "@"); at >= 0 { // 18999:18999@127.0.0.1 keeps a port private
-					bindAddr = strings.Trim(strings.TrimSpace(m[at+1:]), "[]")
+					hosts = []string{strings.Trim(strings.TrimSpace(m[at+1:]), "[]")}
 					m = m[:at]
 				}
 				f := strings.Split(strings.TrimSpace(m), ":")
@@ -1905,15 +1948,17 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				if pub < 1 || pub > 65535 {
 					return fmt.Errorf("bad -map entry %q with -port-offset %d: listen port %d out of 1..65535", m, *offset, pub)
 				}
-				addr := net.JoinHostPort(bindAddr, strconv.Itoa(pub))
-				ln, err := listenFwdTCP(addr)
-				if err != nil {
-					return fmt.Errorf("listen %s: %v", addr, err)
+				for _, bindAddr := range hosts {
+					addr := net.JoinHostPort(bindAddr, strconv.Itoa(pub))
+					ln, err := listenFwdTCP(addr)
+					if err != nil {
+						return fmt.Errorf("listen %s: %v", addr, err)
+					}
+					defer ln.Close()
+					logf("forwarding %s -> server :%d", addr, sp)
+					ps := reg.get("c", pub)
+					go acceptLoopWith(ln, lim, logf, func(c net.Conn) { forward(tun, c, sp, ps) })
 				}
-				defer ln.Close()
-				logf("forwarding %s -> server :%d", addr, sp)
-				ps := reg.get("c", pub)
-				go acceptLoopWith(ln, lim, logf, func(c net.Conn) { forward(tun, c, sp, ps) })
 			}
 		}
 		dc := newDgramClientReg(tun, *udpIdle, reg)
@@ -1921,53 +1966,69 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			if strings.TrimSpace(m) == "" {
 				continue
 			}
-			addr, target, err := parseUDPMap(strings.TrimSpace(m), bindHost, *offset)
-			if err != nil {
-				return err
+			hosts := bindHosts
+			if strings.Contains(m, "@") {
+				hosts = hosts[:1]
 			}
-			ul, err := dc.listen(addr, target)
-			if err != nil {
-				return fmt.Errorf("listen udp %s: %v", addr, err)
+			for _, bindHost := range hosts {
+				addr, target, err := parseUDPMap(strings.TrimSpace(m), bindHost, *offset)
+				if err != nil {
+					return err
+				}
+				ul, err := dc.listen(addr, target)
+				if err != nil {
+					return fmt.Errorf("listen udp %s: %v", addr, err)
+				}
+				defer ul.Close()
+				logf("forwarding udp %s -> server :%d", addr, target)
 			}
-			defer ul.Close()
-			logf("forwarding udp %s -> server :%d", addr, target)
 		}
 		if *cfgPath != "" { // config ports: public port N -> server port N, added and removed live
-			uls := newUDPListeners(func(p, t int) (*udpListener, error) {
-				pub := p + *offset
-				if pub < 1 || pub > 65535 {
-					return nil, fmt.Errorf("udp port %d with -port-offset %d out of 1..65535", p, *offset)
+			var apply []func(*fileConfig) []error
+			for _, bindHost := range bindHosts {
+				uls := newUDPListeners(func(p, t int) (*udpListener, error) {
+					pub := p + *offset
+					if pub < 1 || pub > 65535 {
+						return nil, fmt.Errorf("udp port %d with -port-offset %d out of 1..65535", p, *offset)
+					}
+					addr := net.JoinHostPort(bindHost, strconv.Itoa(pub))
+					l, err := dc.listen(addr, t)
+					if err == nil {
+						logf("forwarding udp %s -> server :%d", addr, t)
+					}
+					return l, err
+				})
+				ls := newListeners(func(p, t int) (net.Listener, error) {
+					pub := p + *offset
+					if pub < 1 || pub > 65535 {
+						return nil, fmt.Errorf("port %d with -port-offset %d out of 1..65535", p, *offset)
+					}
+					addr := net.JoinHostPort(bindHost, strconv.Itoa(pub))
+					ln, err := listenFwdTCP(addr)
+					if err == nil {
+						logf("forwarding %s -> server :%d", addr, t)
+						ps := reg.get("c", pub)
+						go acceptLoopWith(ln, lim, logf, func(c net.Conn) { forward(tun, c, t, ps) })
+					}
+					return ln, err
+				})
+				ls.logf, uls.logf = logf, logf
+				defer ls.Close()
+				defer uls.Close()
+				apply = append(apply, func(c *fileConfig) []error {
+					return append(ls.apply(c.tcpMaps()), uls.apply(c.udpMaps())...)
+				})
+			}
+			applyPorts := func(c *fileConfig) []error {
+				kf.setPorts(c.tcpMaps(), *offset)
+				var errs []error
+				for _, update := range apply {
+					errs = append(errs, update(c)...)
 				}
-				addr := net.JoinHostPort(bindHost, strconv.Itoa(pub))
-				l, err := dc.listen(addr, t)
-				if err == nil {
-					logf("forwarding udp %s -> server :%d", addr, t)
-				}
-				return l, err
-			})
-			ls := newListeners(func(p, t int) (net.Listener, error) {
-				pub := p + *offset
-				if pub < 1 || pub > 65535 {
-					return nil, fmt.Errorf("port %d with -port-offset %d out of 1..65535", p, *offset)
-				}
-				addr := net.JoinHostPort(bindHost, strconv.Itoa(pub))
-				ln, err := listenFwdTCP(addr)
-				if err == nil {
-					logf("forwarding %s -> server :%d", addr, t)
-					ps := reg.get("c", pub)
-					go acceptLoopWith(ln, lim, logf, func(c net.Conn) { forward(tun, c, t, ps) })
-				}
-				return ln, err
-			})
-			ls.logf, uls.logf = logf, logf
-			defer ls.Close()
-			defer uls.Close()
+				return errs
+			}
 			if cfgPorts {
-				kf.setPorts(fileCfg.tcpMaps(), *offset)
-				if errs := ls.apply(fileCfg.tcpMaps()); len(errs) > 0 {
-					return errs[0]
-				}
-				if errs := uls.apply(fileCfg.udpMaps()); len(errs) > 0 {
+				if errs := applyPorts(fileCfg); len(errs) > 0 {
 					return errs[0]
 				}
 			}
@@ -1982,10 +2043,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					logf("config: max-mbps updated to %.2f MB/s (hot-reloaded)", mb)
 				},
 				onPorts: func(c *fileConfig) []error {
-					var errs []error
-					kf.setPorts(c.tcpMaps(), *offset)
-					for _, e := range append(ls.apply(c.tcpMaps()), uls.apply(c.udpMaps())...) {
-						errs = append(errs, e)
+					errs := applyPorts(c)
+					for _, e := range errs {
 						logf("%v", e)
 					}
 					return errs
@@ -2001,6 +2060,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 		kf.reg, kf.call, kf.alive, kf.peer, kf.srcIP, kf.bind, kf.psk = reg, kfCall, tun.alive, host, pick(srcIPBy, *srcIP, bases[0]), strings.Trim(strings.TrimSpace(*bind), "[]"), k
 		switch {
+		case sourceBond || len(parseBindList(*bind)) > 1:
+			kf.never = "kernel forwarding requires a single source and bind address"
 		case *reverse:
 			kf.never = "it works on direct tunnels only, this one is reverse"
 		case kfCall == nil:

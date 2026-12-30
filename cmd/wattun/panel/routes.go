@@ -114,6 +114,8 @@ var routes = []route{
 	{"GET", "kharej/*/status", tierRead, 0, (*Server).apiKharejStatus},
 	{"GET", "kharej/*/procs", tierRead, 0, (*Server).apiKharejProcs},
 	{"GET", "procs", tierRead, 0, (*Server).apiProcs},
+	{"GET", "ip-roles", tierRead, 0, (*Server).apiIPRoles},
+	{"PUT", "ip-roles", tierManage, 0, (*Server).apiIPRolesSet},
 	{"GET", "local-ips", tierRead, 0, (*Server).apiLocalIPs},
 	{"POST", "ipv6/test", tierRead, 0, (*Server).apiIPv6Test},
 	{"GET", "hosts", tierRead, 0, (*Server).apiHosts},

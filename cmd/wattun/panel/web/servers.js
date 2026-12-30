@@ -9,6 +9,7 @@ import {viaOf,hostRate,hostRtt} from './map.js';
 import {addServer,newTunnel} from './wizard.js';
 import {cpuOf,hasHist,hostPanel,showProcs} from './hosts.js';
 import {go,redraw} from './app.js';
+import {openIPRoles,ipRolePill} from './iproles.js';
 const K=k=>'kharej/'+enc(k.host),city=k=>cityOf(k.host)||k.host,cur=k=>S.ov.kharej.find(x=>x.host===k.host)||k,bbrTag=b=>b==='bbrv3'&&h('span.tag.bbr',null,'BBRv3'),kNum=n=>n>=1e12?'∞':n>=1e6?(n/1e6>=10?(n/1e6).toFixed(0):(n/1e6).toFixed(1).replace(/\.0$/,''))+'M':n>=1e3?(n/1e3>=10?(n/1e3).toFixed(0):(n/1e3).toFixed(1).replace(/\.0$/,''))+'k':String(n||0);
 const parts=[['CPU',cpuOf,r=>(r.cpus||'?')+(r.cpus===1?' core':' cores')],['Memory',r=>r.mem_pct],['Disk',r=>r.disk_pct]];
 const why=(l,r)=>l==='CPU'?tb('CPU',cpuOf(r).toFixed(0)+' %',[{l:'Load, 1 min',v:(r.load1||0).toFixed(2)},{l:'Cores',v:r.cpus||'?'},r.wat_procs&&{l:'Tunnels use',v:(r.wat_cpu_pct||0).toFixed(1)+' %'}]):l==='Memory'?tb('Memory',r.mem_pct.toFixed(0)+' %',[r.wat_procs&&{l:'Tunnels use',v:(r.wat_mem_mb||0).toFixed(0)+' MB'},r.wat_procs&&{l:'Processes',v:r.wat_procs}]):tb('Disk',r.disk_pct.toFixed(0)+' %',[]);
@@ -65,10 +66,10 @@ function exitSrv(k,cls,wide){const re=reconnecting(k),L=latest(),old=k.version&&
   return h('section.card.srv.ex.'+cls+(wide?'.wd':''),null,h('div.ch',null,h('h2',null,'Exit server'),pillOf(k.online?'up':re?'slow':'down',k.online?'Online':re?'Reconnecting':'Unreachable')),
     wide&&(ok||hasHist(k.host))?h('div.hw',null,h('div.hf',null,facts,list),use):[facts,use,list],
     h('div.wb.end',null,!entryID&&renameButton('exit',k.host,exitLabel(k.host)),k.online&&old&&may(k,'full')&&btn('Update','pri',()=>updateK(k),'down'),ok&&may(k,'manage')&&btn('Processes','',()=>showProcs(city(k),K(k)+'/procs'),'list'),k.online&&may(k,'create')&&S.ov.host.role!=='kharej'&&btn('New tunnel','',()=>newTunnel({via:k.host}),'plus'),k.online&&may(k,'full')&&btn('Back up','',()=>askDown('Back up '+city(k),K(k)+'/backup','It holds every tunnel key of that server.'),'box'),(k.online&&may(k,'manage')||k.link)&&ib('more','More for '+city(k),e=>kMenu(e.currentTarget,k))))}
-function hereSrv(){const o=S.ov.host,L=latest(),old=L&&newer(L,o.version),cn=h('span.n'),us=h('span.n'),up=h('span.n'),hasKL=o.role!=='kharej'&&(o.qdisc||o.conntrack_max>0||o.fd_max>0),kl=hasKL&&h('span.n.sm13');live(()=>{const x=S.ov.host;cn.textContent=sum(tunnels(),t=>(S.live[t.name]||{}).conns||0);us.textContent=x.wat_procs?(x.wat_cpu_pct||0).toFixed(1)+' % CPU, '+(x.wat_mem_mb||0).toFixed(0)+' MB':'–';up.textContent=' · up '+dur(x.uptime_s);if(kl){const kp=[x.qdisc,x.conntrack_max>0&&'conntrack '+kNum(x.conntrack_used||0)+'/'+kNum(x.conntrack_max),x.fd_max>0&&'fd '+kNum(x.fd_used||0)+'/'+kNum(x.fd_max)].filter(Boolean);kl.textContent=kp.join(' · ');kl.style.color=x.conntrack_max>0&&(x.conntrack_used||0)/x.conntrack_max>0.75?'var(--orangeT)':''}});
+function hereSrv(){const o=S.ov.host,L=latest(),old=L&&newer(L,o.version),cn=h('span.n'),us=h('span.n'),up=h('span.n'),hasKL=o.role!=='kharej'&&(o.qdisc||o.conntrack_max>0||o.fd_max>0),kl=hasKL&&h('span.n.sm13'),rolePill=o.role!=='kharej'&&ipRolePill(S.ov.ip_roles,()=>openIPRoles('',hereName()));live(()=>{const x=S.ov.host;cn.textContent=sum(tunnels(),t=>(S.live[t.name]||{}).conns||0);us.textContent=x.wat_procs?(x.wat_cpu_pct||0).toFixed(1)+' % CPU, '+(x.wat_mem_mb||0).toFixed(0)+' MB':'–';up.textContent=' · up '+dur(x.uptime_s);if(kl){const kp=[x.qdisc,x.conntrack_max>0&&'conntrack '+kNum(x.conntrack_used||0)+'/'+kNum(x.conntrack_max),x.fd_max>0&&'fd '+kNum(x.fd_used||0)+'/'+kNum(x.fd_max)].filter(Boolean);kl.textContent=kp.join(' · ');kl.style.color=x.conntrack_max>0&&(x.conntrack_used||0)/x.conntrack_max>0.75?'var(--orangeT)':''}});
   return h('section.card.srv.here.wd.c12',null,h('div.ch',null,h('h2',null,'This server',small('the panel runs here')),pillOf('up','Online')),
-    h('div.hw',null,h('div.hf',null,h('div',null,serverName(S.ov.label,hereName()),h('p.mut',null,h('span.m',null,o.ip||o.name),up)),h('div',null,h('div.kv',null,h('span',null,'Version'),h('span.n',null,o.version+(old?', '+L+' is out':', newest'),bbrTag(o.bbr))),h('div.kv',null,h('span',null,'Tunnels'),h('span.n',null,tunnels().filter(isUp).length+' of '+tunnels().length+' up')),h('div.kv',null,h('span',null,'Open connections'),cn),h('div.kv',null,h('span',null,'The tunnels use'),us),o.engine_mode?kv('They run as',o.engine_mode==='single'?'one process':'separate services'):null,h('div.kv',null,h('span',null,'Clock'),h('span'+(o.clock_synced?'':'.badt'),null,o.clock_synced?'in sync':'not in sync')),kl&&h('div.kv',null,h('span',null,'Kernel & limits'),kl))),hostPanel('here',()=>S.ov.host,210)),
-    h('div.wb.end',null,o.role!=='kharej'&&renameButton('entry','',S.ov.label||''),old&&btn('Update','pri',updateHere,'down'),btn('Processes','',()=>showProcs(hereName(),'procs'),'list'),btn('Restart all','',()=>act('bulk',{body:{action:'restart'},title:'Restart every tunnel?',confirm:'Open connections drop for a few seconds.',ok:'Restart'}),'restart'),btn('Back up','',()=>act('backups').then(r=>r&&setTimeout(redraw,1500)),'box'),ib('more','More for this server',e=>menu(e.currentTarget,[o.engine_mode==='single'&&['restart','Reload the settings files',()=>srvTool('daemon-reload','Reload the settings files?','Looks for added, removed or changed tunnels. Running tunnels stay connected.','Reload')],['down','Install the latest release again',updateHere],['pulse','What changed here',()=>go('activity')],...(o.role!=='kharej'?entryActions():[])].filter(Boolean)))))}
+    h('div.hw',null,h('div.hf',null,h('div',null,serverName(S.ov.label,hereName()),h('p.mut',null,h('span.m',null,o.ip||o.name),up)),h('div',null,h('div.kv',null,h('span',null,'Version'),h('span.n',null,o.version+(old?', '+L+' is out':', newest'),bbrTag(o.bbr))),h('div.kv',null,h('span',null,'Tunnels'),h('span.n',null,tunnels().filter(isUp).length+' of '+tunnels().length+' up')),h('div.kv',null,h('span',null,'Open connections'),cn),h('div.kv',null,h('span',null,'The tunnels use'),us),o.engine_mode?kv('They run as',o.engine_mode==='single'?'one process':'separate services'):null,h('div.kv',null,h('span',null,'Clock'),h('span'+(o.clock_synced?'':'.badt'),null,o.clock_synced?'in sync':'not in sync')),kl&&h('div.kv',null,h('span',null,'Kernel & limits'),kl),rolePill&&h('div.kv.ipr-kv',null,h('span',null,'IP roles'),rolePill))),hostPanel('here',()=>S.ov.host,210)),
+    h('div.wb.end',null,o.role!=='kharej'&&renameButton('entry','',S.ov.label||''),old&&btn('Update','pri',updateHere,'down'),o.role!=='kharej'&&btn('IP roles','',()=>openIPRoles('',hereName()),'stack'),btn('Processes','',()=>showProcs(hereName(),'procs'),'list'),btn('Restart all','',()=>act('bulk',{body:{action:'restart'},title:'Restart every tunnel?',confirm:'Open connections drop for a few seconds.',ok:'Restart'}),'restart'),btn('Back up','',()=>act('backups').then(r=>r&&setTimeout(redraw,1500)),'box'),ib('more','More for this server',e=>menu(e.currentTarget,[o.engine_mode==='single'&&['restart','Reload the settings files',()=>srvTool('daemon-reload','Reload the settings files?','Looks for added, removed or changed tunnels. Running tunnels stay connected.','Reload')],['down','Install the latest release again',updateHere],['pulse','What changed here',()=>go('activity')],...(o.role!=='kharej'?entryActions():[])].filter(Boolean)))))}
 /* ---- quick actions: [icon, label, line under it, run, off] ---- */
 export const quickHere=()=>{if(entryID)return [
   ['plus','New tunnel',S.ov.label,()=>newTunnel()],['route','Tunnels',S.ov.label,()=>go('tunnels')],
@@ -83,19 +84,56 @@ const steps=()=>h('ol.pstep',null,[['Get the token here','Show it as text or as 
 export function pairCard(cls){const st=h('span'),box=h('div'),c=card(cls+'.pairc','Pairing',st,h('p.mut',null,'The entry server adds this one with a pairing token. Tunnels are then made there, on both servers at once.'),box);
   const load=()=>get('pairing').then(p=>{if(!p)return box.replaceChildren(h('p.badt',null,'The pairing state could not be read.'));const on=/^paired/.test(p.state||'');st.replaceChildren(pillOf(!p.made?'off':on?'up':'slow',!p.made?'Not set up':on?'Paired':'Waiting'));
     box.replaceChildren(h('div.plink',{'aria-hidden':'true'},h('i'),h('div.ln'+(on?'':'.off')),h('i')),p.state?h('p.mut.sm13',null,p.state):'',cls==='c12'?on?linked():steps():'',h('div.wb.end',null,!p.made?btn('Make the pairing token','pri',()=>act('pairing',{body:{action:'make'},title:'Make the pairing token?',ok:'Make it',confirm:'Opens the hidden pairing link on this server, a minute at most. The token shows up here afterwards.'}).then(r=>r&&setTimeout(load,4000)),'key'):[btn('Show the token','pri',async()=>{const x=await act('pairing',{body:{action:'show'},title:'Show the pairing token'});if(x)info('Pairing token',h('div',null,h('p.mut.mb',null,'It holds the key of the link. Paste it only into your own entry server, under Servers, Add an exit server.'),tokenBox(x.token,x.svg)))},'eye'),btn('Make a new one','',()=>act('pairing',{body:{action:'rotate'},danger:true,ok:'Make a new token',title:'New pairing token?',confirm:'The old token stops working. The entry server that is paired now loses its link and has to add this server again.'}).then(r=>r&&setTimeout(load,4000)))]))});load();return c}
+/* ---- multi-entry IP roles decoration ---- */
+function decorateFleetEntries(nodes){
+  const grid=nodes&&nodes[1],list=S.ov&&S.ov.entries;
+  if(!Array.isArray(list)||typeof HTMLElement==='undefined'||!(grid instanceof HTMLElement))return nodes;
+  for(const e of list){
+    const slot=[...grid.children].find(c=>c&&c.dataset&&c.dataset.part==='entry-'+e.id);
+    const cardEl=slot&&slot.keep?slot.keep.el:slot;
+    if(!(cardEl instanceof HTMLElement))continue;
+    const bar=cardEl.querySelector('.wb.end');
+    const existingKv=cardEl.querySelector('.ipr-kv');
+    const pill=ipRolePill(e.ip_roles,e.online?()=>openIPRoles(e.id,e.label):null);
+    if(pill){
+      const kvRow=h('div.kv.ipr-kv',null,h('span',null,'IP roles'),pill);
+      if(existingKv)existingKv.replaceWith(kvRow);
+      else if(bar)cardEl.insertBefore(kvRow,bar);
+      else cardEl.append(kvRow);
+    }else if(existingKv){
+      existingKv.remove();
+    }
+    if(bar){
+      const existingBtn=bar.querySelector('.ipr-act');
+      if(e.online){
+        const nextBtn=btn('IP roles','ipr-act',()=>openIPRoles(e.id,e.label),'stack');
+        if(existingBtn)existingBtn.replaceWith(nextBtn);
+        else{
+          const before=bar.querySelector('.ib');
+          if(before)bar.insertBefore(nextBtn,before);
+          else bar.append(nextBtn);
+        }
+      }else if(existingBtn){
+        existingBtn.remove();
+      }
+    }
+  }
+  return nodes;
+}
 /* ---- the page ---- */
 export function serversPage(view,host){
-  if(S.ov.entries&&S.fleetScope!==false&&view!=='entry')return allServers();
+  if(S.ov.entries&&S.fleetScope!==false&&view!=='entry')return decorateFleetEntries(allServers());
   if(S.ov.entries&&host){
     const k=S.ov.kharej.find(x=>x.host===host);
     return [head('Exit server',host,btn('All exits on this entry','on-bg',()=>go('servers/entry'),'back')),
       k&&(!entryID||S.ov.online)?h('div.grid',null,part('selected-exit',[k,city(k),S.hosts[24]],()=>exitSrv(k,'c12',true))):h('p.mut',null,'This route is unavailable.')]}
-  if(entryID)return [head(S.ov.label,S.ov.online?'Exit servers paired to this entry.':'Entry unreachable.',
+  if(entryID){const rolePill=ipRolePill(S.ov.ip_roles,S.ov.online?()=>openIPRoles(entryID,S.ov.label):null);return [head(S.ov.label,S.ov.online?'Exit servers paired to this entry.':'Entry unreachable.',
+    rolePill,S.ov.online&&btn('IP roles','on-bg',()=>openIPRoles(entryID,S.ov.label),'stack'),
     S.ov.online&&btn('Add an exit server','pri',addServer,'plus')),
-    S.ov.online&&h('div.grid',null,S.ov.kharej.map(k=>part('peer-'+k.host,[k,city(k),S.hosts[24]],()=>exitSrv(k,'c12',true))))];
+    S.ov.online&&h('div.grid',null,S.ov.kharej.map(k=>part('peer-'+k.host,[k,city(k),S.hosts[24]],()=>exitSrv(k,'c12',true))))]}
   const X=S.ov.kharej,o=S.ov.host,kh=o.role==='kharej',B=behind(),L=latest(),up=tunnels().map(t=>[t.name,isUp(t)]),swK=[o.engine_mode,o.daemon_stale,kh];
   const kK=k=>[k.host,exitLabel(k.host),k.online,reconnecting(k),k.version,L,k.caps,k.online?0:[k.error,k.seen],k.via,k.link,k.res&&[k.res.engine_mode,!k.res.mem_mb,k.res.bbr],(k.tunnels||[]).map(t=>[t.name,t.carrier,t.state,t.health,t.ports]),up,S.ov.geo,hasHist(k.host)],Z=X.filter(k=>k.online&&k.version&&newer(L,k.version)&&!may(k,'full')).map(city);
   return[head(kh?'Server':'Servers',!S.ov.latest?null:B.length?'Version '+L+' is out. '+(B.length>2?B.length+' servers are':B.map((x,i)=>i?x:x[0].toUpperCase()+x.slice(1)).join(' and ')+(B.length>1?' are':' is'))+' behind.':Z.length?Z.join(' and ')+' can go to '+L+' from its own console; this panel may not update it.':(X.length?'Every server runs ':'It runs ')+L+', the newest version.',B.length?btn(B.length>1?'Update all':'Update','pri',B.length===1&&localBehind()?updateHere:updateAll,'down'):btn('Check for updates','on-bg',check,'restart'),!kh&&btn('Add an entry server','on-bg',addEntry,'plus'),!kh&&btn('Add an exit server',B.length?'on-bg':'pri',addServer,'plus')),
-    h('div.grid',null,part('s-here',[S.ov.label,o.version,o.bbr,L,o.engine_mode,o.clock_synced,o.ip,o.qdisc,o.conntrack_max>0,o.fd_max>0,up,S.ov.geo],hereSrv),
+    h('div.grid',null,part('s-here',[S.ov.label,o.version,o.bbr,L,o.engine_mode,o.clock_synced,o.ip,o.qdisc,o.conntrack_max>0,o.fd_max>0,S.ov.ip_roles,up,S.ov.geo],hereSrv),
       kh?part('s-pair',up,()=>pairCard('c12')):X.length?X.map((k,i)=>{const w=i===X.length-1&&X.length%2===1;return part('s-'+k.host,[w,kK(k)],()=>exitSrv(k,w?'c12':'c6',w))}):part('s-none',1,()=>h('section.card.c12.srv.addk',null,h('div.route0',{'aria-hidden':'true'},h('i'),h('span'),h('i')),h('h2',null,'No exit server yet'),h('p.mut',null,'Pair one with its token. This panel then makes the tunnels on both servers, updates them and backs them up.'),h('div.wb',null,btn('Add an exit server','pri',addServer,'plus')))),
       part('s-sw',swK,()=>switches('c6')),part('s-bk',1,()=>backups('c6')))]}
