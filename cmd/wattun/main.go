@@ -674,7 +674,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		case *nSess < 1 || *nSess > maxSessions:
 			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions must be 1..%d, got %d", maxSessions, *nSess)}
 		case sourceBond:
-			return tunnelExitError{code: 2, msg: "-sessions > 1 is incompatible with source bonding"}
+			// Auto-tune writes `sessions: 2/4` into single-carrier YAML; clamp to 1 instead of crash-looping when src-pool is enabled.
+			logf("note: source bonding uses 1 session; ignoring sessions=%d", *nSess)
+			*nSess = 1
 		case len(names) > 1 || rawIPCarrier[names[0]] || shapedUDPCarrier[names[0]]:
 			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions > 1 works with one udp|tcp|tls|ws|wss|h2|h2c|grpc|gre-tcp|ipip-tcp carrier, not %q", *carrier)}
 		case anyRev:

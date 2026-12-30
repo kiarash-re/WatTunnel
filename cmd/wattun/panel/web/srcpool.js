@@ -240,8 +240,8 @@ export function srcPoolPicker(opts = {}) {
       src_ip: '',
       src_pool: pool.length >= 2 ? [...pool] : [],
       src_pool_mode: pool.length >= 2 ? mode : '',
-      peer_v4: mixed ? peerV4 : '',
-      peer_v6: mixed ? peerV6 : ''
+      peer_v4: has4 ? peerV4 : '',
+      peer_v6: has6 ? peerV6 : ''
     };
   }
 
@@ -331,28 +331,32 @@ export function srcPoolPicker(opts = {}) {
     }
     const has4 = pool.some(ip => !isV6(ip));
     const has6 = pool.some(ip => isV6(ip));
-    if (!(has4 && has6)) {
+    if (!has6 && !peerV4) {
       peerBox.replaceChildren();
       return;
     }
-    const i4 = h('input.in', {
-      value: peerV4,
-      placeholder: 'Exit IPv4 (auto)',
-      spellcheck: 'false',
-      autocomplete: 'off',
-      oninput: e => { peerV4 = cleanIP(e.target.value); emit(); }
-    });
-    const i6 = h('input.in', {
-      value: peerV6,
-      placeholder: 'Exit IPv6 (auto)',
-      spellcheck: 'false',
-      autocomplete: 'off',
-      oninput: e => { peerV6 = cleanIP(e.target.value); emit(); }
-    });
-    peerBox.replaceChildren(h('div.wt-sp-peers', null,
-      h('label', null, 'Exit IPv4 target', i4),
-      h('label', null, 'Exit IPv6 target', i6)
-    ));
+    const fields = [];
+    if (has4) {
+      const i4 = h('input.in', {
+        value: peerV4,
+        placeholder: 'Exit IPv4 (auto)',
+        spellcheck: 'false',
+        autocomplete: 'off',
+        oninput: e => { peerV4 = cleanIP(e.target.value); emit(); }
+      });
+      fields.push(h('label', null, 'Exit IPv4 target', i4));
+    }
+    if (has6) {
+      const i6 = h('input.in', {
+        value: peerV6,
+        placeholder: 'Exit IPv6 (auto)',
+        spellcheck: 'false',
+        autocomplete: 'off',
+        oninput: e => { peerV6 = cleanIP(e.target.value); emit(); }
+      });
+      fields.push(h('label', null, 'Exit IPv6 target', i6));
+    }
+    peerBox.replaceChildren(h('div.wt-sp-peers', null, ...fields));
   }
 
   function renderSingle() {

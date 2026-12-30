@@ -479,6 +479,30 @@ func parseSrcPool(value string) ([]string, error) {
 type sourceRoute struct{ src, peer string }
 
 func sourceRoutes(sources []string, fallback, v4, v6 string, udp bool) []sourceRoute {
+	var fallbackPort string
+	for _, ep := range strings.Split(fallback, ",") {
+		if _, p, err := net.SplitHostPort(strings.TrimSpace(ep)); err == nil && p != "" {
+			fallbackPort = p
+			break
+		}
+	}
+	withPort := func(ep string) string {
+		ep = strings.TrimSpace(ep)
+		if ep == "" {
+			return ""
+		}
+		if _, _, err := net.SplitHostPort(ep); err == nil {
+			return ep
+		}
+		if fallbackPort != "" {
+			bare := strings.Trim(ep, "[]")
+			if ip := net.ParseIP(bare); ip != nil {
+				return net.JoinHostPort(ip.String(), fallbackPort)
+			}
+		}
+		return ep
+	}
+	v4, v6 = withPort(v4), withPort(v6)
 	var routes []sourceRoute
 	for _, src := range sources {
 		is4 := net.ParseIP(src).To4() != nil

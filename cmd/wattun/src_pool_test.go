@@ -31,7 +31,7 @@ func TestSrcPoolRoutes(t *testing.T) {
 		fallback, four, six string
 		expected            []sourceRoute
 	}{
-		{"192.0.2.11:443", v4, v6, want}, {v4, "", v6, want}, {v6, v4, "", want}, {v4, "", "", want[1:]}, {v6, "", "", want[:1]}, {"", v6, v4, nil},
+		{"192.0.2.11:443", v4, v6, want}, {v4, "", v6, want}, {v6, v4, "", want}, {v4, "", "2001:db8::10", want}, {v6, "192.0.2.10", "", want}, {v4, "", "", want[1:]}, {v6, "", "", want[:1]}, {"", v6, v4, nil},
 	} {
 		if got := sourceRoutes(sources, tc.fallback, tc.four, tc.six, true); !slices.Equal(got, tc.expected) {
 			t.Errorf("%+v got %v", tc, got)
