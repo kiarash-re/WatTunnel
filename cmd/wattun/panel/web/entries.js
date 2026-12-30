@@ -1,7 +1,7 @@
 // Network views share the native cards, live chart, ribbons and dialogs.
 // Actions on a tunnel always open the owning Entry, even for namesakes.
 import {h,btn,ib,menu,head,card,small,live,part,pillOf,pickOne,info,ask,toast,rate,mb,when,copy} from './ui.js';
-import {S,api,act,entryID,switchEntry,loadOverview,fleetRows,fleetVersions,toastErr} from './store.js';
+import {S,api,act,entryID,switchEntry,loadOverview,fleetRows,fleetVersions,cityOf,exitLabel,toastErr} from './store.js';
 import {ribbons} from './charts.js';
 import {plot} from './plot.js';
 import {hostBars} from './servers.js';
@@ -60,6 +60,14 @@ export function entryBar(page,part){
     pickOne(entries().map(e=>[e.id,e.label+(e.online?'':' · unreachable')]),entryID,id=>switchEntry(id,target),'Entry server'),
     entryID&&!S.ov.online&&status(false),page==='overview'&&btn('All entries','on-bg',()=>switchEntry(entryID,'overview'),'grid'),btn('All servers','on-bg',()=>switchEntry('','servers'),'server'))}
 
+export function renameButton(kind,id,value){
+  const exit=kind==='exit',name=value||(exit?cityOf(id)||id:'Primary');
+  const hint=exit?'Leave blank to use the city or host.':id?'Choose a unique entry name.':'Leave blank to use Primary.';
+  return ib('pen','Rename '+name,async()=>{
+    const r=await act('entries/rename',{title:'Rename '+name,ok:'Save',body:{kind,id},
+      fields:[{k:'label',label:'Server name',value,ph:name,hint:'Up to 48 characters. '+hint}]});
+    if(r)await loadOverview()})}
+
 function entryCard(e){
   const t=e.tunnels||[],speed=h('span.n');
   live(()=>{speed.textContent=e.online?rate(fleetRows(e).reduce((s,r)=>s+r.down,0))+' MB/s':'–'});
@@ -68,7 +76,7 @@ function entryCard(e){
     e.online?hostBars(()=>entry(e.id)?.host):h('p.mut',null,e.seen?'Last seen '+when(e.seen):'Waiting for the first reading.'),
     h('div.kv',null,'Download',speed),h('div.kv',null,'Tunnels',list(e,t.map(x=>x.name))),
     h('div.wb.end',null,e.online&&btn('Tunnels','',()=>open(e,'tunnels'),'route'),e.online&&btn('Manage','',()=>open(e,'servers/entry'),'gear'),
-      e.id&&ib('trash','Remove '+e.label,()=>remove(e))))}
+      renameButton('entry',e.id,e.label),e.id&&ib('trash','Remove '+e.label,()=>remove(e))))}
 function exitCard(k){
   const speed=h('span.n');
   live(()=>{
@@ -77,12 +85,12 @@ function exitCard(k){
       const names=new Set(r.tunnels);
       for(const t of fleetRows(entry(r.entry)))if(names.has(t.name))sum+=t.down}
     speed.textContent=k.online?rate(sum)+' MB/s':'–'});
-  return card('c6.srv.ex',['Exit server',small(k.host),bbrTag(k.res&&k.res.bbr)],status(k.online),
+  return card('c6.srv.ex',[k.label||cityOf(k.host)||'Exit server',small(k.host),bbrTag(k.res&&k.res.bbr)],status(k.online),
     k.version&&h('div.kv',null,'Version',h('span.n',null,k.version)),
     k.res&&hostBars(()=>k.res),h('div.kv',null,'Download',speed),
     k.routes.map(r=>{const e=entry(r.entry);return h('div.kv',null,
       h('span',null,link(e.label,()=>open(e,'servers/entry/'+r.host)),!r.online&&' · unreachable'),list(e,r.tunnels))}),
-    h('div.wb.end',null,k.routes.filter(r=>r.online).map(r=>btn('Manage via '+entry(r.entry).label,'',()=>switchEntry(r.entry,'servers/entry/'+r.host)))))}
+    h('div.wb.end',null,renameButton('exit',k.host,k.label||exitLabel(k.host)),k.routes.filter(r=>r.online).map(r=>btn('Manage via '+entry(r.entry).label,'',()=>switchEntry(r.entry,'servers/entry/'+r.host)))))}
 export async function checkFleet(){
   const r=await act('entries/update-check');
   if(!r)return;
@@ -119,7 +127,7 @@ export function allServers(){
     n>0&&btn('Update all','pri',updateFleet,'down'),btn('Check for updates','on-bg',checkFleet,'restart'),
     btn('Add an entry server','on-bg',addEntry,'plus'),btn('Add an exit server',n?'on-bg':'pri',addExitFleet,'plus'),
     ib('more','Entry pairing',ev=>menu(ev.currentTarget,entryActions().slice(1)))),
-    h('div.grid',null,entries().map(e=>part('entry-'+e.id,[e.online,e.host,e.tunnels,e.label,e.online?0:e.seen],()=>entryCard(e))),X.map((k,i)=>part('exit-'+i,[k,entries().map(e=>[e.id,e.label,e.tunnels])],()=>exitCard(k))))]}
+    h('div.grid',null,entries().map(e=>part('entry-'+e.id,[e.online,e.host,e.tunnels,e.label,e.online?0:e.seen],()=>entryCard(e))),X.map((k,i)=>part('exit-'+i,[k,cityOf(k.host),entries().map(e=>[e.id,e.label,e.tunnels])],()=>exitCard(k))))]}
 
 function networkChart(){
   const dn=h('span.n'),up=h('b.n'),cn=h('b.n'),count=h('b.n');

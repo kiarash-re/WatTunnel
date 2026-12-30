@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -50,11 +51,13 @@ func (s *Server) localOverview() entrySnapshot {
 
 type panelOverview struct {
 	entrySnapshot
-	TwoFA   bool         `json:"twofa"`
-	TGOn    bool         `json:"tg_on,omitempty"`
-	Seq     int64        `json:"seq"`
-	Entries []entryView  `json:"entries,omitempty"`
-	Exits   []sharedExit `json:"exits,omitempty"`
+	Label      string            `json:"label,omitempty"`
+	ExitLabels map[string]string `json:"exit_labels,omitempty"`
+	TwoFA      bool              `json:"twofa"`
+	TGOn       bool              `json:"tg_on,omitempty"`
+	Seq        int64             `json:"seq"`
+	Entries    []entryView       `json:"entries,omitempty"`
+	Exits      []sharedExit      `json:"exits,omitempty"`
 }
 
 func (s *Server) apiOverview(w http.ResponseWriter) {
@@ -65,18 +68,35 @@ func (s *Server) apiOverview(w http.ResponseWriter) {
 		TGOn:          tg.Enabled && tg.Token != "" && tg.ChatID != "",
 		Seq:           s.ovSeq.Load(),
 	}
-	o.Entries = s.entries.views(o.entrySnapshot)
-	o.Exits = mergeExits(o.Entries)
+	e := &s.entries
+	e.mu.Lock()
+	o.Label = e.config.Label
+	o.ExitLabels = maps.Clone(e.config.ExitLabels)
+	o.Entries = e.viewsLocked(o.entrySnapshot)
+	e.mu.Unlock()
+	if len(o.Entries) > 0 || len(o.ExitLabels) > 0 {
+		exits := exitsForLabels(o.Entries, o.entrySnapshot)
+		for i := range exits {
+			exits[i].applyLabel(o.ExitLabels)
+		}
+		if len(o.Entries) > 0 {
+			o.Exits = exits
+		}
+	}
 	writeJSON(w, 200, o)
 }
 
 func (e *entries) views(local entrySnapshot) []entryView {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.viewsLocked(local)
+}
+
+func (e *entries) viewsLocked(local entrySnapshot) []entryView {
 	if len(e.config.Peers) == 0 {
 		return nil
 	}
-	views := []entryView{{Label: "Primary", Online: true, entrySnapshot: local}}
+	views := []entryView{{Label: e.primaryLabel(), Online: true, entrySnapshot: local}}
 	for _, p := range e.config.Peers {
 		x := e.cache[p.ID]
 		v := entryView{ID: p.ID, Label: p.Label, Online: x.online, entrySnapshot: x.snapshot}
@@ -122,6 +142,14 @@ func (s *Server) pollEntries(ctx context.Context) {
 	}
 }
 
+// A rename during a poll must still let the result clear the busy flag.
+// Replacing or removing the pairing invalidates the result.
+func (e *entries) paired(p entryPeer) bool {
+	return slices.ContainsFunc(e.config.Peers, func(q entryPeer) bool {
+		return q.entryAddress == p.entryAddress && q.Claim == p.Claim
+	})
+}
+
 // At most one outstanding poll per peer. A slow or offline Entry can
 // never stall the primary's own sampler, SSE stream or overview request.
 func (s *Server) refreshEntry(p entryPeer, force bool) {
@@ -129,7 +157,7 @@ func (s *Server) refreshEntry(p entryPeer, force bool) {
 	e.mu.Lock()
 	x := e.cache[p.ID]
 	full := force || !x.online || time.Since(x.full) >= 10*time.Second
-	if x.busy || !slices.Contains(e.config.Peers, p) || (!force && !x.online && time.Since(x.full) < 10*time.Second) || (!force && s.hub.count() == 0 && time.Since(x.full) < 30*time.Second) {
+	if x.busy || !e.paired(p) || (!force && !x.online && time.Since(x.full) < 10*time.Second) || (!force && s.hub.count() == 0 && time.Since(x.full) < 30*time.Second) {
 		e.mu.Unlock()
 		return
 	}
@@ -162,7 +190,7 @@ func (s *Server) refreshEntry(p entryPeer, force bool) {
 		x.seen = time.Now()
 	}
 	e.mu.Lock()
-	if slices.Contains(e.config.Peers, p) {
+	if e.paired(p) {
 		e.cache[p.ID] = x
 	}
 	e.mu.Unlock()
@@ -178,14 +206,33 @@ type exitRoute struct {
 	Tunnels []string `json:"tunnels"`
 }
 type sharedExit struct {
-	Host      string      `json:"host"`
-	Online    bool        `json:"online"`
-	Res       *Host       `json:"res,omitempty"`
-	Seen      int64       `json:"seen,omitempty"`
-	Routes    []exitRoute `json:"routes"`
-	Version   string      `json:"version,omitempty"`
-	CanUpdate bool        `json:"can_update"`
-	updateVia exitUpdateRoute
+	Label       string      `json:"label,omitempty"`
+	Host        string      `json:"host"`
+	Online      bool        `json:"online"`
+	Res         *Host       `json:"res,omitempty"`
+	Seen        int64       `json:"seen,omitempty"`
+	Routes      []exitRoute `json:"routes"`
+	Version     string      `json:"version,omitempty"`
+	CanUpdate   bool        `json:"can_update"`
+	updateVia   exitUpdateRoute
+	keys, hosts []string
+}
+
+func (x *sharedExit) applyLabel(labels map[string]string) {
+	x.Label = labels[x.Host]
+	for _, key := range x.keys {
+		if x.Label != "" {
+			break
+		}
+		x.Label = labels[key]
+	}
+	// Per-entry pages use the dial host, which may differ from the
+	// freshest host selected for the shared card.
+	if x.Label != "" {
+		for _, host := range x.hosts {
+			labels[host] = x.Label
+		}
+	}
 }
 
 // A pairing UUID can differ per tunnel. Prefer the Exit's machine
@@ -236,6 +283,14 @@ func exitAliases(k Kharej) []string {
 	}
 	add(k.Host)
 	return addrs
+}
+
+// Single-entry panels omit the fleet views but use the same alias matching.
+func exitsForLabels(views []entryView, local entrySnapshot) []sharedExit {
+	if len(views) == 0 {
+		views = []entryView{{Online: true, entrySnapshot: local}}
+	}
+	return mergeExits(views)
 }
 
 func mergeExits(entries []entryView) []sharedExit {
@@ -327,6 +382,17 @@ func mergeExits(entries []entryView) []sharedExit {
 				}
 			}
 			x := &out[i]
+			// Retain all dial hosts, including aliases folded into one route.
+			x.hosts = append(x.hosts, k.Host)
+			x.keys = append(x.keys, k.Host)
+			if id != "" {
+				x.keys = append(x.keys, id)
+			}
+			for _, a := range aliases {
+				if owner, known := ids[a]; !known || owner != "" && owner == id {
+					x.keys = append(x.keys, a)
+				}
+			}
 			online := v.Online && k.Online
 			// These are gauges of the same machine. Use the freshest reachable
 			// reading once, never sum its RAM, CPU or interface counters.

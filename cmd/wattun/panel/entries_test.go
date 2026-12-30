@@ -559,3 +559,117 @@ func TestFleetSkipsCurrentEntries(t *testing.T) {
 		t.Fatal("missing peer reported a successful update")
 	}
 }
+
+func TestEntryRename(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	rename := func(kind, id, label string, want int) {
+		t.Helper()
+		before := s.ovSeq.Load()
+		body, err := json.Marshal(map[string]string{"kind": kind, "id": id, "label": label})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := do(s, "POST", api+"entries/rename", string(body), xr, ck)
+		if w.Code != want {
+			t.Fatalf("rename %s %q to %q: got %d %s, want %d", kind, id, label, w.Code, w.Body, want)
+		}
+		if (s.ovSeq.Load() > before) != (want == 200) {
+			t.Fatal("overview should refresh only on success")
+		}
+	}
+	overview := func() panelOverview {
+		t.Helper()
+		w := do(s, "GET", api+"overview", "", nil, ck)
+		var o panelOverview
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &o) != nil {
+			t.Fatal(w.Code, w.Body)
+		}
+		return o
+	}
+	const host = "exit.example.org"
+	s.kh = []Kharej{{Host: host, Identity: "machine", Online: true, Seen: 1, Res: &Host{IP: "203.0.113.4"}}}
+	rename("other", host, "Paris", 400)
+	rename("exit", "", "Paris", 400)
+	rename("entry", "unknown", "Paris", 404)
+	rename("entry", "", strings.Repeat("ب", 49), 400)
+	rename("exit", host, "line\nbreak", 400)
+	rename("entry", "", "tab\t", 400)
+	rename("exit", host, "bad\u0085name", 400)
+	for _, body := range []string{`{"kind":"entry","label":"A"}`, `{"kind":"entry","id":""}`, `{"kind":"exit","id":"a","label":null}`} {
+		if w := do(s, "POST", api+"entries/rename", body, xr, ck); w.Code != 400 {
+			t.Fatalf("invalid body %s: %d", body, w.Code)
+		}
+	}
+	if _, err := os.Stat(s.entries.file); !os.IsNotExist(err) {
+		t.Fatal("invalid rename created entries.json")
+	}
+
+	rename("exit", host, "  Paris  ", 200)
+	if o := overview(); o.ExitLabels[host] != "Paris" || o.Exits != nil || o.Entries != nil {
+		t.Fatalf("single entry: %+v", o)
+	}
+	if fi, err := os.Stat(s.entries.file); err != nil || fi.Mode().Perm() != 0600 {
+		t.Fatal("label storage permissions", err)
+	}
+	rename("exit", host, " ", 200)
+	if o := overview(); o.ExitLabels != nil {
+		t.Fatal("exit label not cleared", o.ExitLabels)
+	}
+	rename("entry", "", "  Central  ", 200)
+	if o := overview(); o.Label != "Central" || o.Entries != nil {
+		t.Fatal("single primary label", o.Label)
+	}
+
+	p := entryPeer{entryAddress: entryAddress{ID: "north"}, Label: "North", Claim: "pairing"}
+	s.entries.config.Peers = []entryPeer{p, {entryAddress: entryAddress{ID: "south"}, Label: "South"}}
+	const alias = "other.example.org"
+	s.entries.cache[p.ID] = entryCache{online: true, snapshot: entrySnapshot{Kharej: []Kharej{
+		{Host: alias, Identity: "machine", Online: true, Seen: 2, Res: &Host{IP6: "2001:db8::4"}},
+	}}}
+	rename("entry", p.ID, " ", 400)
+	for _, label := range []string{"south", "CENTRAL", "Primary"} {
+		rename("entry", p.ID, label, 409)
+	}
+	rename("entry", "", "nOrth", 409)
+	long := strings.Repeat("ب", 48)
+	rename("entry", p.ID, long, 200)
+	if !s.entries.paired(p) {
+		t.Fatal("rename invalidated an in-progress peer poll")
+	}
+	if o := overview(); len(o.Entries) != 3 || o.Entries[0].Label != "Central" || o.Entries[1].Label != long || !o.Entries[1].Online {
+		t.Fatalf("entry names or status: %+v", o.Entries)
+	}
+	rename("exit", host, "West coast", 200)
+	var restored entries
+	restored.load(s.dataDir)
+	if restored.err != nil || restored.primaryLabel() != "Central" || restored.config.ExitLabels[host] != "West coast" {
+		t.Fatal("names lost on restart", restored.err)
+	}
+	if got, ok := restored.peer(p.ID); !ok || got.Label != long || got.Claim != p.Claim {
+		t.Fatal("peer rename did not preserve pairing")
+	}
+	for _, key := range []string{host, "machine", "203.0.113.4", "2001:db8::4"} {
+		rename("exit", key, "West", 200)
+		o := overview()
+		if len(o.Exits) != 1 || o.Exits[0].Host != alias || o.Exits[0].Label != "West" || o.ExitLabels[alias] != "West" || o.ExitLabels[host] != "West" {
+			t.Fatalf("shared name via %s: %+v %+v", key, o.Exits, o.ExitLabels)
+		}
+		rename("exit", alias, "", 200)
+		if o := overview(); o.ExitLabels != nil || len(o.Exits) != 1 || o.Exits[0].Label != "" {
+			t.Fatalf("reset via freshest host: %+v %+v", o.Exits, o.ExitLabels)
+		}
+	}
+	rename("entry", "", "", 200)
+	if o := overview(); o.Label != "" || o.Entries[0].Label != "Primary" {
+		t.Fatal("primary reset failed")
+	}
+
+	rename("exit", host, "Existing", 200)
+	s.entries.file = filepath.Join(s.dataDir, "missing", "entries.json")
+	rename("exit", host, "Lost", 500)
+	rename("entry", p.ID, "Lost", 500)
+	if o := overview(); o.ExitLabels[host] != "Existing" || o.Entries[1].Label != long {
+		t.Fatal("failed save changed the live names")
+	}
+}

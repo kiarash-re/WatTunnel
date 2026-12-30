@@ -66,9 +66,10 @@ const gone={};export const colOf=n=>{const a=tunnels(),i=a.findIndex(t=>t.name==
 export const isGone=n=>!!S.ov&&!tun(n);
 /* the exit server a tunnel ends on: the pairing knows it by host, the tunnel by its peer or by name */
 export const khOf=t=>{const a=(S.ov&&S.ov.kharej)||[];return a.find(k=>k.via.includes(t.name))||a.find(k=>t.peer&&(k.host===t.peer||t.peer.startsWith(k.host+':')))};
-export const cityOf=host=>{const g=S.ov&&S.ov.geo&&S.ov.geo[host];return (g&&g.city)||''};
+export const exitLabel=host=>{const name=S.ov?.exit_labels?.[host];return typeof name==='string'?name:''};
+export const cityOf=host=>exitLabel(host)||S.ov?.geo?.[host]?.city||'';
 export const placeOf=t=>{const k=khOf(t),host=k?k.host:t.peer;return cityOf(host)||host||(t.role==='Kharej'?'entry server':'exit server')};
-export const hereName=()=>cityOf(S.ov&&S.ov.host.ip)||(S.ov&&S.ov.host.name)||'here';
+export const hereName=()=>S.ov?.label||S.ov?.geo?.[S.ov.host.ip]?.city||S.ov?.host.name||'here';
 export const blockedOf=n=>{for(const k of (S.ov&&S.ov.kharej)||[])if(k.blocked&&k.blocked[n])return k.blocked[n];return ''};
 /* [class, words]: never Up before the tunnel says so */
 export function statusOf(t){const l=S.live[t.name];if(S.busy[t.name])return['slow',S.busy[t.name]];
@@ -87,13 +88,15 @@ export function fleetVersions(o=S.ov){
   const old=v=>version(v)&&newer(latest,version(v));
   const behind=entries.filter(e=>old(e.host.version)).map(e=>e.label);
   const manual=[];
-  for(const k of exits)if(old(k.version))(k.can_update?behind:manual).push(k.host);
+  for(const k of exits)if(old(k.version))(k.can_update?behind:manual).push(k.label||k.host);
   return {latest,behind,manual}}
 export const latest=()=>S.ov?.entries?fleetVersions().latest:S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(k=>k.version)].filter(Boolean).reduce((a,b)=>newer(b,a)?b:a);
 /* what the pairing lets this panel do on an exit server; one that does not say is not held back */
 const CAPS=['tunnel','create','manage','full'];export const may=(k,need)=>!CAPS.includes(k.caps)||CAPS.indexOf(k.caps)>=CAPS.indexOf(need);
 /* the servers with an older version that this panel can update */
-export const behind=()=>{if(S.ov?.entries)return fleetVersions().behind;if(entryID)return [];const o=S.ov,L=o&&o.latest;return L?[o.host.version&&newer(L,o.host.version)&&'this server',...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
+// Update targets depend on versions, even when an exit is named "this server".
+export const localBehind=()=>!!(!S.ov?.entries&&S.ov?.latest&&S.ov.host.version&&newer(S.ov.latest,S.ov.host.version));
+export const behind=()=>{if(S.ov?.entries)return fleetVersions().behind;if(entryID)return [];const o=S.ov,L=o&&o.latest;return L?[localBehind()&&(o.label||'this server'),...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
 /* ---- live: one sample a second, five minutes kept per tunnel ---- */
 const KEEP=320;
 export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hist[n]=S.hist[n]||[];a.seeded=true;const d=await get('tunnels/'+enc(n)+'/history'),t=tun(n);if(!Array.isArray(d)||d.length<2||d.some(x=>x.bytes_in===undefined))return; // an engine before 4.0.1 kept no byte totals

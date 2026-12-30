@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
@@ -20,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/JohnWatsoon/WatTunnel/wat"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -42,11 +45,13 @@ type entryPeer struct {
 	Claim string
 }
 type entryConfig struct {
-	ID       string
-	Incoming string
-	Invite   []byte
-	Until    int64
-	Peers    []entryPeer
+	Label      string            `json:",omitempty"`
+	ExitLabels map[string]string `json:",omitempty"`
+	ID         string
+	Incoming   string
+	Invite     []byte
+	Until      int64
+	Peers      []entryPeer
 }
 type entries struct {
 	mu       sync.Mutex
@@ -365,6 +370,110 @@ func (s *Server) apiEntryRevoke(c *call) {
 	c.ok(map[string]bool{"ok": true})
 }
 
+// Caller holds mu. The primary has the empty ID in the panel, regardless
+// of whether it has ever issued a pairing token of its own.
+func (e *entries) primaryLabel() string {
+	if e.config.Label != "" {
+		return e.config.Label
+	}
+	return "Primary"
+}
+
+func (e *entries) labelTaken(id, label string) bool {
+	// Keep the default available so the primary can always reset its name.
+	if id != "" && (strings.EqualFold(label, "Primary") || strings.EqualFold(label, e.primaryLabel())) {
+		return true
+	}
+	return slices.ContainsFunc(e.config.Peers, func(p entryPeer) bool {
+		return p.ID != id && strings.EqualFold(p.Label, label)
+	})
+}
+
+// Caller holds mu. The freshest route (and thus the card's host) can
+// change between edits. Remove the old name even when editing via an alias.
+func (e *entries) renamedExits(local entrySnapshot, id, label string) map[string]string {
+	labels := maps.Clone(e.config.ExitLabels)
+	if len(labels) > 0 {
+		for _, x := range exitsForLabels(e.viewsLocked(local), local) {
+			if !slices.Contains(x.keys, id) {
+				continue
+			}
+			for _, key := range x.keys {
+				delete(labels, key)
+			}
+		}
+	}
+	delete(labels, id)
+	if label != "" {
+		if labels == nil {
+			labels = make(map[string]string)
+		}
+		labels[id] = label
+	}
+	return labels
+}
+
+func (s *Server) apiEntryRename(c *call) {
+	var in struct {
+		Kind      string
+		ID, Label *string
+	}
+	if c.json(&in) != nil || in.ID == nil || in.Label == nil || (in.Kind != "entry" && in.Kind != "exit") {
+		c.fail(400, "Give the server kind, ID and name.")
+		return
+	}
+	id, label := *in.ID, strings.TrimSpace(*in.Label)
+	if strings.IndexFunc(*in.Label, unicode.IsControl) >= 0 || utf8.RuneCountInString(label) > 48 {
+		c.fail(400, "Use up to 48 characters without control characters.")
+		return
+	}
+	e := &s.entries
+	if in.Kind == "entry" {
+		// Pairing checks uniqueness before making a network call.
+		e.pairing.Lock()
+		defer e.pairing.Unlock()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reloadIfChanged()
+	cfg := e.config
+	switch in.Kind {
+	case "entry":
+		if id != "" && label == "" {
+			c.fail(400, "Give this entry a name.")
+			return
+		}
+		if e.labelTaken(id, label) {
+			c.fail(409, "That entry name is taken.")
+			return
+		}
+		if id == "" {
+			cfg.Label = label
+		} else {
+			i := slices.IndexFunc(cfg.Peers, func(p entryPeer) bool { return p.ID == id })
+			if i < 0 {
+				c.fail(404, "No such entry.")
+				return
+			}
+			cfg.Peers = slices.Clone(cfg.Peers)
+			cfg.Peers[i].Label = label
+		}
+	case "exit":
+		if id == "" || id != strings.TrimSpace(id) || len(id) > 512 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+			c.fail(400, "Give the exit host or identity.")
+			return
+		}
+		cfg.ExitLabels = e.renamedExits(entrySnapshot{Kharej: s.kharejSnap()}, id, label)
+	}
+	if e.save(cfg) != nil {
+		c.fail(500, "Could not save the server name.")
+		return
+	}
+	s.audit(c, in.Kind+" renamed", id, "ok")
+	s.notifyOverview()
+	c.ok(map[string]bool{"ok": true})
+}
+
 func (s *Server) apiEntryAdd(c *call) {
 	s.entries.pairing.Lock()
 	defer s.entries.pairing.Unlock()
@@ -381,6 +490,7 @@ func (s *Server) apiEntryAdd(c *call) {
 	e := &s.entries
 	e.mu.Lock()
 	cfg, unavailable := e.config, e.err != nil || e.file == ""
+	taken := e.labelTaken(v.ID, in.Label)
 	e.mu.Unlock()
 	if cfg.ID == v.ID || unavailable {
 		c.fail(409, "Cannot add this entry here.")
@@ -391,11 +501,9 @@ func (s *Server) apiEntryAdd(c *call) {
 		c.fail(409, "Too many entries.")
 		return
 	}
-	for _, p := range cfg.Peers {
-		if p.ID != v.ID && strings.EqualFold(in.Label, p.Label) {
-			c.fail(409, "That entry name is taken.")
-			return
-		}
+	if taken {
+		c.fail(409, "That entry name is taken.")
+		return
 	}
 	ctx, cancel := contextWithEntryTimeout(c.r.Context())
 	defer cancel()

@@ -130,6 +130,8 @@ export const row=(l,d,x)=>h('div.set.sm',null,h('div',null,h('b',null,l),d&&h('p
 export const bar=(n,p,v,c)=>[h('span',null,n),h('div.trk'+(c?'.'+c:''),null,h('i',{css:{width:Math.max(0,Math.min(100,p||0))+'%'}})),h('span.n',null,v)];
 export const pillOf=(cls,t)=>h('span.pill.'+cls,null,h('i'),t);
 /* a server's name: dot letters, or plain tiles when the name has letters the board does not know */
+// The split-flap display uppercases and truncates. Keep custom names intact.
+export const serverName=(label,fallback)=>label?h('div.server-name',{dir:'auto'},label):flaps(fallback);
 export const flaps=w=>dotable(w)?board([...String(w)].slice(0,16).join('')):h('div.flaps',{role:'img','aria-label':w},[...String(w).toUpperCase()].slice(0,16).map((c,i)=>h('span.flap'+(c===' '?'.sp':''),{'aria-hidden':'true',css:{'--w':i}},c)));
 export const head=(t,p,...acts)=>h('div.head',null,h('div',null,h('h1',null,t),p&&h('p',null,...[].concat(p))),h('div.acts',null,...acts));
 export const copy=async t=>{try{await navigator.clipboard.writeText(t);toast('Copied')}catch(e){const a=h('textarea',{css:{position:'fixed',opacity:0}});a.value=t;(document.querySelector('dialog[open]')||document.body).append(a);a.select();document.execCommand('copy');a.remove();toast('Copied')}};
