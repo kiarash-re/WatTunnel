@@ -35,14 +35,21 @@ func panelCmd(args []string) int {
 	}
 	switch sub {
 	case "on":
-		dom := ""
-		if len(args) > 2 && args[1] == "--domain" {
-			dom = strings.ToLower(strings.TrimSpace(args[2]))
-			if !panelDomainOK(dom) {
-				return 2
-			}
+		opts, ok := parsePanelOn(args[1:])
+		if !ok {
+			fmt.Fprintln(Stderr, "usage: wattun panel on [--domain NAME] [--entry-token [--addr IP:PORT]]")
+			return 2
 		}
-		return b2i(panelEnable(dom))
+		if opts.domain != "" && !panelDomainOK(opts.domain) {
+			return 2
+		}
+		if !panelEnable(opts.domain) {
+			return 1
+		}
+		if opts.entryToken {
+			return b2i(panelEntryToken(opts.tokenArgs))
+		}
+		return 0
 	case "off":
 		return b2i(panelDisable(len(args) > 1 && args[1] == "--forget"))
 	case "url", "status", "":
@@ -56,9 +63,46 @@ func panelCmd(args []string) int {
 	case "entry-token":
 		return b2i(panelEntryToken(args[1:]))
 	default:
-		fmt.Fprintln(Stderr, "usage: wattun panel on [--domain NAME] | off [--forget] | url | status | reset | 2fa | 2fa-reset | entry-token [--addr IP:PORT]")
+		fmt.Fprintln(Stderr, "usage: wattun panel on [--domain NAME] [--entry-token [--addr IP:PORT]] | off [--forget] | url | status | reset | 2fa | 2fa-reset | entry-token [--addr IP:PORT]")
 		return 2
 	}
+}
+
+type panelOnOptions struct {
+	domain     string
+	entryToken bool
+	tokenArgs  []string
+}
+
+func parsePanelOn(args []string) (panelOnOptions, bool) {
+	var opts panelOnOptions
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--entry-token" {
+			opts.entryToken = true
+			continue
+		}
+		name, value, inline := strings.Cut(args[i], "=")
+		if !inline {
+			i++
+			if i >= len(args) {
+				return opts, false
+			}
+			value = args[i]
+		}
+		value = strings.TrimSpace(value)
+		if value == "" || strings.HasPrefix(value, "-") {
+			return opts, false
+		}
+		switch name {
+		case "--domain":
+			opts.domain = strings.ToLower(value)
+		case "--addr":
+			opts.tokenArgs = []string{"--addr", value}
+		default:
+			return opts, false
+		}
+	}
+	return opts, opts.entryToken || opts.tokenArgs == nil
 }
 
 func randInt(lo, hi int) int {
@@ -500,7 +544,7 @@ func panelEntryToken(args []string) bool {
 	cfg, err := panel.LoadConfig(panelConf())
 	if err != nil {
 		Err("The web panel is not enabled on this server yet.")
-		Hint("Run 'wattun panel on' first, then 'wattun panel entry-token'.")
+		Hint("Run 'wattun panel on --entry-token' to enable the panel and get a token.")
 		return false
 	}
 	if !panelOn() {

@@ -32,9 +32,12 @@ async function invite(){
   info('Entry pairing token',h('div.tokb',null,h('div',null,t,btn('Copy the token','pri',()=>copy(r.token),'copy'),
     h('p.hint',null,'Keep this token private. It works once for 10 minutes. On the primary, open Servers, then More for this server and Add an entry server.'))))}
 export async function addEntry(){
+  const cmd=S.me.cli+' panel on --entry-token';
   const r=await act('entries/add',{title:'Add an entry server',full:true,ok:'Pair entry',
+    confirm:['Run this command over SSH on the new entry server to enable its panel and get a token.',
+      h('span.kb.set.sm',null,h('code.m.keyt',null,cmd),btn('Copy','',()=>copy(cmd),'copy'))],
     fields:[{k:'label',label:'Entry name',ph:'Tehran-2',hint:'Use letters, numbers, - or _.'},
-      {k:'token',area:true,rows:4,label:'Entry pairing token',ph:'wate1:',hint:'On the other entry, run wattun panel entry-token (or open Servers → More → Make an entry token).'}]});
+      {k:'token',area:true,rows:4,label:'Entry pairing token',ph:'wate1:',hint:'Paste the wate1: token within 10 minutes. You can also get one from Servers → More → Make an entry token on the new entry.'}]});
   if(r){toast('Entry paired');await loadOverview()}}
 const revoke=()=>act('entries/revoke',{title:'Revoke entry access?',full:true,danger:true,ok:'Revoke',
   confirm:'The primary loses access to this entry. Unused invitations expire now. Tunnels keep running.'}).then(r=>r&&toast('Access revoked'));
