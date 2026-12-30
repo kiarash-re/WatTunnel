@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,12 +155,12 @@ func sampleMCPFixture() *fakeMCPData {
 		},
 		logs: map[string][]string{
 			"alpha-de": {
-				"2026-12-30T12:34:56+0000 host wattun[123]: unit wattun@alpha-de connected to 203.0.113.55:443 ([2001:db8:85a3::8a2e:370:7334]:443)",
-				"2026-12-30T12:35:01+0000 host wattun[123]: loaded key=MySuperSecretKey psk: TopSecret99 token=BearerTok wat1:abc123.def456 pair=watp1:1|uuid|secret|full",
+				"2026-12-30T12:34:56+0000 iran-edge-01 wattun[123]: unit wattun@alpha-de connected to 203.0.113.55:443 ([2001:db8:85a3::8a2e:370:7334]:443) via cdn.secret-domain.example",
+				`2026-12-30T12:35:01+0000 iran-edge-01 wattun[123]: loaded key=MySuperSecretKey psk: TopSecret99 token=BearerTok wat1:abc123.def456 pair=watp1:1|uuid|secret|full {"psk":"JsonPskVal","token":"JsonTokVal","secret":"JsonSecVal"} Authorization: Basic dXNlcjpwYXNz`,
 			},
 		},
 		daemonLogs: []string{
-			"2026-12-30T12:00:00+0000 host wattund[99]: supervising alpha-de from 198.51.100.10",
+			"2026-12-30T12:00:00+0000 iran-edge-01 wattund[99]: supervising alpha-de from 198.51.100.10",
 		},
 		exits: []panel.Kharej{
 			{
@@ -327,6 +328,8 @@ func TestMCPProtocolFramingAndErrors(t *testing.T) {
 func TestMCPPrivacyMaskingAndUnmasked(t *testing.T) {
 	m := newMCPMasker(true)
 	m.RegisterTunnels([]string{"zeta-nl", "alpha-de"})
+	m.RegisterHost("iran-edge-01")
+	m.RegisterHost("cdn.private.example")
 
 	if got := m.MaskTunnel("alpha-de"); got != "tunnel-1" {
 		t.Fatalf("alpha-de -> %q, want tunnel-1", got)
@@ -344,18 +347,27 @@ func TestMCPPrivacyMaskingAndUnmasked(t *testing.T) {
 	if got := m.MaskAddr("[2001:db8:85a3::1]:8443"); got != "[2001:db8::xxxx]:8443" {
 		t.Fatalf("IPv6 addr -> %q", got)
 	}
-	if got := m.MaskAddr("cdn.private.example:443"); got != "host-1:443" {
+	if got := m.MaskAddr("cdn.private.example:443"); got != "host-2:443" {
 		t.Fatalf("domain addr -> %q", got)
 	}
 
-	sample := "2026-12-30T12:34:56+0000 wattun@alpha-de ver=5.0.2 peer=198.51.100.42:443 ip6=2001:db8:85a3::8a2e:370:7334 key=Secret123 psk: MyPsk wat1:tok123 watp1:1|u|k|full Authorization: Bearer jwt_xyz"
+	sample := `2026-12-30T12:34:56+0000 iran-edge-01 wattun@alpha-de ver=5.0.2 host=cdn.private.example peer=198.51.100.42:443 ip6=2001:db8:85a3::8a2e:370:7334 key=Secret123 psk: MyPsk wat1:tok123 watp1:1|u|k|full {"psk":"json_psk","token":"json_tok","key":"json_key","secret":"json_sec","password":"json_pw"} Authorization: Bearer jwt_xyz Authorization: Basic dXNlcjpwYXNz`
 	redacted := m.MaskText(sample)
-	for _, forbidden := range []string{"alpha-de", "198.51.100.42", "8a2e", "Secret123", "MyPsk", "tok123", "jwt_xyz"} {
+	for _, forbidden := range []string{
+		"iran-edge-01", "cdn.private.example", "alpha-de", "198.51.100.42", "8a2e",
+		"Secret123", "MyPsk", "tok123", "jwt_xyz", "dXNlcjpwYXNz",
+		"json_psk", "json_tok", "json_key", "json_sec", "json_pw",
+	} {
 		if strings.Contains(redacted, forbidden) {
 			t.Errorf("masked text leaked %q:\n%s", forbidden, redacted)
 		}
 	}
-	for _, want := range []string{"12:34:56", "tunnel-1", "5.0.2", "198.51.x.x:443", "2001:db8::xxxx", "wat1:[REDACTED]", "watp1:[REDACTED]"} {
+	for _, want := range []string{
+		"12:34:56", "host-1", "host-2", "tunnel-1", "5.0.2",
+		"198.51.x.x:443", "2001:db8::xxxx", "wat1:[REDACTED]", "watp1:[REDACTED]",
+		`"psk":"[REDACTED]"`, `"token":"[REDACTED]"`, `"password":"[REDACTED]"`,
+		"Authorization: Bearer [REDACTED]", "Authorization: Basic [REDACTED]",
+	} {
 		if !strings.Contains(redacted, want) {
 			t.Errorf("masked text missing %q:\n%s", want, redacted)
 		}
@@ -389,11 +401,12 @@ func TestMCPToolsMaskedEndToEnd(t *testing.T) {
 		t.Fatalf("got %d responses, want 6", len(resps))
 	}
 
-	// Verify none of the masked tool outputs leak real tunnel names, real IPs, or secrets.
+	// Verify none of the masked tool outputs leak real tunnel names, real hostnames, real IPs, or secrets.
 	forbidden := []string{
 		"alpha-de", "zeta-nl", "iran-edge-01",
 		"198.51.100.10", "203.0.113.55", "secret-domain.example",
 		"MySuperSecretKey", "TopSecret99", "abc123.def456", "8a2e",
+		"JsonPskVal", "JsonTokVal", "JsonSecVal", "dXNlcjpwYXNz",
 	}
 	for i := 0; i < 5; i++ {
 		txt, isErr := extractToolText(t, resps[i])
@@ -505,4 +518,68 @@ func TestReadOutagesFileReadOnly(t *testing.T) {
 func jsonInt(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestMCPBatchRequests(t *testing.T) {
+	fx := sampleMCPFixture()
+	var in bytes.Buffer
+	// 1. Mixed batch: two requests + one notification -> array of 2 responses.
+	in.WriteString(`[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"tools/list"}]` + "\n")
+	// 2. Notification-only batch -> no response line at all.
+	in.WriteString(`[{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","method":"notifications/cancelled"}]` + "\n")
+	// 3. Empty batch -> single -32600 error object.
+	in.WriteString(`[]` + "\n")
+
+	var out, errBuf bytes.Buffer
+	srv := newMCPServer(&in, &out, &errBuf, fx, true)
+	if err := srv.Serve(context.Background()); err != nil {
+		t.Fatalf("Serve failed: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 output lines (mixed batch + empty batch error), got %d:\n%s", len(lines), out.String())
+	}
+
+	var batchResp []rpcResponse
+	if err := json.Unmarshal([]byte(lines[0]), &batchResp); err != nil {
+		t.Fatalf("first line not a JSON array: %v (%s)", err, lines[0])
+	}
+	if len(batchResp) != 2 || string(batchResp[0].ID) != "1" || string(batchResp[1].ID) != "2" {
+		t.Fatalf("unexpected batch response: %+v", batchResp)
+	}
+
+	var emptyErr rpcResponse
+	if err := json.Unmarshal([]byte(lines[1]), &emptyErr); err != nil {
+		t.Fatalf("second line not a JSON object: %v (%s)", err, lines[1])
+	}
+	if emptyErr.Error == nil || emptyErr.Error.Code != rpcErrInvalidRequest {
+		t.Fatalf("expected -32600 for empty batch, got %+v", emptyErr)
+	}
+}
+
+func TestMCPServeContextCancellation(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	defer pr.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var out, errBuf bytes.Buffer
+	srv := newMCPServer(pr, &out, &errBuf, sampleMCPFixture(), true)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- srv.Serve(ctx)
+	}()
+
+	// Cancel while stdin is blocked with no data written.
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve returned error on cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve hung on blocked stdin after context cancellation")
+	}
 }

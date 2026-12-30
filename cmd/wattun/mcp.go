@@ -103,31 +103,58 @@ func runMCP(ctx context.Context, args []string) error {
 	return srv.Serve(ctx)
 }
 
+type lineEvent struct {
+	line []byte
+	err  error
+}
+
 // Serve processes newline-delimited JSON-RPC 2.0 messages until EOF or ctx cancellation.
+// Reading happens in a background goroutine so signal/context cancellation exits promptly
+// even while stdin is blocked.
 func (s *mcpServer) Serve(ctx context.Context) error {
-	r := bufio.NewReaderSize(s.in, 64*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil
+	ch := make(chan lineEvent, 1)
+	go func() {
+		defer close(ch)
+		r := bufio.NewReaderSize(s.in, 64*1024)
+		for {
+			line, err := readBoundedLine(r, mcpMaxLineBytes)
+			select {
+			case ch <- lineEvent{line: line, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil && !errors.Is(err, errLineTooLong) {
+				return
+			}
 		}
-		line, err := readBoundedLine(r, mcpMaxLineBytes)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if len(bytes.TrimSpace(line)) > 0 {
-					s.handleLine(line)
-				}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case ev, ok := <-ch:
+			if !ok {
 				return nil
 			}
-			if errors.Is(err, errLineTooLong) {
-				s.writeError(json.RawMessage("null"), rpcErrInvalidRequest, "request exceeds maximum line size")
+			if ev.err != nil {
+				if errors.Is(ev.err, io.EOF) {
+					if len(bytes.TrimSpace(ev.line)) > 0 {
+						s.handleLine(ev.line)
+					}
+					return nil
+				}
+				if errors.Is(ev.err, errLineTooLong) {
+					s.writeJSON(makeErrorResp(json.RawMessage("null"), rpcErrInvalidRequest, "request exceeds maximum line size"))
+					continue
+				}
+				return ev.err
+			}
+			if len(bytes.TrimSpace(ev.line)) == 0 {
 				continue
 			}
-			return err
+			s.handleLine(ev.line)
 		}
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		s.handleLine(line)
 	}
 }
 
@@ -155,58 +182,96 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 }
 
 func (s *mcpServer) handleLine(line []byte) {
-	var req rpcRequest
-	if err := json.Unmarshal(line, &req); err != nil {
-		s.writeError(json.RawMessage("null"), rpcErrParse, "parse error: "+err.Error())
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 {
 		return
+	}
+
+	// JSON-RPC 2.0 batch request support (required by MCP 2025-03-26).
+	if trimmed[0] == '[' {
+		var batch []json.RawMessage
+		if err := json.Unmarshal(trimmed, &batch); err != nil {
+			s.writeJSON(makeErrorResp(json.RawMessage("null"), rpcErrParse, "parse error: "+err.Error()))
+			return
+		}
+		if len(batch) == 0 {
+			s.writeJSON(makeErrorResp(json.RawMessage("null"), rpcErrInvalidRequest, "empty batch"))
+			return
+		}
+		resps := make([]rpcResponse, 0, len(batch))
+		for _, item := range batch {
+			if resp := s.processRequest(item); resp != nil {
+				resps = append(resps, *resp)
+			}
+		}
+		if len(resps) > 0 {
+			s.writeJSON(resps)
+		}
+		return
+	}
+
+	if resp := s.processRequest(trimmed); resp != nil {
+		s.writeJSON(*resp)
+	}
+}
+
+func (s *mcpServer) processRequest(raw []byte) *rpcResponse {
+	var req rpcRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		r := makeErrorResp(json.RawMessage("null"), rpcErrParse, "parse error: "+err.Error())
+		return &r
 	}
 
 	isNotification := len(bytes.TrimSpace(req.ID)) == 0
 
 	if req.JSONRPC != "2.0" || req.Method == "" {
 		if !isNotification {
-			s.writeError(req.ID, rpcErrInvalidRequest, "invalid JSON-RPC 2.0 request")
+			r := makeErrorResp(req.ID, rpcErrInvalidRequest, "invalid JSON-RPC 2.0 request")
+			return &r
 		}
-		return
+		return nil
 	}
 
 	// Notifications must never produce a response.
 	if isNotification {
 		switch req.Method {
 		case "notifications/initialized", "notifications/cancelled":
-			return
+			return nil
 		default:
 			if strings.HasPrefix(req.Method, "notifications/") {
-				return
+				return nil
 			}
 			fmt.Fprintf(s.errOut, "wattun mcp: ignoring unknown notification %q\n", req.Method)
-			return
+			return nil
 		}
 	}
 
 	switch req.Method {
 	case "initialize":
-		s.handleInitialize(req)
+		return s.handleInitialize(req)
 	case "ping":
-		s.writeResult(req.ID, map[string]any{})
+		r := makeResultResp(req.ID, map[string]any{})
+		return &r
 	case "tools/list":
-		s.writeResult(req.ID, map[string]any{"tools": mcpToolsList()})
+		r := makeResultResp(req.ID, map[string]any{"tools": mcpToolsList()})
+		return &r
 	case "tools/call":
-		s.handleToolsCall(req)
+		return s.handleToolsCall(req)
 	default:
-		s.writeError(req.ID, rpcErrMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
+		r := makeErrorResp(req.ID, rpcErrMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
+		return &r
 	}
 }
 
-func (s *mcpServer) handleInitialize(req rpcRequest) {
+func (s *mcpServer) handleInitialize(req rpcRequest) *rpcResponse {
 	proto := mcpProtocolVersion
 	if len(req.Params) > 0 && string(req.Params) != "null" {
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
-			s.writeError(req.ID, rpcErrInvalidParams, "invalid initialize params: "+err.Error())
-			return
+			r := makeErrorResp(req.ID, rpcErrInvalidParams, "invalid initialize params: "+err.Error())
+			return &r
 		}
 		switch p.ProtocolVersion {
 		case "2024-11-05", "2025-03-26", "2025-06-18":
@@ -219,7 +284,7 @@ func (s *mcpServer) handleInitialize(req rpcRequest) {
 		instructions = "Read-only WatTunnel diagnostics and telemetry (--unmasked mode: real tunnel names and IPs are visible)."
 	}
 
-	s.writeResult(req.ID, map[string]any{
+	r := makeResultResp(req.ID, map[string]any{
 		"protocolVersion": proto,
 		"capabilities": map[string]any{
 			"tools": map[string]any{},
@@ -230,24 +295,25 @@ func (s *mcpServer) handleInitialize(req rpcRequest) {
 		},
 		"instructions": instructions,
 	})
+	return &r
 }
 
-func (s *mcpServer) handleToolsCall(req rpcRequest) {
+func (s *mcpServer) handleToolsCall(req rpcRequest) *rpcResponse {
 	if len(req.Params) == 0 || string(req.Params) == "null" {
-		s.writeError(req.ID, rpcErrInvalidParams, "missing params for tools/call")
-		return
+		r := makeErrorResp(req.ID, rpcErrInvalidParams, "missing params for tools/call")
+		return &r
 	}
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(req.Params, &p); err != nil {
-		s.writeError(req.ID, rpcErrInvalidParams, "invalid tools/call params: "+err.Error())
-		return
+		r := makeErrorResp(req.ID, rpcErrInvalidParams, "invalid tools/call params: "+err.Error())
+		return &r
 	}
 	if p.Name == "" {
-		s.writeError(req.ID, rpcErrInvalidParams, "missing tool name")
-		return
+		r := makeErrorResp(req.ID, rpcErrInvalidParams, "missing tool name")
+		return &r
 	}
 
 	var (
@@ -266,56 +332,57 @@ func (s *mcpServer) handleToolsCall(req rpcRequest) {
 	case "exits":
 		res, err = s.toolExits()
 	default:
-		s.writeError(req.ID, rpcErrInvalidParams, fmt.Sprintf("unknown tool: %s", p.Name))
-		return
+		r := makeErrorResp(req.ID, rpcErrInvalidParams, fmt.Sprintf("unknown tool: %s", p.Name))
+		return &r
 	}
 
 	if err != nil {
-		s.writeResult(req.ID, map[string]any{
+		r := makeResultResp(req.ID, map[string]any{
 			"content": []map[string]any{
 				{"type": "text", "text": err.Error()},
 			},
 			"isError": true,
 		})
-		return
+		return &r
 	}
 
 	payload, merr := json.MarshalIndent(res, "", "  ")
 	if merr != nil {
-		s.writeError(req.ID, rpcErrInternal, "failed to encode tool result: "+merr.Error())
-		return
+		r := makeErrorResp(req.ID, rpcErrInternal, "failed to encode tool result: "+merr.Error())
+		return &r
 	}
-	s.writeResult(req.ID, map[string]any{
+	r := makeResultResp(req.ID, map[string]any{
 		"content": []map[string]any{
 			{"type": "text", "text": string(payload)},
 		},
 	})
+	return &r
 }
 
-func (s *mcpServer) writeResult(id json.RawMessage, result any) {
-	s.writeResponse(rpcResponse{
+func makeResultResp(id json.RawMessage, result any) rpcResponse {
+	return rpcResponse{
 		JSONRPC: "2.0",
 		ID:      id,
 		Result:  result,
-	})
+	}
 }
 
-func (s *mcpServer) writeError(id json.RawMessage, code int, msg string) {
+func makeErrorResp(id json.RawMessage, code int, msg string) rpcResponse {
 	if len(bytes.TrimSpace(id)) == 0 {
 		id = json.RawMessage("null")
 	}
-	s.writeResponse(rpcResponse{
+	return rpcResponse{
 		JSONRPC: "2.0",
 		ID:      id,
 		Error: &rpcError{
 			Code:    code,
 			Message: msg,
 		},
-	})
+	}
 }
 
-func (s *mcpServer) writeResponse(resp rpcResponse) {
-	b, err := json.Marshal(resp)
+func (s *mcpServer) writeJSON(v any) {
+	b, err := json.Marshal(v)
 	if err != nil {
 		fmt.Fprintf(s.errOut, "wattun mcp: marshal response failed: %v\n", err)
 		return

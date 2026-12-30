@@ -51,6 +51,34 @@ func (m *mcpMasker) RegisterTunnels(names []string) {
 	}
 }
 
+// RegisterHost registers a hostname (such as os.Hostname() or a peer domain) so it is
+// also redacted whenever it appears in free-text logs or diagnostic reports.
+func (m *mcpMasker) RegisterHost(host string) {
+	if !m.enabled || host == "" {
+		return
+	}
+	host = strings.TrimSpace(host)
+	if host == "" || host == "localhost" {
+		return
+	}
+	if _, isIP := redactIPString(host); isIP {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.maskHostLocked(host)
+}
+
+func (m *mcpMasker) maskHostLocked(host string) string {
+	if alias, ok := m.hostToAlias[host]; ok {
+		return alias
+	}
+	m.nextHost++
+	alias := fmt.Sprintf("host-%d", m.nextHost)
+	m.hostToAlias[host] = alias
+	return alias
+}
+
 func (m *mcpMasker) maskTunnelLocked(real string) string {
 	if real == "" {
 		return ""
@@ -99,13 +127,7 @@ func (m *mcpMasker) MaskHost(host string) string {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if alias, ok := m.hostToAlias[host]; ok {
-		return alias
-	}
-	m.nextHost++
-	alias := fmt.Sprintf("host-%d", m.nextHost)
-	m.hostToAlias[host] = alias
-	return alias
+	return m.maskHostLocked(host)
 }
 
 // MaskAddr masks a single address or comma-separated list of peer addresses (IP, ip:port,
@@ -165,17 +187,22 @@ var (
 	reWatToken   = regexp.MustCompile(`\bwat1:[A-Za-z0-9+/=_.:-]+\b`)
 	reWatPairing = regexp.MustCompile(`\bwatp1:[A-Za-z0-9+/=_.:|-]+\b`)
 
-	// Secret key=value or key: value fields in logs or diagnostic output.
-	reSecretKV   = regexp.MustCompile(`(?i)\b(key|psk|secret|token|password|passwd|auth|x-request-id)(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)`)
-	reAuthHeader = regexp.MustCompile(`(?i)\b(authorization\s*:\s*(?:bearer\s+)?)[^\s,;]+`)
+	// Authorization headers/fields: covers Basic, Bearer, Token, Digest, or bare credential.
+	reAuthHeader = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*"?(?:(?:bearer|basic|token|digest)\s+)?)[^\s,;"]+`)
+
+	// JSON-quoted secret fields like "psk":"secret", "token": "abc", "key":"...", "password":"...".
+	reSecretJSON = regexp.MustCompile(`(?i)("(?:key|psk|secret|token|password|passwd|auth|x-request-id)"\s*:\s*)"[^"]*"`)
+
+	// Unquoted/log key=value or key: value fields.
+	reSecretKV = regexp.MustCompile(`(?i)\b(key|psk|secret|token|password|passwd|auth|x-request-id)(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}]+)`)
 
 	// Candidate IPv4 and IPv6 tokens (validated with netip.ParseAddr before redacting).
 	reIPv4 = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
 	reIPv6 = regexp.MustCompile(`(?i)(\[[0-9a-f:]+:[0-9a-f:]+\]|\b[0-9a-f]{0,4}:[0-9a-f:]*:[0-9a-f]{0,4}\b)`)
 )
 
-// MaskText redacts secrets, known tunnel names, and IPv4/IPv6 addresses from freeform text
-// such as journal logs or doctor diagnostic reports.
+// MaskText redacts secrets, known tunnel names, known hostnames, and IPv4/IPv6 addresses
+// from freeform text such as journal logs or doctor diagnostic reports.
 func (m *mcpMasker) MaskText(s string) string {
 	if !m.enabled || s == "" {
 		return s
@@ -185,18 +212,22 @@ func (m *mcpMasker) MaskText(s string) string {
 	s = reWatToken.ReplaceAllString(s, "wat1:[REDACTED]")
 	s = reWatPairing.ReplaceAllString(s, "watp1:[REDACTED]")
 
-	// 2. Redact key/psk/token/secret/password/Authorization values.
+	// 2. Redact Authorization headers, JSON-quoted secrets, and key=value secrets.
 	s = reAuthHeader.ReplaceAllString(s, "${1}[REDACTED]")
+	s = reSecretJSON.ReplaceAllString(s, `${1}"[REDACTED]"`)
 	s = reSecretKV.ReplaceAllString(s, "${1}${2}[REDACTED]")
 
-	// 3. Replace known real tunnel names (longest-first to avoid partial collisions).
+	// 3. Replace known real tunnel names and registered hostnames (longest-first).
 	m.mu.Lock()
 	type pair struct {
 		real  string
 		alias string
 	}
-	pairs := make([]pair, 0, len(m.realToAlias))
+	pairs := make([]pair, 0, len(m.realToAlias)+len(m.hostToAlias))
 	for real, alias := range m.realToAlias {
+		pairs = append(pairs, pair{real: real, alias: alias})
+	}
+	for real, alias := range m.hostToAlias {
 		pairs = append(pairs, pair{real: real, alias: alias})
 	}
 	m.mu.Unlock()
@@ -208,7 +239,7 @@ func (m *mcpMasker) MaskText(s string) string {
 		return pairs[i].real < pairs[j].real
 	})
 	for _, p := range pairs {
-		re := regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(p.real) + `($|[^A-Za-z0-9_-])`)
+		re := regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(p.real) + `($|[^A-Za-z0-9_.-])`)
 		s = re.ReplaceAllString(s, "${1}"+p.alias+"${2}")
 	}
 

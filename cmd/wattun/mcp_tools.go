@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/mgr"
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 // mcpOutage represents one outage record from the panel watchdog's outages.jsonl.
@@ -40,12 +44,62 @@ type mcpDataSource interface {
 	DaemonInfo() mgr.DaemonInfo
 }
 
-// liveMCPData reads live WatTunnel state via mgr and mgrBackend without mutating anything.
+// liveMCPData reads live WatTunnel state via local interfaces/sockets without mutating
+// files, making external HTTP IP lookups, running speedtests, or persisting claims.
 type liveMCPData struct {
 	be mgrBackend
 }
 
-func (d liveMCPData) Host() panel.Host { return d.be.Host() }
+// Host gathers local host and daemon telemetry strictly from local OS/kernel state
+// (never triggering external HTTP IP lookups).
+func (d liveMCPData) Host() panel.Host {
+	h := panel.Host{
+		Version: wat.Version,
+		IP:      localNonLoopbackIPv4(),
+		IP6:     sysutil.PublicIPv6(), // kernel netlink/routing table only, no network traffic
+		Role:    mgr.ServerSide(),
+	}
+	h.Name, _ = os.Hostname()
+	hostRes(&h)
+	h.ClockNTP = clockSynced()
+	h.CPUPct, h.WatCPUPct, h.WatMemMB, h.WatProcs = cpuUse()
+	if di := mgr.DaemonStatusInfo(); di.Active {
+		h.EngineMode = "single"
+		h.DaemonStale = di.Stale
+		h.DaemonRunning = di.Running
+		h.DaemonTunnels = di.Tunnels
+	} else {
+		h.EngineMode = "per-unit"
+	}
+	return h
+}
+
+// localNonLoopbackIPv4 returns the first non-loopback IPv4 address assigned to a local
+// interface (preferring globally routable addresses), without making any network calls.
+func localNonLoopbackIPv4() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet.IP == nil {
+			continue
+		}
+		ip4 := ipNet.IP.To4()
+		if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() {
+			continue
+		}
+		if !ip4.IsPrivate() {
+			return ip4.String()
+		}
+		if fallback == "" {
+			fallback = ip4.String()
+		}
+	}
+	return fallback
+}
 
 func (d liveMCPData) Tunnels() []panel.Tunnel {
 	dropTunnels()
@@ -80,9 +134,12 @@ func (d liveMCPData) BondPaths(name string) (string, []mgr.PathInfo) {
 func (d liveMCPData) Doctor(name string) string {
 	mgr.InitColor(false, 0)
 	var buf bytes.Buffer
-	// SpeedTest is intentionally nil: MCP doctor is strictly read-only and never generates
-	// bulk test traffic.
-	mgr.Doctor(name, &mgr.DoctorIO{Out: &buf})
+	// Pass a non-nil no-op SpeedTest: leaving SpeedTest nil in mgr.DoctorIO would
+	// invoke SpeedTestDefault (10 MB each way), violating MCP's read-only guarantee.
+	mgr.Doctor(name, &mgr.DoctorIO{
+		Out:       &buf,
+		SpeedTest: func(string) {},
+	})
 	return strings.TrimSpace(buf.String())
 }
 
@@ -136,7 +193,195 @@ func runJournalLines(unit string, lines int) ([]string, error) {
 	return strings.Split(s, "\n"), nil
 }
 
-func (d liveMCPData) Exits() []panel.Kharej { return d.be.Kharej() }
+// Exits queries paired exit (Kharej) servers strictly through already-running local unit
+// Scepter control sockets (never spawning one-shot dials or calling keepClaim).
+func (d liveMCPData) Exits() []panel.Kharej {
+	byHost := map[string]*panel.Kharej{}
+	var order []string
+	names := mgr.ManagedTunnels()
+	sort.SliceStable(names, func(i, j int) bool {
+		return mgr.ExplicitPaired(names[i]) && !mgr.ExplicitPaired(names[j])
+	})
+	for _, n := range names {
+		if mgr.Role(n) != "Iran" || !mgr.IsPaired(n) {
+			continue
+		}
+		host := mgr.PairHost(n)
+		if host == "" {
+			host = learnedHost(n)
+		}
+		k := byHost[host]
+		if k == nil {
+			k = &panel.Kharej{Host: host, Tunnels: []panel.RemoteTunnel{}}
+			byHost[host] = k
+			order = append(order, host)
+		}
+		if mgr.IsLinkTunnel(n) {
+			k.Link = n
+			k.Via = append([]string{n}, k.Via...)
+		} else {
+			k.Via = append(k.Via, n)
+		}
+	}
+	var units []string
+	for _, k := range byHost {
+		for _, via := range k.Via {
+			units = append(units, mgr.Unit(via))
+		}
+	}
+	st := mgr.UnitStates(units)
+	out := make([]panel.Kharej, 0, len(order))
+	for _, h := range order {
+		k := byHost[h]
+		for _, via := range k.Via {
+			if !st[mgr.Unit(via)].Active {
+				continue
+			}
+			if err := askKharejReadOnlySock(k, via); err != nil {
+				k.Err = err.Error()
+				continue
+			}
+			k.Online, k.Err, k.Seen = true, "", time.Now().Unix()
+			if k.Link == "" {
+				seenT := map[string]bool{}
+				for _, t := range k.Tunnels {
+					seenT[t.Name] = true
+				}
+				for _, v := range k.Via {
+					if v == via || !st[mgr.Unit(v)].Active {
+						continue
+					}
+					for _, rt := range askKharejListReadOnlySock(v) {
+						if !seenT[rt.Name] {
+							seenT[rt.Name] = true
+							k.Tunnels = append(k.Tunnels, rt)
+						}
+					}
+				}
+			}
+			remoteNames := make([]string, 0, len(k.Tunnels))
+			for _, t := range k.Tunnels {
+				remoteNames = append(remoteNames, t.Name)
+			}
+			k.Twins = map[string]string{}
+			for _, v := range k.Via {
+				if twin := mgr.CachedKharejTwin(v, remoteNames); twin != "" {
+					k.Twins[v] = twin
+					for _, t := range k.Tunnels {
+						if t.Name == twin {
+							if bad := mgr.PortsNotAllowed(v, t.Ports); len(bad) > 0 {
+								if k.Blocked == nil {
+									k.Blocked = map[string]string{}
+								}
+								k.Blocked[v] = strings.Join(bad, ",")
+							}
+						}
+					}
+				}
+			}
+			break
+		}
+		if !k.Online && k.Err == "" {
+			k.Err = "no running tunnel control socket to this server"
+		}
+		out = append(out, *k)
+	}
+	return out
+}
+
+// scepterCallReadOnlySock calls a read-only Scepter RPC strictly over a running unit's
+// local Unix control socket. It never spawns a subprocess, never dials a one-shot tunnel,
+// and never writes pairing claims to disk.
+func scepterCallReadOnlySock(via, cmd string) (mgr.ScepterResult, error) {
+	sock := scepterSockPath(filepath.Join(mgr.P.Conf, via+".yml"))
+	var buf bytes.Buffer
+	if err := scepterCallSock(sock, cmd, nil, "", &buf); err != nil {
+		if errors.Is(err, errNoSock) {
+			return mgr.ScepterResult{}, fmt.Errorf("no active pairing control socket")
+		}
+		return mgr.ScepterResult{}, err
+	}
+	var res mgr.ScepterResult
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var env struct {
+			Code   int            `json:"code"`
+			Params map[string]any `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(line), &env); err == nil {
+			res.Code = env.Code
+			res.Params = env.Params
+		}
+	}
+	return res, nil
+}
+
+func askKharejReadOnlySock(k *panel.Kharej, via string) error {
+	kharejMu.Lock()
+	defer kharejMu.Unlock()
+	r, err := scepterCallReadOnlySock(via, "scepter.hello")
+	if err != nil {
+		return err
+	}
+	if r.Code != wat.CodeOK {
+		return fmt.Errorf("exit server refused (code %d)", r.Code)
+	}
+	k.Version, _ = r.Params["ver"].(string)
+	k.Caps, _ = r.Params["caps"].(string)
+	if m, ok := r.Params["host"].(map[string]any); ok {
+		f := func(key string) float64 { v, _ := m[key].(float64); return v }
+		cpuPct := -1.0
+		if v, ok := m["cpu_pct"].(float64); ok {
+			cpuPct = v
+		}
+		engMode := ""
+		if dm, ok := m["daemon"].(bool); ok {
+			if dm {
+				engMode = "single"
+			} else {
+				engMode = "per-unit"
+			}
+		}
+		opt := func(key string) float64 {
+			if v, ok := m[key].(float64); ok {
+				return v
+			}
+			return -1
+		}
+		ip6, _ := m["ip6"].(string)
+		k.Res = &panel.Host{
+			IP6:   ip6,
+			MemMB: f("mem_mb"), SwapPct: opt("swap_pct"), SwapMB: f("swap_mb"), NetRx: opt("net_rx"), NetTx: opt("net_tx"),
+			Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s")),
+			CPUPct: cpuPct, WatCPUPct: f("wat_cpu_pct"), WatMemMB: f("wat_mem_mb"), WatProcs: int(f("wat_procs")),
+			EngineMode: engMode,
+		}
+		if ip, _ := m["ip"].(string); ip != "" && mgr.PairHost(via) == "" {
+			learnMu.Lock()
+			learned[via] = ip
+			learnMu.Unlock()
+		}
+	}
+	r, err = scepterCallReadOnlySock(via, "tunnels.list")
+	if err != nil {
+		return err
+	}
+	k.Tunnels = parseRemoteTunnels(r)
+	return nil
+}
+
+func askKharejListReadOnlySock(via string) []panel.RemoteTunnel {
+	kharejMu.Lock()
+	defer kharejMu.Unlock()
+	r, err := scepterCallReadOnlySock(via, "tunnels.list")
+	if err != nil {
+		return nil
+	}
+	return parseRemoteTunnels(r)
+}
 
 func (d liveMCPData) DaemonInfo() mgr.DaemonInfo { return mgr.DaemonStatusInfo() }
 
@@ -247,12 +492,23 @@ func mcpToolsList() []mcpToolDef {
 	}
 }
 
-// seedTunnels ensures deterministic tunnel-1..N ordering before running any tool.
+// seedTunnels ensures deterministic tunnel-1..N ordering and registers local/peer hostnames
+// before any tool runs so free-text outputs (logs, doctor) redact them consistently.
 func (s *mcpServer) seedTunnels() []panel.Tunnel {
+	if localHost, err := os.Hostname(); err == nil && localHost != "" {
+		s.mask.RegisterHost(localHost)
+	}
+	if h := s.data.Host(); h.Name != "" {
+		s.mask.RegisterHost(h.Name)
+	}
 	tunnels := s.data.Tunnels()
 	names := make([]string, 0, len(tunnels))
 	for _, t := range tunnels {
 		names = append(names, t.Name)
+		if t.Peer != "" {
+			// Register non-IP peer hostnames so they are masked in free-text logs too.
+			s.mask.MaskAddr(t.Peer)
+		}
 	}
 	s.mask.RegisterTunnels(names)
 	return tunnels
