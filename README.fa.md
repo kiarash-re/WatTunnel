@@ -8,7 +8,7 @@
 
 > فورک [`JohnWatsoon/WatTunnel`](https://github.com/JohnWatsoon/WatTunnel) (لایسنس MIT) با بیلدهای امضاشده‌ی `linux/amd64` و `linux/arm64`.
 
-[![Release](https://img.shields.io/badge/release-v5.0.2--custom.16-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
+[![Release](https://img.shields.io/badge/release-v5.0.2--custom.17-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
 [![Upstream](https://img.shields.io/badge/upstream-JohnWatsoon%2FWatTunnel-2ea44f?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)

@@ -338,11 +338,8 @@ func init() {
 			}
 		}
 		var claim string
-		if b, err := os.ReadFile(filepath.Join(mgr.P.Conf, ".pairing")); err == nil {
-			line := strings.TrimSpace(string(b))
-			if _, perr := wat.ParsePairingLine(line); perr == nil {
-				claim = line
-			}
+		if p, err := readPairingFile(filepath.Join(mgr.P.Conf, ".pairing")); err == nil && p != nil {
+			claim = p.Line()
 		}
 		return tok, claim, nil
 	}
