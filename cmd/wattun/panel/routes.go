@@ -111,6 +111,7 @@ var routes = []route{
 	{"POST", "kharej/*/update", tierManage, 0, (*Server).apiKharejUpdate},
 	{"POST", "kharej/*/daemon", tierManage, 0, (*Server).apiKharejDaemon},
 	{"POST", "kharej/*/backup", tierManage, 0, (*Server).apiKharejBackup},
+	{"POST", "kharej/*/token", tierManage, 0, (*Server).apiKharejToken},
 	{"GET", "kharej/*/status", tierRead, 0, (*Server).apiKharejStatus},
 	{"GET", "kharej/*/procs", tierRead, 0, (*Server).apiKharejProcs},
 	{"GET", "procs", tierRead, 0, (*Server).apiProcs},

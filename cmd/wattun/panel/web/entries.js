@@ -108,10 +108,34 @@ function manageExit(button,k){
   if(!routes.length)return go('servers');
   if(routes.length===1)return manage(routes[0]);
   menu(button,routes.map(r=>['server','Manage via '+entry(r.entry).label,()=>manage(r)]))}
+async function linkExitToEntry(k){
+  const paired=new Set(k.routes.filter(r=>r.online).map(r=>r.entry));
+  const targets=entries().filter(e=>e.online&&!paired.has(e.id));
+  if(!targets.length)return toast('This exit server is already linked to every online entry.');
+  const via=k.routes.find(r=>r.online);
+  if(!via)return toastErr('No online route to '+exitName(k)+'.');
+  const v=await ask('Link '+exitName(k)+' to entry',{ok:'Link now',
+    text:'Fetches the pairing token from '+exitName(k)+' over its encrypted channel and pairs it to the selected entry servers — no SSH needed.',
+    fields:targets.map((e,i)=>({k:'e'+i,label:e.label+(e.id?'':' (Primary)'),check:true,value:true}))});
+  if(!v)return;
+  const picked=targets.filter((_,i)=>v['e'+i]);
+  if(!picked.length)return toastErr('Select at least one entry server.');
+  const tr=await api('kharej/'+encodeURIComponent(via.host)+'/token',{method:'POST',entry:via.entry}).catch(()=>null);
+  if(!tr||!tr.ok||!tr.j?.token)return toastErr((tr&&tr.j&&tr.j.error)||'Could not fetch token from '+exitName(k)+' (update the exit server to custom.13+ first).');
+  const token=tr.j.token;
+  const res=await Promise.all(picked.map(async e=>{
+    const r=await api('kharej-add',{method:'POST',body:{token},entry:e.id}).catch(()=>null);
+    return {e,ok:!!(r&&r.ok),err:r&&r.j&&r.j.error}}));
+  const bad=res.filter(x=>!x.ok);
+  if(bad.length===res.length)return toastErr(bad.map(x=>x.e.label+': '+(x.err||'failed')).join('; '));
+  toast(bad.length?'Linked on '+(res.length-bad.length)+' of '+res.length+' entries ('+bad.map(x=>x.e.label).join(', ')+' failed)':'Linking '+exitName(k)+' to '+res.length+' '+(res.length===1?'entry':'entries'),bad.length>0);
+  loadOverview()}
 function exitCard(k,index){
   // The slot and its routes are keyed together, even when two exits share a dial host.
   const host=()=>S.ov.exits?.[index]?.res;
   const label=k.label||exitLabel(k.host);
+  const paired=new Set(k.routes.filter(r=>r.online).map(r=>r.entry));
+  const canLink=k.routes.some(r=>r.online)&&entries().some(e=>e.online&&!paired.has(e.id));
   return card('c6.srv.ex',['Exit server',bbrTag(k.res?.bbr)],status(k.online),
     h('div',null,nameplate(label,cityOf(k.host)||k.host),
       h('p.mut.sm13',null,h('span.m',null,k.host),k.version&&' · version '+k.version)),
@@ -121,7 +145,8 @@ function exitCard(k,index){
       return h('div.kv',null,h('span.lgn',{css:{'overflow-wrap':'anywhere'}},
         h('i.d',{title:r.online?'Online':'Unreachable',css:{color:r.online?'var(--green)':'var(--red)'}}),e.label),
         tunnelLinks(e,r.tunnels))})),
-    h('div.wb.end',null,k.routes.some(r=>r.online)&&btn('Manage','',ev=>manageExit(ev.currentTarget,k),'gear'),
+    h('div.wb.end',null,canLink&&btn('Link to entry','on-bg',()=>linkExitToEntry(k),'plus'),
+      k.routes.some(r=>r.online)&&btn('Manage','',ev=>manageExit(ev.currentTarget,k),'gear'),
       renameButton('exit',k.host,label)))}
 export async function checkFleet(){
   const r=await act('entries/update-check');
@@ -155,6 +180,7 @@ const section=(title,n)=>h('div.srv-sec.c12',null,h('span.fl',{css:{margin:0}},t
 const entryKey=e=>[e.label,e.online,e.online?0:e.seen,e.host?.name,e.host?.ip,e.host?.ip6,cityOf(e.host?.ip),
   e.host?.version,e.host?.bbr,entryNames(e)];
 const exitKey=k=>[k.host,k.label,exitLabel(k.host),cityOf(k.host),k.online,k.version,!!k.res,k.res?.bbr,
+  entries().filter(e=>e.online).map(e=>e.id),
   k.routes.map(r=>[r.entry,entry(r.entry).label,r.host,r.online,r.tunnels])];
 export function allServers(){
   const E=entries(),X=S.ov.exits||[],{latest,behind,manual}=fleetVersions(),n=behind.length;

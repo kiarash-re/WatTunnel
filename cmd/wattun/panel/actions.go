@@ -1281,6 +1281,20 @@ func (s *Server) apiKharejDaemon(c *call) {
 		"note": "Switching " + c.arg[0] + " to " + label + ". Tunnels reconnect in a few seconds; it rolls back automatically if startup fails."})
 }
 
+func (s *Server) apiKharejToken(c *call) {
+	p, ok := s.kharejDo(c, "kharej pairing token", c.arg[0], "pairing.token", nil)
+	if !ok {
+		return
+	}
+	tok, _ := p["token"].(string)
+	if tok == "" {
+		c.fail(http.StatusBadGateway, "exit server did not return a pairing token (update it to v5.0.2-custom.13+)")
+		return
+	}
+	s.audit(c, "kharej pairing token", c.arg[0], "ok")
+	c.ok(map[string]string{"token": tok})
+}
+
 func (s *Server) apiKharejBackup(c *call) {
 	p, ok := s.kharejDo(c, "kharej backup", c.arg[0], "backup.export", nil)
 	if !ok {

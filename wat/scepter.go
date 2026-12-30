@@ -1243,6 +1243,9 @@ var scepterCmds = map[string]scepterCmd{
 
 	// Iran-aware Telegram alert relay: strictly scoped to api.telegram.org/bot<token>/sendMessage.
 	"telegram.send": {minCap: CapManage, fn: cmdTelegramSend},
+
+	// Return this exit server's wat1: pairing token so a multi-entry primary can link it to another entry without SSH.
+	"pairing.token": {minCap: CapFull, fn: cmdPairingToken},
 }
 
 // Handle validates and runs one request. Order (each step is a trust-boundary check, cheapest first):
@@ -1526,6 +1529,20 @@ func cmdHostProcs(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
 		return nil, CodeUnknownCmd
 	}
 	return ScepterHostProcs(), CodeOK
+}
+
+// ScepterPairingToken, when set by the binary, returns this exit server's wat1: pairing token for CapFull peers.
+var ScepterPairingToken func() (string, error)
+
+func cmdPairingToken(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
+	if ScepterPairingToken == nil {
+		return nil, CodeUnknownCmd
+	}
+	tok, err := ScepterPairingToken()
+	if err != nil || tok == "" {
+		return map[string]any{"error": "pairing token unavailable"}, CodeInternal
+	}
+	return map[string]any{"token": tok}, CodeOK
 }
 
 // SetKernelForward installs the handler of kernel.forward, which needs the tunnel's allowlist and the client's address.
