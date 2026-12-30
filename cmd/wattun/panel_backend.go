@@ -326,7 +326,15 @@ func buildScepterHostInfo(tun string) map[string]any {
 func init() {
 	engineTunnel.Store("")
 	wat.ScepterHostProcs = hostProcs
-	wat.ScepterPairingToken = mgr.PairingToken
+	wat.ScepterPairingToken = func() (string, error) {
+		if mgr.P.Conf == "" {
+			_ = mgr.InitPaths()
+		}
+		if tok := mgr.PairingTokenNow(); tok != "" {
+			return tok, nil
+		}
+		return mgr.PairingToken()
+	}
 	wat.ScepterHostInfo = func() map[string]any {
 		tun, _ := engineTunnel.Load().(string)
 		return buildScepterHostInfo(tun)
