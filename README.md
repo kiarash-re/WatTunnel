@@ -6,7 +6,7 @@
 
 **Fast, ultra-lightweight encrypted port forwarding (Entry ⇄ Exit) that stays connected on heavily filtered networks — even when only ping gets through.**
 
-[![Release](https://img.shields.io/badge/release-v5.0.2-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
+[![Release](https://img.shields.io/badge/release-v5.0.2--custom.1-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)
@@ -26,7 +26,7 @@ You need two Linux servers (`amd64` or `arm64`, root + systemd): an **Exit serve
 ### 1. Exit server (Kharej) — one time only
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/JohnWatsoon/WatTunnel/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/kiarash-re/WatTunnel/custom/install.sh)
 ```
 
 Pick **1. Exit server (Kharej)**. It immediately prints a **pairing token** (`wat1:...`). Copy it — you don't need SSH to the exit server again.
@@ -36,7 +36,7 @@ Pick **1. Exit server (Kharej)**. It immediately prints a **pairing token** (`wa
 Run the exact same command on the entry server:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/JohnWatsoon/WatTunnel/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/kiarash-re/WatTunnel/custom/install.sh)
 ```
 
 Pick **2. Entry server (Iran)** → press **Enter** to enable the **Web panel** (IP or your own domain with automatic Let's Encrypt SSL) → paste the exit server's token.
@@ -70,7 +70,7 @@ wattun update --from /root/wattun-offline-amd64.tar.gz
 **Option B — Mirror or SOCKS5/HTTP proxy:**
 
 ```bash
-WAT_PROXY=https://ghproxy.net/ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/JohnWatsoon/WatTunnel/main/install.sh)
+WAT_PROXY=https://ghproxy.net/ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/kiarash-re/WatTunnel/custom/install.sh)
 # or:
 WAT_CURL_PROXY=socks5h://127.0.0.1:1080 bash install.sh
 ```

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # WatTunnel installer.
-#   bash <(curl -fsSL https://raw.githubusercontent.com/JohnWatsoon/WatTunnel/main/install.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/kiarash-re/WatTunnel/custom/install.sh)
 # Options:
 #   --version vX.Y.Z   install that release instead of the latest
 #   --force            reinstall even when the same version is already installed
@@ -23,7 +23,7 @@
 set -uo pipefail
 shopt -s extglob
 
-REPO=${WAT_REPO:-JohnWatsoon/WatTunnel}
+REPO=${WAT_REPO:-kiarash-re/WatTunnel}
 PROXY=${WAT_PROXY:-}
 BIN=${WAT_BIN:-/usr/local/bin/wattun}
 MGR=${WAT_MGR:-/usr/local/bin/wattun-manager}
@@ -313,7 +313,7 @@ Environment:
   WAT_PROXY=https://ghproxy.net/   Proxy prefix for GitHub downloads (when github.com is filtered; trust-on-first-use)
   WAT_CURL_PROXY=socks5h://...     HTTP/SOCKS5 proxy passed to curl -x for GitHub downloads and tag resolution
   WAT_OFFLINE_DIR=/path/to/dir     Directory containing an unpacked offline release bundle
-  WAT_REPO=owner/name              Fork or repository to install from (default: JohnWatsoon/WatTunnel)
+  WAT_REPO=owner/name              Fork or repository to install from (default: kiarash-re/WatTunnel)
   WAT_SIG_PUB=/path/to/pub.pem     Alternative release-signing public key (for custom forks)
   WAT_SKIP_CHECKSUM=1              Install local dist/ binary without a checksum file
   WAT_NO_ANIM=1                    Disable animations and spinners
@@ -426,7 +426,7 @@ detect_env
 
 if [ "$(id -u)" -ne 0 ]; then
   if [ -f "$HERE/install.sh" ]; then die "Administrator privileges required. Run as root: sudo bash install.sh"
-  else die "Administrator privileges required. Run as root: sudo bash <(curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh)"; fi
+  else die "Administrator privileges required. Run as root: sudo bash <(curl -fsSL https://raw.githubusercontent.com/$REPO/custom/install.sh)"; fi
 fi
 command -v systemctl >/dev/null || die "systemd is required to manage WatTun tunnel services"
 
@@ -465,15 +465,18 @@ human_size() { awk -v b="$1" 'BEGIN{printf "%.1f MB", b/1048576}'; }
 
 SIG_PUB=$(cat <<'PEM'
 -----BEGIN PUBLIC KEY-----
-MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA0j+yK26CzKRD+am5rQZJ
-v8zChkZ5HuwQ4uBtj2mKfFRG8mrj7XN3iW60QEj7Le/fAYtk4hHvqsxb6Xhxw303
-+rFCBxKr+mwc3GOB/zVh/fzNqN2pXzKCT+mSKiaDfwUmCizKFNUUCCnhNVpEx9hl
-A4B4n5iBgxW0G/ks4hOujx6teaKUN44+cZNgPshPSQ5KdiqQBi0rFCiSAKBCh1vL
-j07u5S/mvU8L8u9M6sUzST0mXcGw9WKQmAiIOCqAwLiyV1RtDodgaCIxLPJ93Qo/
-uK4DzYX3Ker8lW6MRKXgX3fAVXoyj/ZaE3oh1ZibVefAy6w7qB74JvQPv4nFvS/Y
-VJXpxiHiqE/YMdHbS9eCQnqjHVKmGWvBVPo/IlUiJFbl8nIEFZVij32Cp8A4awO2
-IORyD7iC8bA7AZHruzVfiUtrYA5XhBTRJplqws8kM0Ig4sLrws0HPOY4xOBRtSVh
-vgY6Qw/EWglth/K24PEC8AiuJYIRRkn/Kq+SBIRu8qVrAgMBAAE=
+MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAuvs2bCEEaC/e8BgcWIDP
+2JO1URgR9LAMWete9GzTqxfZmastBOw2w7dtR5XBTOcA3/PXH9wk2x8BkfiE2UNE
+2FbZEW/UlMCnG1mQ/rzxDeAbkKOECqPn2IB338vCNOMSwPwmaEL+ECNc/FchrS42
+9zdIqpp18DqFPQLIn9ojNjf1b3retxA/dZQliSN3rx+QMN79zDdH2ai6EliM0uDB
+qF7+1Xn2p+HCdKgLfOLS9yk7aJxq0SuvM3EN7vpTZoQEV+HLHQFCzOEJiKBslCTJ
+Va+HNjgMa7697zBFz0aerJF/+SNrRsAeRdUTLyWiVM8xVlA+69t0ZXX81s3/RvMf
+6pdO8evTa+FeLX51n2V/2oHDQoI4gohW9SkOaeNiGjn9gHjoOJInuboYtekzTZKf
+3hwEwJ/svx6f32ihHmq2zAAXHr3ULv6S0Jm5ysznevCS/9cSUapdjHxyAjeV6Ev5
+VbzqEIyS97fRf4PqUED10ViOMGl5NoOyEk2LVJHmBowfxPjJ+lWWcWUUTKHsFpXt
+txmVDb/A/lZlngAbkOyVSeo9NnARTZc8c+FfZTvoN+4zf42WZtNH56KAPwESVcY7
+HogHLAfPHCBlfPNAcyeiNVbWNPBePJVCAspsG1nI90Y41dBQ8jdqi46UbcrNKAwk
+kOz6RCGwu95l2iwrxbK1MdkCAwEAAQ==
 -----END PUBLIC KEY-----
 PEM
 )

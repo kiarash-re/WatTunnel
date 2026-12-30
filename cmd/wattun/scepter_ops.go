@@ -2942,15 +2942,18 @@ const (
 // wattun-manager (TestScepterUpdateSigPubMatchesInstallSh pins it against install.sh so the three cannot
 // drift). A third copy is the price of native RSA verification in the engine — no openssl dependency.
 const scepterSigPub = `-----BEGIN PUBLIC KEY-----
-MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA0j+yK26CzKRD+am5rQZJ
-v8zChkZ5HuwQ4uBtj2mKfFRG8mrj7XN3iW60QEj7Le/fAYtk4hHvqsxb6Xhxw303
-+rFCBxKr+mwc3GOB/zVh/fzNqN2pXzKCT+mSKiaDfwUmCizKFNUUCCnhNVpEx9hl
-A4B4n5iBgxW0G/ks4hOujx6teaKUN44+cZNgPshPSQ5KdiqQBi0rFCiSAKBCh1vL
-j07u5S/mvU8L8u9M6sUzST0mXcGw9WKQmAiIOCqAwLiyV1RtDodgaCIxLPJ93Qo/
-uK4DzYX3Ker8lW6MRKXgX3fAVXoyj/ZaE3oh1ZibVefAy6w7qB74JvQPv4nFvS/Y
-VJXpxiHiqE/YMdHbS9eCQnqjHVKmGWvBVPo/IlUiJFbl8nIEFZVij32Cp8A4awO2
-IORyD7iC8bA7AZHruzVfiUtrYA5XhBTRJplqws8kM0Ig4sLrws0HPOY4xOBRtSVh
-vgY6Qw/EWglth/K24PEC8AiuJYIRRkn/Kq+SBIRu8qVrAgMBAAE=
+MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAuvs2bCEEaC/e8BgcWIDP
+2JO1URgR9LAMWete9GzTqxfZmastBOw2w7dtR5XBTOcA3/PXH9wk2x8BkfiE2UNE
+2FbZEW/UlMCnG1mQ/rzxDeAbkKOECqPn2IB338vCNOMSwPwmaEL+ECNc/FchrS42
+9zdIqpp18DqFPQLIn9ojNjf1b3retxA/dZQliSN3rx+QMN79zDdH2ai6EliM0uDB
+qF7+1Xn2p+HCdKgLfOLS9yk7aJxq0SuvM3EN7vpTZoQEV+HLHQFCzOEJiKBslCTJ
+Va+HNjgMa7697zBFz0aerJF/+SNrRsAeRdUTLyWiVM8xVlA+69t0ZXX81s3/RvMf
+6pdO8evTa+FeLX51n2V/2oHDQoI4gohW9SkOaeNiGjn9gHjoOJInuboYtekzTZKf
+3hwEwJ/svx6f32ihHmq2zAAXHr3ULv6S0Jm5ysznevCS/9cSUapdjHxyAjeV6Ev5
+VbzqEIyS97fRf4PqUED10ViOMGl5NoOyEk2LVJHmBowfxPjJ+lWWcWUUTKHsFpXt
+txmVDb/A/lZlngAbkOyVSeo9NnARTZc8c+FfZTvoN+4zf42WZtNH56KAPwESVcY7
+HogHLAfPHCBlfPNAcyeiNVbWNPBePJVCAspsG1nI90Y41dBQ8jdqi46UbcrNKAwk
+kOz6RCGwu95l2iwrxbK1MdkCAwEAAQ==
 -----END PUBLIC KEY-----
 `
 

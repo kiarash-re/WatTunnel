@@ -6,7 +6,7 @@
 
 **تونل رمزنگاری‌شده‌ی سریع و فوق‌سبک (ایران ⇄ خارج) که در سخت‌ترین شرایط فیلترینگ هم وصل می‌ماند — حتی وقتی فقط پینگ رد می‌شود.**
 
-[![Release](https://img.shields.io/badge/release-v5.0.2-blue?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel/releases)
+[![Release](https://img.shields.io/badge/release-v5.0.2--custom.1-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)
@@ -30,7 +30,7 @@
 </div>
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/JohnWatsoon/WatTunnel/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/kiarash-re/WatTunnel/custom/install.sh)
 ```
 
 <div dir="rtl">
@@ -44,7 +44,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/JohnWatsoon/WatTunnel/main/i
 </div>
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/JohnWatsoon/WatTunnel/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/kiarash-re/WatTunnel/custom/install.sh)
 ```
 
 <div dir="rtl">
@@ -90,7 +90,7 @@ wattun update --from /root/wattun-offline-amd64.tar.gz
 </div>
 
 ```bash
-WAT_PROXY=https://ghproxy.net/ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/JohnWatsoon/WatTunnel/main/install.sh)
+WAT_PROXY=https://ghproxy.net/ bash <(curl -fsSL https://ghproxy.net/https://raw.githubusercontent.com/kiarash-re/WatTunnel/custom/install.sh)
 # یا با پروکسی محلی:
 WAT_CURL_PROXY=socks5h://127.0.0.1:1080 bash install.sh
 ```
