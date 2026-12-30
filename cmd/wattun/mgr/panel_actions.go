@@ -31,6 +31,8 @@ func KharejCall(via, cmd string, args map[string]any) (params map[string]any, re
 		return p, "", nil
 	case code == scepterCodeUnknownCmd && cmd == "host.procs":
 		return p, "This exit server shows its processes from version 5.0.0 on. Update it first.", nil
+	case code == scepterCodeUnknownCmd && cmd == "telegram.send":
+		return p, "This exit server does not support Telegram relay yet. Update it first.", nil
 	}
 	return p, KharejRefusal(code, p), nil
 }

@@ -455,6 +455,13 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		if *mode != "client" {
 			return errors.New("-scepter-call is a client action: it dials the paired exit server through this tunnel")
 		}
+		if *scepterArgs == "-" {
+			b, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+			if err != nil {
+				return fmt.Errorf("-scepter-args: %v", err)
+			}
+			*scepterArgs = string(b)
+		}
 		args, id, err := parseScepterCallArgs(*scepterArgs)
 		if err != nil {
 			return fmt.Errorf("-scepter-args: %v", err)

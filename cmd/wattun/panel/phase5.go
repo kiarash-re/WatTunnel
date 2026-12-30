@@ -348,7 +348,7 @@ func secretFile(n string) bool {
 func maskLine(l string) string {
 	k, _, ok := strings.Cut(l, ":")
 	lk := strings.ToLower(strings.TrimSpace(k))
-	if ok && (strings.Contains(lk, "key") || strings.Contains(lk, "psk") || strings.Contains(lk, "pass") || strings.Contains(lk, "secret") || lk == "pairing") {
+	if ok && (strings.Contains(lk, "key") || strings.Contains(lk, "psk") || strings.Contains(lk, "pass") || strings.Contains(lk, "secret") || strings.Contains(lk, "token") || lk == "pairing") {
 		return k + ": ••••"
 	}
 	return l

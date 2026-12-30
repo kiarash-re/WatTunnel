@@ -6,6 +6,7 @@ package mgr
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 func panelConf() string    { return filepath.Join(P.Conf, "panel.conf") }
@@ -53,8 +55,10 @@ func panelCmd(args []string) int {
 		return b2i(panel2FAEnroll())
 	case "2fa-reset":
 		return b2i(panel2FAReset())
+	case "telegram":
+		return b2i(panelTelegram(args[1:]))
 	default:
-		fmt.Fprintln(Stderr, "usage: wattun panel on [--domain NAME] | off [--forget] | url | status | reset | 2fa | 2fa-reset")
+		fmt.Fprintln(Stderr, "usage: wattun panel on [--domain NAME] | off [--forget] | url | status | reset | 2fa | 2fa-reset | telegram [flags]")
 		return 2
 	}
 }
@@ -517,4 +521,185 @@ func panelFirstCert(cfg *panel.Config, domain string) {
 		return
 	}
 	Ok("Certificate for " + name + " is in place.")
+}
+
+// panelTelegram inspects, configures, or tests Telegram alert notifications in panel.conf.
+// Usage: wattun panel telegram [--token TOKEN] [--chat ID] [--exit HOST|auto|direct] [--enable|--disable] [--test]
+func panelTelegram(args []string) bool {
+	cfg, err := panel.LoadConfig(panelConf())
+	if err != nil {
+		Err("The web panel is not configured yet (" + err.Error() + "). Run `wattun panel on` first.")
+		return false
+	}
+	var setToken, setChat, setExit string
+	var hasToken, hasChat, hasExit, enableFlag, disableFlag, testFlag bool
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--token":
+			if i+1 >= len(args) {
+				Err("--token requires a value")
+				return false
+			}
+			i++
+			setToken, hasToken = strings.TrimSpace(args[i]), true
+		case "--chat":
+			if i+1 >= len(args) {
+				Err("--chat requires a value")
+				return false
+			}
+			i++
+			setChat, hasChat = strings.TrimSpace(args[i]), true
+		case "--exit":
+			if i+1 >= len(args) {
+				Err("--exit requires a value (auto, direct, or paired exit host)")
+				return false
+			}
+			i++
+			setExit, hasExit = strings.TrimSpace(args[i]), true
+		case "--enable":
+			enableFlag = true
+		case "--disable":
+			disableFlag = true
+		case "--test":
+			testFlag = true
+		default:
+			Err("Unknown option: " + args[i])
+			fmt.Fprintln(Stderr, "usage: wattun panel telegram [--token TOKEN] [--chat ID] [--exit HOST|auto|direct] [--enable|--disable] [--test]")
+			return false
+		}
+	}
+	changed := hasToken || hasChat || hasExit || enableFlag || disableFlag
+	if changed {
+		if hasToken {
+			if setToken != "" && !wat.ValidTelegramToken(setToken) {
+				Err("Invalid Telegram bot token format.")
+				return false
+			}
+			cfg.TGBotToken = setToken
+		}
+		if hasChat {
+			if setChat != "" && !wat.ValidTelegramChatID(setChat) {
+				Err("Invalid Telegram chat ID (expected a number or @channel).")
+				return false
+			}
+			cfg.TGChatID = setChat
+		}
+		if hasExit {
+			if setExit == "auto" {
+				setExit = ""
+			}
+			if !panel.ValidTelegramExit(setExit) {
+				Err("Invalid --exit value (must be auto, direct, or a valid exit host without spaces or control characters).")
+				return false
+			}
+			cfg.TGExit = setExit
+		}
+		if enableFlag {
+			cfg.TGEnabled = true
+		}
+		if disableFlag {
+			cfg.TGEnabled = false
+		}
+		if cfg.TGEnabled && (cfg.TGBotToken == "" || cfg.TGChatID == "") {
+			Err("Both --token and --chat are required to enable Telegram alerts.")
+			return false
+		}
+		if err := cfg.Save(); err != nil {
+			Err("Could not save " + panelConf() + ": " + err.Error())
+			return false
+		}
+		if panelOn() {
+			_ = Systemctl("restart", panelUnit()+".service")
+		}
+		Ok("Telegram alert settings saved.")
+	}
+	if !changed && !testFlag {
+		state := "off"
+		if cfg.TGEnabled {
+			state = "on"
+		}
+		route := cfg.TGExit
+		if route == "" {
+			route = "auto (paired exit server, then direct)"
+		}
+		fmt.Fprintf(Stdout, "Telegram alerts: %s\n", state)
+		if cfg.TGBotToken != "" {
+			fmt.Fprintf(Stdout, "  Bot token: %s\n", wat.MaskTelegramToken(cfg.TGBotToken))
+		} else {
+			fmt.Fprintln(Stdout, "  Bot token: (not set)")
+		}
+		if cfg.TGChatID != "" {
+			fmt.Fprintf(Stdout, "  Chat ID:   %s\n", cfg.TGChatID)
+		} else {
+			fmt.Fprintln(Stdout, "  Chat ID:   (not set)")
+		}
+		fmt.Fprintf(Stdout, "  Delivery:  %s\n", route)
+		return true
+	}
+	if testFlag {
+		if cfg.TGBotToken == "" || cfg.TGChatID == "" {
+			Err("Configure --token and --chat before running --test.")
+			return false
+		}
+		host, _ := os.Hostname()
+		if host == "" {
+			host = cfg.Title
+		}
+		text := fmt.Sprintf("🔔 Test alert — %s\nTelegram notifications are configured and working.\n%s",
+			host, time.Now().UTC().Format("2006-01-02 15:04:05 UTC"))
+		via, err := sendTelegramCLI(cfg, text)
+		if err != nil {
+			Err("Telegram test failed: " + err.Error())
+			return false
+		}
+		Ok("Telegram test message sent (" + via + ").")
+	}
+	return true
+}
+
+func sendTelegramCLI(cfg *panel.Config, text string) (string, error) {
+	var relayErrs []string
+	if cfg.TGExit != "direct" {
+		var pref, rest []string
+		for _, n := range ManagedTunnels() {
+			if Role(n) != "Iran" || !IsPaired(n) || !IsActive(Unit(n)) {
+				continue
+			}
+			if cfg.TGExit != "" && PairHost(n) == cfg.TGExit {
+				pref = append(pref, n)
+			} else {
+				rest = append(rest, n)
+			}
+		}
+		for _, via := range append(pref, rest...) {
+			_, refused, err := KharejCall(via, "telegram.send", map[string]any{
+				"token":   cfg.TGBotToken,
+				"chat_id": cfg.TGChatID,
+				"text":    text,
+			})
+			if err == nil && refused == "" {
+				h := PairHost(via)
+				if h == "" {
+					h = via
+				}
+				return "exit:" + h, nil
+			}
+			if err != nil {
+				relayErrs = append(relayErrs, via+": "+strings.ReplaceAll(err.Error(), cfg.TGBotToken, "[redacted]"))
+			} else {
+				relayErrs = append(relayErrs, via+": "+strings.ReplaceAll(refused, cfg.TGBotToken, "[redacted]"))
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if err := wat.SendTelegramDirect(ctx, cfg.TGBotToken, cfg.TGChatID, text); err == nil {
+		return "direct", nil
+	} else {
+		directErr := strings.ReplaceAll(err.Error(), cfg.TGBotToken, "[redacted]")
+		if len(relayErrs) > 0 {
+			return "", fmt.Errorf("exit relay failed (%s); direct failed (%s)", strings.Join(relayErrs, "; "), directErr)
+		}
+		return "", fmt.Errorf("%s", directErr)
+	}
 }

@@ -76,6 +76,7 @@ type Server struct {
 	tr     *traffic
 	hh     *hostHist
 	al     *alerts
+	tg     *telegramNotifier
 	hostMu sync.Mutex
 	host   Host
 	hostAt time.Time
@@ -106,6 +107,8 @@ func New(cfg *Config, be Backend, dataDir string) *Server {
 		khWake: make(chan struct{}, 1), geoWake: make(chan struct{}, 1)}
 	s.wd = newWatchdog(filepath.Join(dataDir, "outages.jsonl"))
 	s.jobs, s.certs, s.tr, s.al = newJobs(""), &certStore{}, newTraffic(dataDir), newAlerts(dataDir)
+	s.tg = newTelegramNotifier(s.sendTelegramWithSavedConfig)
+	s.al.onChange = s.onAlertChange
 	s.hh = newHostHist(dataDir)
 	s.geoLoad()
 	if dataDir != "" {
@@ -137,6 +140,7 @@ func RunContext(ctx context.Context, file string, be Backend) error {
 		return fmt.Errorf("certificate: %w", err)
 	}
 	s := New(cfg, be, dataDir)
+	defer s.tg.stop()
 	if err := s.certs.load(cfg.CertFile, cfg.KeyFile); err != nil {
 		if cfg.CertKind == "self" {
 			return fmt.Errorf("certificate: %w", err)
