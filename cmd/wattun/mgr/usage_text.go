@@ -18,6 +18,9 @@ Usage: $SELF [command]
   logs NAME             follow the log
   token NAME            print the exit token again
   panel [on|off|url|reset|2fa|2fa-reset|telegram]  web panel: turn on/off, show address, password, 2FA, Telegram alerts
+  panel on [--domain NAME] [--entry-token [--addr IP:PORT]]
+                        enable the panel and optionally print a one-time entry pairing token
+  panel entry-token [--addr IP:PORT]       print a pairing token for an existing panel
   pair-token [--rotate] the exit server: show this server's pairing token (made on first use: a hidden
                         link tunnel); --rotate makes a new one, the old one stops working
                         (the dashboard's t on the exit server). Both servers need wattun 3.6.1

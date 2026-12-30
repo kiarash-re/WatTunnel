@@ -51,6 +51,8 @@ type route struct {
 
 // routes: pattern segments "*" match one path segment. Order matters only for overlapping patterns.
 var routes = []route{
+	{"POST", "entries/update-check", tierManage, 0, (*Server).apiFleetCheck},
+	{"POST", "entries/update-all", tierFull, 0, (*Server).apiFleetUpdate},
 	{"POST", "entries/token", tierFull, 0, (*Server).apiEntryToken},
 	{"POST", "entries/add", tierFull, 0, (*Server).apiEntryAdd},
 	{"POST", "entries/revoke", tierFull, 0, (*Server).apiEntryRevoke},
