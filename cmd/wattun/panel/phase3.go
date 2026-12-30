@@ -416,10 +416,11 @@ type alert struct {
 }
 
 type alerts struct {
-	mu      sync.Mutex
-	file    string
-	active  map[string]*alert
-	pending map[string]time.Time // condition seen since; raised once it held long enough
+	mu       sync.Mutex
+	file     string
+	active   map[string]*alert
+	pending  map[string]time.Time // condition seen since; raised once it held long enough
+	onChange func(alertEvent)
 }
 
 func newAlerts(dir string) *alerts {
@@ -432,8 +433,8 @@ func newAlerts(dir string) *alerts {
 
 // set records that condition KEY holds (on) or not; it becomes an alert after it held for HOLD.
 func (a *alerts) set(key, kind, text string, on bool, hold time.Duration, now time.Time) {
+	var ev *alertEvent
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if !on {
 		delete(a.pending, key)
 		if al := a.active[key]; al != nil {
@@ -441,7 +442,14 @@ func (a *alerts) set(key, kind, text string, on bool, hold time.Duration, now ti
 			if a.file != "" {
 				appendJSONL(a.file, al)
 			}
+			cp := *al
+			ev = &alertEvent{Alert: cp, Raised: false, Now: now}
 			delete(a.active, key)
+		}
+		cb := a.onChange
+		a.mu.Unlock()
+		if ev != nil && cb != nil {
+			cb(*ev)
 		}
 		return
 	}
@@ -452,10 +460,18 @@ func (a *alerts) set(key, kind, text string, on bool, hold time.Duration, now ti
 	}
 	if al := a.active[key]; al != nil {
 		al.Text = text
+		a.mu.Unlock()
 		return
 	}
 	if now.Sub(since) >= hold {
-		a.active[key] = &alert{Key: key, Kind: kind, Text: text, Since: since.Unix()}
+		al := &alert{Key: key, Kind: kind, Text: text, Since: since.Unix()}
+		a.active[key] = al
+		ev = &alertEvent{Alert: *al, Raised: true, Now: now}
+	}
+	cb := a.onChange
+	a.mu.Unlock()
+	if ev != nil && cb != nil {
+		cb(*ev)
 	}
 }
 

@@ -766,6 +766,8 @@ type ScepterState struct {
 	// may rotate itself, but a rotation loop would churn the .pairing store and strand every OTHER cockpit
 	// that still holds the previous line.
 	rotateRate  scepterRate
+	// tgRate bounds telegram.send relays per pair: burst of 5, then 1 message/s.
+	tgRate      scepterRate
 	updateWatch atomic.Bool // the status watcher is spawned once per state (SetOps)
 	// watchStop/watchDone shut the tunnel liveness watcher down (Stop); watchSnap is its last per-tunnel
 	// snapshot: the last-observed direction, the direction the SCEPTER path last announced (watchAnnounced,
@@ -839,6 +841,7 @@ func NewScepterState(pair *PairingConfig, src ScepterSource, journalPath string)
 		autoRate:   scepterRate{rate: 1.0 / 60, burst: 2},
 		updateRate: scepterRate{rate: 1.0 / 300, burst: 1},
 		rotateRate: scepterRate{rate: 1.0 / 300, burst: 1},
+		tgRate:     scepterRate{rate: 1, burst: 5},
 		evFire:     map[string]time.Time{},
 		evWindow:   scepterEvWindow,
 		nowf:       time.Now,
@@ -1237,6 +1240,9 @@ var scepterCmds = map[string]scepterCmd{
 
 	// 5.0.0: Linux forwards the ports of this tunnel. Its keys ride in the arguments, never in the answer.
 	"kernel.forward": {minCap: CapManage, fn: cmdKernelForward},
+
+	// Iran-aware Telegram alert relay: strictly scoped to api.telegram.org/bot<token>/sendMessage.
+	"telegram.send": {minCap: CapManage, fn: cmdTelegramSend},
 }
 
 // Handle validates and runs one request. Order (each step is a trust-boundary check, cheapest first):

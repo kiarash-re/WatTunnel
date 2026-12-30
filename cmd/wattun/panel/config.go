@@ -39,7 +39,14 @@ type Config struct {
 	SpeedEvery  int     // hours between scheduled speed tests of every Iran tunnel; 0 = off
 	BackupEvery int     // hours between scheduled backups of this server; 0 = off
 	BackupKeep  int     // scheduled backups kept
-	file        string
+
+	// Telegram alert notifications (phase 4)
+	TGEnabled  bool   // send alert notifications to Telegram
+	TGBotToken string // Telegram BotFather token (never returned unmasked over HTTP)
+	TGChatID   string // Telegram chat, group, or channel ID
+	TGExit     string // "" / "auto" = paired exit server then direct; "direct" = direct only; or a specific exit host
+
+	file string
 }
 
 // LoadConfig reads FILE. Unknown keys are ignored so an older binary reads a newer file.
@@ -103,6 +110,14 @@ func LoadConfig(file string) (*Config, error) {
 			c.BackupEvery, _ = strconv.Atoi(v)
 		case "backup-keep":
 			c.BackupKeep, _ = strconv.Atoi(v)
+		case "tg-enabled":
+			c.TGEnabled = v == "on" || v == "true" || v == "1"
+		case "tg-bot-token":
+			c.TGBotToken = v
+		case "tg-chat-id":
+			c.TGChatID = v
+		case "tg-exit":
+			c.TGExit = v
 		}
 	}
 	c.defaults()
@@ -149,6 +164,18 @@ func (c *Config) SaveAs(file string) error {
 	}
 	fmt.Fprintf(&b, "alert-loss: %g\nalert-disk: %g\nalert-ram: %g\n", c.AlertLoss, c.AlertDisk, c.AlertRAM)
 	fmt.Fprintf(&b, "speedtest-every: %d\nbackup-every: %d\nbackup-keep: %d\n", c.SpeedEvery, c.BackupEvery, c.BackupKeep)
+	if c.TGEnabled {
+		b.WriteString("tg-enabled: on\n")
+	}
+	if c.TGBotToken != "" {
+		fmt.Fprintf(&b, "tg-bot-token: %s\n", c.TGBotToken)
+	}
+	if c.TGChatID != "" {
+		fmt.Fprintf(&b, "tg-chat-id: %s\n", c.TGChatID)
+	}
+	if c.TGExit != "" {
+		fmt.Fprintf(&b, "tg-exit: %s\n", c.TGExit)
+	}
 	tmp := file + ".tmp"
 	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
 		return err

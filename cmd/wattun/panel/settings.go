@@ -18,6 +18,7 @@ func (s *Server) apiSettings(c *call) {
 		"cert": certInfo(cfg),
 		"alerts": map[string]any{"loss": cfg.AlertLoss, "disk": cfg.AlertDisk, "ram": cfg.AlertRAM,
 			"speed_every": cfg.SpeedEvery, "backup_every": cfg.BackupEvery, "keep": cfg.BackupKeep},
+		"telegram": s.telegramSettingsView(cfg),
 	})
 }
 
