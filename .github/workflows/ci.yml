@@ -1,9 +1,7 @@
 name: ci
 on:
   push:
-    # tags-ignore alone makes GitHub skip every branch push, so branches must be listed too
     branches: ['**']
-    tags-ignore: ['v*']
   pull_request:
 permissions:
   contents: read
@@ -27,7 +25,8 @@ jobs:
       - run: bash -n bench/gate.sh
       - run: python3 testbench/emulate_dpi.py --self-test
       - run: GOOS=windows GOARCH=amd64 go build ./...
-      - run: GOOS=linux GOARCH=arm64 go build ./...
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+      - run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./...
   wat:
     runs-on: ubuntu-latest
     timeout-minutes: 10
