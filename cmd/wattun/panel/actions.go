@@ -1300,11 +1300,16 @@ func (s *Server) apiKharejToken(c *call) {
 	}
 	tok, _ := p["token"].(string)
 	if tok == "" {
-		c.fail(http.StatusBadGateway, "exit server did not return a pairing token (update it to v5.0.2-custom.13+)")
+		c.fail(http.StatusBadGateway, "exit server did not return a pairing token (update it to v5.0.2-custom.16+)")
 		return
 	}
+	claim, _ := p["claim"].(string)
 	s.audit(c, "kharej pairing token", c.arg[0], "ok")
-	c.ok(map[string]string{"token": tok})
+	out := map[string]string{"token": tok}
+	if claim != "" {
+		out["claim"] = claim
+	}
+	c.ok(out)
 }
 
 func (s *Server) apiKharejBackup(c *call) {

@@ -6,7 +6,11 @@ package panel
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 // apiPairing: who this Kharej is paired with and whether its token exists (the token itself is a secret: POST).
@@ -46,7 +50,7 @@ func (s *Server) apiPairingMake(c *call) {
 
 // apiKharejAdd: pair this Iran with the Kharej that printed TOKEN.
 func (s *Server) apiKharejAdd(c *call) {
-	var in struct{ Token, Test string }
+	var in struct{ Token, Test, Claim string }
 	if c.json(&in) != nil {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
@@ -63,6 +67,24 @@ func (s *Server) apiKharejAdd(c *call) {
 	if s.be.Host().Role == "kharej" {
 		c.fail(http.StatusConflict, "This is an exit server; add exit servers on the entry server.")
 		return
+	}
+	if claim := strings.TrimSpace(in.Claim); claim != "" {
+		if _, err := wat.ParsePairingLine(claim); err != nil {
+			c.fail(http.StatusBadRequest, "invalid shared pairing claim")
+			return
+		}
+		confDir := ""
+		if cf := s.conf(); cf != nil && cf.file != "" {
+			confDir = filepath.Dir(cf.file)
+		}
+		if confDir == "" {
+			confDir = "/etc/wattun"
+		}
+		p := filepath.Join(confDir, ".pairing.claims")
+		if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
+			_, _ = f.WriteString(claim + "\n")
+			_ = f.Close()
+		}
 	}
 	args := []string{"add-kharej", "--token", in.Token, "--yes"}
 	id, err := s.jobs.run("pair", "Add exit server", c.sess.User, s.be.ManagerArgv(args...))

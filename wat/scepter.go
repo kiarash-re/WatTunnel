@@ -1531,18 +1531,24 @@ func cmdHostProcs(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
 	return ScepterHostProcs(), CodeOK
 }
 
-// ScepterPairingToken, when set by the binary, returns this exit server's wat1: pairing token for CapFull peers.
-var ScepterPairingToken func() (string, error)
+// ScepterPairingToken, when set by the binary, returns this exit server's wat1: pairing token
+// and its active watp1: claim line (when already claimed) so a multi-entry primary can share
+// management of this exit server with another entry without revoking the first entry.
+var ScepterPairingToken func() (token, claim string, err error)
 
 func cmdPairingToken(ss *ScepterState, req ScepterRequest) (map[string]any, int) {
 	if ScepterPairingToken == nil {
 		return nil, CodeUnknownCmd
 	}
-	tok, err := ScepterPairingToken()
+	tok, claim, err := ScepterPairingToken()
 	if err != nil || tok == "" {
 		return map[string]any{"error": "pairing token unavailable"}, CodeInternal
 	}
-	return map[string]any{"token": tok}, CodeOK
+	out := map[string]any{"token": tok}
+	if claim != "" {
+		out["claim"] = claim
+	}
+	return out, CodeOK
 }
 
 // SetKernelForward installs the handler of kernel.forward, which needs the tunnel's allowlist and the client's address.

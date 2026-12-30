@@ -115,20 +115,40 @@ async function linkExitToEntry(k){
   const via=k.routes.find(r=>r.online);
   if(!via)return toastErr('No online route to '+exitName(k)+'.');
   const v=await ask('Link '+exitName(k)+' to entry',{ok:'Link now',
-    text:'Fetches the pairing token from '+exitName(k)+' over its encrypted channel and pairs it to the selected entry servers — no SSH needed.',
+    text:'Fetches the pairing credentials from '+exitName(k)+' over its encrypted channel and pairs it to the selected entry servers — no SSH needed.',
     fields:targets.map((e,i)=>({k:'e'+i,label:e.label+(e.id?'':' (Primary)'),check:true,value:true}))});
   if(!v)return;
   const picked=targets.filter((_,i)=>v['e'+i]);
   if(!picked.length)return toastErr('Select at least one entry server.');
   const tr=await api('kharej/'+encodeURIComponent(via.host)+'/token',{method:'POST',entry:via.entry}).catch(()=>null);
-  if(!tr||!tr.ok||!tr.j?.token)return toastErr((tr&&tr.j&&tr.j.error)||'Could not fetch token from '+exitName(k)+' (update the exit server to custom.13+ first).');
-  const token=tr.j.token;
+  if(!tr||!tr.ok||!tr.j?.token)return toastErr((tr&&tr.j&&tr.j.error)||'Could not fetch token from '+exitName(k)+' (update the exit server to custom.16+ first).');
+  const {token,claim}=tr.j;
   const res=await Promise.all(picked.map(async e=>{
-    const r=await api('kharej-add',{method:'POST',body:{token},entry:e.id}).catch(()=>null);
+    const r=await api('kharej-add',{method:'POST',body:{token,claim:claim||''},entry:e.id}).catch(()=>null);
     return {e,ok:!!(r&&r.ok),err:r&&r.j&&r.j.error}}));
   const bad=res.filter(x=>!x.ok);
   if(bad.length===res.length)return toastErr(bad.map(x=>x.e.label+': '+(x.err||'failed')).join('; '));
   toast(bad.length?'Linked on '+(res.length-bad.length)+' of '+res.length+' entries ('+bad.map(x=>x.e.label).join(', ')+' failed)':'Linking '+exitName(k)+' to '+res.length+' '+(res.length===1?'entry':'entries'),bad.length>0);
+  loadOverview()}
+export async function linkExistingExitTo(targetEntryId,targetLabel){
+  const allExits=S.rawOv?.exits||[];
+  const avail=allExits.filter(k=>k.routes.some(r=>r.online)&&!k.routes.some(r=>r.entry===targetEntryId&&r.online));
+  if(!avail.length)return toast('Every online exit server is already linked to '+(targetLabel||'this entry')+'.');
+  const v=await ask('Link existing exit to '+(targetLabel||'this entry'),{ok:'Link now',
+    text:'Pick one or more exit servers already paired in this panel — no SSH or token copy-paste needed.',
+    fields:avail.map((k,i)=>({k:'x'+i,label:exitName(k)+' ('+k.host+')',check:true,value:avail.length===1}))});
+  if(!v)return;
+  const picked=avail.filter((_,i)=>v['x'+i]);
+  if(!picked.length)return toastErr('Select at least one exit server.');
+  const res=await Promise.all(picked.map(async k=>{
+    const via=k.routes.find(r=>r.online);
+    const tr=await api('kharej/'+encodeURIComponent(via.host)+'/token',{method:'POST',entry:via.entry}).catch(()=>null);
+    if(!tr||!tr.ok||!tr.j?.token)return {k,ok:false,err:(tr&&tr.j&&tr.j.error)||'token fetch failed'};
+    const r=await api('kharej-add',{method:'POST',body:{token:tr.j.token,claim:tr.j.claim||''},entry:targetEntryId}).catch(()=>null);
+    return {k,ok:!!(r&&r.ok),err:r&&r.j&&r.j.error}}));
+  const bad=res.filter(x=>!x.ok);
+  if(bad.length===res.length)return toastErr(bad.map(x=>exitName(x.k)+': '+(x.err||'failed')).join('; '));
+  toast(bad.length?'Linked '+(res.length-bad.length)+' of '+res.length+' ('+bad.map(x=>exitName(x.k)).join(', ')+' failed)':'Linking '+res.length+' exit '+(res.length===1?'server':'servers')+' to '+(targetLabel||'this entry'),bad.length>0);
   loadOverview()}
 function exitCard(k,index){
   // The slot and its routes are keyed together, even when two exits share a dial host.

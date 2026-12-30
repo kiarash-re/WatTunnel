@@ -1,7 +1,7 @@
 // Servers: this one and the exit servers it is paired with, their switches, versions and backups. An exit server's own
 // panel shows its pairing token instead.
 import {h,ico,btn,ib,seg,toggle,card,small,head,kv,row,serverName,pillOf,part,live,tip,tb,menu,info,ask,toast,bytes,dur,when,sum,rateStr} from './ui.js';
-import {allServers,renameButton,entryActions,addEntry,checkFleet,updateFleet} from './entries.js';
+import {allServers,renameButton,entryActions,addEntry,checkFleet,updateFleet,linkExistingExitTo} from './entries.js';
 import {S,entryID,api,act,get,enc,tunnels,isUp,colOf,exitLabel,cityOf,hereName,reconnecting,newer,latest,behind,localBehind,may,loadOverview,toastErr} from './store.js';
 import {askTest,download,tokenBox} from './jobs.js';
 import {unit} from './live.js';
@@ -127,8 +127,9 @@ export function serversPage(view,host){
     const k=S.ov.kharej.find(x=>x.host===host);
     return [head('Exit server',host,btn('All exits on this entry','on-bg',()=>go('servers/entry'),'back')),
       k&&(!entryID||S.ov.online)?h('div.grid',null,part('selected-exit',[k,city(k),S.hosts[24]],()=>exitSrv(k,'c12',true))):h('p.mut',null,'This route is unavailable.')]}
-  if(entryID){const rolePill=ipRolePill(S.ov.ip_roles,S.ov.online?()=>openIPRoles(entryID,S.ov.label):null);return [head(S.ov.label,S.ov.online?'Exit servers paired to this entry.':'Entry unreachable.',
+  if(entryID){const rolePill=ipRolePill(S.ov.ip_roles,S.ov.online?()=>openIPRoles(entryID,S.ov.label):null),hasAvail=(S.rawOv?.exits||[]).some(k=>k.routes.some(r=>r.online)&&!k.routes.some(r=>r.entry===entryID&&r.online));return [head(S.ov.label,S.ov.online?'Exit servers paired to this entry.':'Entry unreachable.',
     rolePill,S.ov.online&&btn('IP roles','on-bg',()=>openIPRoles(entryID,S.ov.label),'stack'),
+    S.ov.online&&hasAvail&&btn('Link existing exit','on-bg',()=>linkExistingExitTo(entryID,S.ov.label),'plus'),
     S.ov.online&&btn('Add an exit server','pri',addServer,'plus')),
     S.ov.online&&h('div.grid',null,S.ov.kharej.map(k=>part('peer-'+k.host,[k,city(k),S.hosts[24]],()=>exitSrv(k,'c12',true))))]}
   const X=S.ov.kharej,o=S.ov.host,kh=o.role==='kharej',B=behind(),L=latest(),up=tunnels().map(t=>[t.name,isUp(t)]),swK=[o.engine_mode,o.daemon_stale,kh];

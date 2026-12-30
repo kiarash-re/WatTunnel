@@ -326,14 +326,25 @@ func buildScepterHostInfo(tun string) map[string]any {
 func init() {
 	engineTunnel.Store("")
 	wat.ScepterHostProcs = hostProcs
-	wat.ScepterPairingToken = func() (string, error) {
+	wat.ScepterPairingToken = func() (string, string, error) {
 		if mgr.P.Conf == "" {
 			_ = mgr.InitPaths()
 		}
-		if tok := mgr.PairingTokenNow(); tok != "" {
-			return tok, nil
+		tok := mgr.PairingTokenNow()
+		if tok == "" {
+			var err error
+			if tok, err = mgr.PairingToken(); err != nil {
+				return "", "", err
+			}
 		}
-		return mgr.PairingToken()
+		var claim string
+		if b, err := os.ReadFile(filepath.Join(mgr.P.Conf, ".pairing")); err == nil {
+			line := strings.TrimSpace(string(b))
+			if _, perr := wat.ParsePairingLine(line); perr == nil {
+				claim = line
+			}
+		}
+		return tok, claim, nil
 	}
 	wat.ScepterHostInfo = func() map[string]any {
 		tun, _ := engineTunnel.Load().(string)
