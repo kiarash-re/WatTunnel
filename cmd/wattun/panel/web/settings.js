@@ -3,7 +3,7 @@ import {h,ico,btn,seg,toggle,head,kv,row,info,ask,toast,store,persian,dayName,du
 import {S,api,act,get,loadOverview,toastErr} from './store.js';
 import {openJob} from './jobs.js';
 import {redraw,setTheme,themeNow,signOut} from './app.js';
-const SEC=[['account','Account'],['panel','Panel address'],['cert','Certificate'],['schedules','Alerts and schedules'],['look','This browser']];
+const SEC=[['account','Account'],['panel','Panel address'],['cert','Certificate'],['schedules','Alerts and schedules'],['mcp','Assistant / MCP'],['look','This browser']];
 /* ask() again with the error under the fields until the server accepts it or the user gives up */
 async function form(title,o,path,body,method='POST'){let err='',v={};for(;;){v=await ask(title,{...o,fields:o.fields.map(f=>f.type==='password'?f:{...f,value:v[f.k]??f.value}),err});if(!v)return null;const bad=o.check&&o.check(v);if(bad){err=bad;continue}let r;try{r=await api(path,{method,body:body?body(v):v})}catch(e){err='No answer from the server.';continue}if(r.ok)return r.j;err=r.j.error||'Failed ('+r.status+').'}}
 async function twoOn(){const r=await api('settings/2fa/setup',{method:'POST'}).catch(()=>null);if(!r||!r.ok)return toastErr((r&&r.j.error)||'Could not start the setup.');const svg=new DOMParser().parseFromString(r.j.svg,'image/svg+xml').documentElement;
@@ -24,11 +24,40 @@ function certSec(c){const d=daysTo(c),gone=d<0,soon=d<14&&c.kind!=='acme'||d<2,n
   const K=[['acme','Let’s Encrypt','Trusted by every browser, renews by itself'],['owner','Your own','Paste a certificate and its key'],['ca','Private','Install it once on your devices'],['self','Self-signed','The browser warns once']];
   return[(gone||soon||fail&&c.kind==='acme')&&h('div.certw'+(gone?'.bad':''),null,ico('warn'),h('div',null,h('b',null,gone?'Expired '+dur(-d*86400)+' ago':isFinite(d)&&soon?'Expires in '+dur(d*86400):'The last renewal failed'),h('p',null,c.kind!=='acme'?'Pick a new one below. Let’s Encrypt renews by itself.':busy2?'It could not renew because other programs hold ports 80 and 443. Free one of them for a minute (a tunnel port on 80 can be closed and added again), then renew.':fail?'The last try failed: '+fail.slice(0,220):'It renews by itself. You can also do it now.')),c.kind==='acme'&&btn('Renew now',gone?'pri':'',()=>act('settings/cert/acme',{body:{domain:(c.names||[])[0]||''}})),last&&fail&&btn('What went wrong','',()=>openJob(last.id))),
     h('div.cert',null,K.map(([k,a,b],i)=>h('button.opt',{type:'button','aria-pressed':c.kind===k,css:{'--w':i},onclick:()=>certPick(k,c)},h('b',null,a),h('span',null,b)))),kv('Issued for',nm),kv('Issued by',c.issuer||'–'),h('div.kv',null,h('span',null,gone?'Expired':'Valid until'),h('span.n'+(gone?'.badt':''),null,c.not_after?dayName(Date.parse(c.not_after)/1000,{day:'numeric',month:'long',year:'numeric'}):'–')),h('div.life',{'aria-hidden':'true'},(()=>{const total=c.kind==='acme'?(/^[\d.:]+$/.test(nm)?6:90):365,left=Math.max(0,Math.min(1,d/total));return Array.from({length:48},(_,i)=>h('i'+(i/48<left?gone?'':'.on':''),{css:{'--w':i}}))})()),h('details.mo',null,h('summary',null,'Fingerprint'),h('p.m.fp',null,'SHA-256 '+c.fingerprint)),c.has_ca&&h('a.btn.mt',{href:'api/settings/ca.crt',download:'panel-ca.crt'},ico('down'),h('span.bl',null,'Download the private authority'))]}
+function mcpSec(me){
+  const cli=(me&&me.cli)||'cli',host=(S.ov&&S.ov.host&&(S.ov.host.ip||S.ov.host.name))||location.hostname||'<server-ip>';
+  let client='claude',unmasked=false;
+  const pre=h('pre.log.m'),cmdEl=h('span.m'),hintEl=h('p.hint');
+  const sshArgs=()=>unmasked?['root@'+host,cli,'mcp','--unmasked']:['root@'+host,cli,'mcp'];
+  const sshCmd=()=>'ssh '+sshArgs().join(' ');
+  const snippet=()=>{
+    const a=sshArgs();
+    if(client==='codex')return '[mcp_servers.tunnel_server]\ncommand = "ssh"\nargs = '+JSON.stringify(a);
+    return JSON.stringify({mcpServers:{'tunnel-server':{command:'ssh',args:a}}},null,2);
+  };
+  const render=()=>{
+    cmdEl.textContent=sshCmd();
+    pre.textContent=snippet();
+    hintEl.textContent=client==='claude'?'Add to ~/.claude.json or .mcp.json. Tools: status, stats, doctor, logs, exits (read-only).':client==='cursor'?'Add to .cursor/mcp.json. Tools: status, stats, doctor, logs, exits (read-only).':'Add to ~/.codex/config.toml. Tools: status, stats, doctor, logs, exits (read-only).';
+  };
+  render();
+  const copy=t=>()=>navigator.clipboard.writeText(t()).then(()=>toast('Copied'),()=>toastErr('The browser blocked the clipboard.'));
+  return[
+    h('p.mut.mb',null,'Connect an AI assistant over SSH stdio for read-only diagnostics. Tunnel names are mapped to tunnel-1, tunnel-2, … and IPs/secrets are redacted by default.'),
+    row('Unmasked output','Include real tunnel names and IP addresses (--unmasked).',toggle('Unmasked output',unmasked,v=>{unmasked=v;render()})),
+    row('SSH command',cmdEl,btn('Copy','',copy(sshCmd),'copy')),
+    row('Client snippet','Pick your assistant to generate its MCP config.',seg([['claude','Claude Code'],['cursor','Cursor'],['codex','Codex']],client,k=>{client=k;render()},'Assistant client')),
+    pre,
+    hintEl,
+    h('div.wb.mt',null,btn('Copy config','pri',copy(snippet),'copy'))
+  ];
+}
 export function settingsPage(jump){const col=h('div.scol',null,...SEC.map((x,i)=>h('section.card.sc',{id:'s-'+x[0],css:{'--k':i}},h('div.ch',null,h('h2',null,x[1])),h('div.sk',null,h('i'),h('i'),h('i'))))),put=(k,...c)=>{const s=col.querySelector('#s-'+k);if(s)s.replaceChildren(s.firstChild,...c.flat(9).filter(x=>x!=null&&x!==false&&x!==''))};
   const me=S.me||{},ses=h('div');let every=false;const sessions=()=>get('settings/sessions').then(j=>{const A=((j&&j.sessions)||[]).sort((a,b)=>(b.current?1:0)-(a.current?1:0));ses.replaceChildren(...(every?A:A.slice(0,4)).map(x=>row(x.current?'This browser':agent(x.agent||''),(x.current?agent(x.agent||'')+', ':'')+x.ip+(x.current?', active now':', '+ago(Date.parse(x.seen)/1000)),x.current?h('span.pill.up',null,h('i'),'Here'):btn('Sign out','',()=>act('settings/sessions/'+x.id+'/drop').then(r=>r&&sessions())))),!every&&A.length>4?btn('Show all '+A.length,'mt',()=>{every=true;sessions()}):'')});sessions();
   put('account',row('Username',me.user||'–',btn('Change','',()=>form('Change the username',{fields:[{k:'user',label:'New username',value:me.user},{k:'pass',label:'Password, to confirm',type:'password'}],ok:'Change'},'settings/username').then(r=>{if(r){S.me.user=r.user;toast('The username is '+r.user+' now. Use it the next time you sign in.');redraw(true)}}))),
     row('Password','12 characters or more',btn('Change','',()=>form('Change the password',{fields:[{k:'old',label:'Current password',type:'password'},{k:'new',label:'New password, 12 characters or more',type:'password'}],ok:'Change',check:v=>v.new.length<12?'The new password needs 12 characters or more.':''},'settings/password').then(r=>r&&toast('Password changed. Use the new one the next time you sign in.')))),
     row('Two-step sign-in',me.twofa?'On. '+me.recovery_left+' recovery codes left.':'Asks for a 6-digit code from your phone. Off right now.',me.twofa?btn('Turn off','',twoOff):btn('Set up','pri',twoOn)),h('h3.sub',null,'Signed in now'),ses,h('div.wb.mt',null,btn('Sign out everywhere','red',()=>ask('Sign out everywhere?',{text:'Every browser is signed out, this one too.',ok:'Sign out'}).then(async v=>{if(v){await api('logout-all',{method:'POST'}).catch(()=>{});signOut()}}))));
+  put('mcp',mcpSec(me));
   put('look',row('Theme','Remembered by this browser.',seg([['dark','Dark'],['light','Light']],themeNow(),k=>setTheme(k),'Theme')),row('Persian calendar','Dates like 2 Dey 1405.',toggle('Persian calendar',persian(),v=>{store.set('cal',v?'persian':'gregory');toast('Today is '+dayName(nowD(),{day:'numeric',month:'long',year:'numeric'}))})),
     row('Notifications','A message from the browser for every new alert, while the panel is open in a tab.',toggle('Notifications',store.get('notify')==='1',async v=>{if(v){if(!window.Notification){toastErr('This browser has no notifications.');return false}if(await Notification.requestPermission()!=='granted'){toastErr('The browser did not allow notifications. An untrusted certificate blocks them too.');return false}}store.set('notify',v?'1':'0')})),row('About',(me.product||'')+' '+S.ov.host.version+', open source',me.repo?h('a.btn',{href:me.repo,target:'_blank',rel:'noreferrer noopener'},ico('git'),h('span.bl',null,'GitHub')):null));
   get('settings').then(j=>{if(!col.isConnected)return;if(!j)return col.querySelectorAll('.sk').forEach(e=>e.replaceWith(h('p.mut',null,'This could not be read. '),btn('Try again','mt',()=>redraw(true))));S.cert=j.cert;const save=(x)=>act('settings/panel',{method:'PUT',full:true,title:'Save the panel’s address',ok:'Save',body:{title:j.title,path:j.path,port:j.port,allow:j.allow,...x}}).then(r=>{if(!r)return;if(r.moved){const u=location.protocol+'//'+location.hostname+':'+r.port+'/'+r.path+'/';toast('The panel moved. Opening its new address');setTimeout(()=>{location.href=u},r.port_changed?5000:1200)}else{toast('Saved');redraw(true)}});

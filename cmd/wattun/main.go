@@ -111,6 +111,15 @@ type tunnelExitError struct {
 func (e tunnelExitError) Error() string { return e.msg }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := runMCP(ctx, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	runManager()
 	for _, a := range os.Args[1:] {
 		if a == "-version" || a == "--version" {
