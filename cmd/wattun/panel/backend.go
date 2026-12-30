@@ -1,11 +1,18 @@
 package panel
 
+import (
+	"context"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
+)
+
 // Backend is everything the panel reads. The binary (cmd/wattun/panel_backend.go) implements it with the manager's
 // own functions (cmd/wattun/mgr) and the pairing's scepter commands, so the panel shows exactly what the console
 // shows and never parses a config file of its own. Tests use a fake.
 type Backend interface {
 	Host() Host
 	LocalIPs() []LocalIP // unicast IPv4/IPv6 addresses of this server's NICs (for src-ip selection)
+	ProbeIPv6(ctx context.Context, target string) []IPv6Probe
 	Procs() map[string]any // {procs: the busiest processes of this server, total}
 	Tunnels() []Tunnel
 	Stats(name string) (Counters, bool) // false: no metrics server or not answering
@@ -52,6 +59,8 @@ type Backend interface {
 	Carriers(name string) (at int64, preset string, rows, inUse []string)
 	ACPreset(name, preset string) (argv []string, err error) // argv: run here as a job; nil: done on Kharej
 }
+
+type IPv6Probe = sysutil.IPv6ProbeResult
 
 // LocalIP is one unicast address configured on a local network interface of this server.
 type LocalIP struct {

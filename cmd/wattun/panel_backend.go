@@ -195,6 +195,10 @@ func hostProcs() map[string]any {
 
 func (mgrBackend) Procs() map[string]any { return hostProcs() }
 
+func (mgrBackend) ProbeIPv6(ctx context.Context, target string) []panel.IPv6Probe {
+	return sysutil.ProbeLocalIPv6(ctx, target)
+}
+
 func (mgrBackend) LocalIPs() []panel.LocalIP {
 	raw := sysutil.LocalNICIPs()
 	out := make([]panel.LocalIP, len(raw))

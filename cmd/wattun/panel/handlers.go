@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
 
 // body puts the already-read request body back for the handlers that read r.Body themselves.
@@ -41,6 +43,26 @@ func (s *Server) apiLocalIPs(c *call) {
 		ips = []LocalIP{}
 	}
 	c.ok(map[string]any{"ips": ips})
+}
+
+func (s *Server) apiIPv6Test(c *call) {
+	var in struct{ Target string }
+	if c.json(&in) != nil || !sysutil.ValidIPv6ProbeTarget(in.Target) {
+		c.fail(http.StatusBadRequest, "Enter an IPv6 unicast address or leave the target empty.")
+		return
+	}
+	results := s.be.ProbeIPv6(c.r.Context(), in.Target)
+	if results == nil {
+		results = []IPv6Probe{}
+	}
+	best := ""
+	for _, result := range results {
+		if result.OK {
+			best = result.IP // ordered by increasing RTT
+			break
+		}
+	}
+	c.ok(map[string]any{"results": results, "best": best})
 }
 
 func (s *Server) apiLogout(c *call) {

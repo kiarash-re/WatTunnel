@@ -1,6 +1,7 @@
 // The new-tunnel dialog (one page: where, ports, connection, name, with the route drawn beside it) and pairing a server.
 import {h,ico,btn,seg,dlg,fx,pickOne,small,toggle,ask} from './ui.js';
 import {S,entryID,switchEntry,api,get,act,jobStarted,portsOf,usedPorts,exitLabel,cityOf,hereName,newer,may,hooks} from './store.js';
+import {sourcePicker} from './ipv6.js';
 import {SOLO} from './jobs.js';
 import {carLabel,testPick,carrierPick} from './carriers.js';
 const CDN=new Set(['wss','grpc','ws']);
@@ -52,16 +53,26 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
     else{const domB=h('div'),cp=st.how==='pick'&&carrierPick({rev:st.rev,car:st.car,here:curHere(),far:farName(),on:(r,q)=>{st.rev=r;st.car=q;const w=!r&&CDN.has(q);if(w!==!!domB.firstChild)domB.replaceChildren(...(w?[dom()]:[]));paintSix();paintSrcIP();draw()}});
       c=h('div',null,h('div.ohs'+(st.use.length?'.t3':''),{role:'radiogroup','aria-label':'Connection'},st.use.length>0&&mode('use','Tested just now',st.use.join(' + ')),mode('test','Find the fastest','Tests carriers, then uses the best'),mode('pick','Choose myself','Direct or reverse, one carrier, no test')),st.how==='test'?tests():cp&&h('div.sub1',null,cp,domB))}
     conn.replaceChildren(h('div.blk',null,h('span.fl',null,'Connection'),c,sixB,srcIPB));paintSix();paintSrcIP()}
-  const ipLabel=x=>x.ip+(x.iface?' · '+x.iface:'')+(x.family?' ('+(x.family==='ipv6'?'IPv6':'IPv4')+')':'');
+  let autoSource=null;
   const showSrcIP=()=>st.where==='both'?(st.how!=='pick'||!st.rev):!(st.tok&&st.tok.reverse);
-  function paintSrcIP(){if(!showSrcIP()){srcIPB.replaceChildren();return}
-    const opts=[['','Auto (route picks)'],...st.localIPs.map(x=>[x.ip,ipLabel(x)])];
-    if(st.srcIP&&!opts.some(o=>o[0]===st.srcIP))opts.push([st.srcIP,st.srcIP]);
-    opts.push(['\0','Other IP…']);
-    const custom=async()=>{let e='',val=st.localIPs.some(x=>x.ip===st.srcIP)?'':st.srcIP;for(;;){const r=await ask('Source IP',{text:'Enter a local IPv4 or IPv6 address for outbound carrier traffic, or leave empty for Auto.',fields:[{k:'v',label:'Source IP',ph:'203.0.113.10',value:val}],ok:'Set',err:e});if(!r)return paintSrcIP();const v=r.v.trim();if(!v){st.srcIP='';return paintSrcIP()}if(!/^\[?[0-9a-fA-F:.]+\]?$/.test(v)){e='Enter a valid IPv4 or IPv6 address.';val=v;continue}st.srcIP=v;return paintSrcIP()}};
-    srcIPB.replaceChildren(h('div.set.sm.wide',null,h('div',null,h('b',null,'Source IP',small('optional')),h('p',null,st.localIPs.length>1?'Which local address of '+(multi?curHere():'this server')+' the outbound carrier leaves from.':'Outbound local address for the carrier. Leave on Auto on single-IP servers.')),pickOne(opts,st.srcIP,v=>{if(v==='\0')custom();else{st.srcIP=v;paintSrcIP()}},'Source IP')))}
+  function paintSrcIP(){
+    const via=vias.find(k=>k.host===st.via),target=via?.res?.ip6||'';
+    if(autoSource&&(!st.v6||autoSource.target!==target||autoSource.entry!==st.entry)){
+      if(autoSource.entry===st.entry)st.srcIP=autoSource.previous;
+      autoSource=null;
+    }
+    if(!showSrcIP()){srcIPB.replaceChildren();return}
+    const custom=async()=>{let e='',val=st.localIPs.some(x=>x.ip===st.srcIP)?'':st.srcIP;for(;;){const r=await ask('Source IP',{text:'Enter a local IPv4 or IPv6 address for outbound carrier traffic, or leave empty for Auto.',fields:[{k:'v',label:'Source IP',ph:'203.0.113.10',value:val}],ok:'Set',err:e});if(!r)return paintSrcIP();const v=r.v.trim();autoSource=null;if(!v){st.srcIP='';return paintSrcIP()}if(!/^\[?[0-9a-fA-F:.]+\]?$/.test(v)){e='Enter a valid IPv4 or IPv6 address.';val=v;continue}st.srcIP=v;return paintSrcIP()}};
+    const picker=sourcePicker({ips:st.localIPs,current:()=>st.srcIP,custom,entry:st.entry,target,
+      test:st.v6&&st.localIPs.some(x=>x.family==='ipv6'),
+      help:st.localIPs.length>1?'Which local address of '+(multi?curHere():'this server')+' the outbound carrier leaves from.':'Outbound local address for the carrier. Leave on Auto on single-IP servers.',
+      choose:(ip,automatic)=>{
+        autoSource=automatic?{target,entry:st.entry,previous:autoSource?.previous??st.srcIP}:null;
+        st.srcIP=ip;
+      }});
+    srcIPB.replaceChildren(picker.row)}
   function paintSix(){const via=vias.find(k=>k.host===st.via),ok=st.where==='both'&&curHost().ip6&&via&&via.res&&via.res.ip6&&!(st.how==='pick'&&V4.has(st.car));if(!ok)st.v6=false;
-    sixB.replaceChildren(...(ok?[h('div.set.sm',null,h('div',null,h('b',null,'IPv6 between the servers'),h('p',null,'Both servers have IPv6. If it does not connect, the tunnel uses IPv4.')),toggle('IPv6 between the servers',st.v6,v=>{st.v6=v}))]:[]))}
+    sixB.replaceChildren(...(ok?[h('div.set.sm',null,h('div',null,h('b',null,'IPv6 between the servers'),h('p',null,'Both servers have IPv6. If it does not connect, the tunnel uses IPv4.')),toggle('IPv6 between the servers',st.v6,v=>{st.v6=v;paintSrcIP()}))]:[]))}
   let ipSeq=0;
   function loadLocalIPs(){const seq=++ipSeq,e=curEntry();
     if(multi&&e&&!e.online){st.localIPs=[];if(d.open)paintSrcIP();return}

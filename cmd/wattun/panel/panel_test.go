@@ -3,6 +3,7 @@ package panel
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,20 @@ type fakeBE struct{}
 func (fakeBE) Host() Host            { return Host{Name: "box", Version: "x", IP: "203.0.113.9"} }
 func (fakeBE) LocalIPs() []LocalIP   { return fakeLocalIPs }
 func (fakeBE) Procs() map[string]any { return map[string]any{"procs": []any{}, "total": 0} }
+func (fakeBE) ProbeIPv6(_ context.Context, target string) []IPv6Probe {
+	switch target {
+	case "2001:db8::f":
+		return []IPv6Probe{
+			{IP: "2001:db8::2", Iface: "eth0", OK: true, RTTMs: 12},
+			{IP: "2001:db8::1", Iface: "eth1", OK: true, RTTMs: 38},
+			{IP: "2001:db8::3", Iface: "eth1", Err: "no route"},
+		}
+	case "":
+		return []IPv6Probe{{IP: "2001:db8::3", Iface: "eth1", Err: "timeout"}}
+	}
+	return nil
+}
+
 func (fakeBE) Paths(n string) (string, []Path) {
 	return "balanced", []Path{{Name: "tcp", Alive: true}, {Name: "udp", Alive: true, Muted: true}}
 }
@@ -246,6 +261,39 @@ func TestOutsideSecretIsNginx404(t *testing.T) {
 	}
 	if w := do(s, "HEAD", "/", "", nil); w.Code != 404 || w.Body.Len() != 0 {
 		t.Fatal("HEAD")
+	}
+}
+
+func TestIPv6Test(t *testing.T) {
+	if !entryRoute("ipv6/test") {
+		t.Fatal("paired entries must support the IPv6 test")
+	}
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	for _, tc := range []struct {
+		body, best string
+		n          int
+	}{
+		{`{"target":"2001:db8::f"}`, "2001:db8::2", 3},
+		{`{}`, "", 1},
+		{`{"target":"2001:db8::a"}`, "", 0},
+	} {
+		w := do(s, "POST", api+"ipv6/test", tc.body, xr, ck)
+		var got struct {
+			Results []IPv6Probe
+			Best    *string
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Best == nil || *got.Best != tc.best || got.Results == nil || len(got.Results) != tc.n {
+			t.Fatalf("probe %s: %d %s", tc.body, w.Code, w.Body)
+		}
+		if tc.best != "" && (!got.Results[0].OK || got.Results[0].RTTMs != 12 || got.Results[2].Err != "no route") {
+			t.Fatalf("probe details: %+v", got.Results)
+		}
+	}
+	for _, body := range []string{`{`, `{"target":"example.com"}`, `{"target":"192.0.2.1"}`} {
+		if w := do(s, "POST", api+"ipv6/test", body, xr, ck); w.Code != 400 {
+			t.Fatalf("invalid target %s: %d %s", body, w.Code, w.Body)
+		}
 	}
 }
 
