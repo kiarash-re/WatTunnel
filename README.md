@@ -202,4 +202,4 @@ wattun update          # update binary & manager with automatic rollback
 
 - **Full reference** (every flag, config key, carrier, bonding, CDN, Scepter & troubleshooting): [docs/TECHNICAL.md](docs/TECHNICAL.md)
 - **Telegram:** [@WatxDev](https://t.me/WatxDev) (releases & news) · [@watxox](https://t.me/watxox) (developer)
-- **Issues & ideas:** [GitHub Issues](https://github.com/JohnWatsoon/WatTunnel/issues) · **License:** [MIT](LICENSE)
+- **Issues & ideas:** [GitHub Issues](https://github.com/kiarash-re/WatTunnel/issues) · **License:** [MIT](LICENSE)

@@ -235,6 +235,6 @@ wattun update          # آپدیت باینری و منیجر با برگشت �
 
 - **مرجع کامل فنی** (همه‌ی فلگ‌ها، کلیدهای کانفیگ، کریرها، باندینگ، CDN، Scepter و عیب‌یابی): [docs/TECHNICAL.md](docs/TECHNICAL.md)
 - **تلگرام:** [@WatxDev](https://t.me/WatxDev) (اخبار و انتشارها) · [@watxox](https://t.me/watxox) (توسعه‌دهنده)
-- **گزارش باگ و پیشنهادها:** [GitHub Issues](https://github.com/JohnWatsoon/WatTunnel/issues) · **مجوز:** [MIT](LICENSE)
+- **گزارش باگ و پیشنهادها:** [GitHub Issues](https://github.com/kiarash-re/WatTunnel/issues) · **مجوز:** [MIT](LICENSE)
 
 </div>
