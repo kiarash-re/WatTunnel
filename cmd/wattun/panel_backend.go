@@ -205,29 +205,48 @@ func readProcInt(path string) (int, bool) {
 	return int(v), true
 }
 
+func clampSafeInt(u uint64) panel.SafeInt {
+	limit := uint64(panel.MaxSafeJSONInt)
+	if uint64(math.MaxInt) < limit {
+		limit = uint64(math.MaxInt)
+	}
+	if u > limit {
+		u = limit
+	}
+	return panel.SafeInt(u)
+}
+
+func safeFloatInt(v float64) panel.SafeInt {
+	if math.IsNaN(v) || v <= 0 {
+		return 0
+	}
+	limit := uint64(panel.MaxSafeJSONInt)
+	if uint64(math.MaxInt) < limit {
+		limit = uint64(math.MaxInt)
+	}
+	if v >= float64(limit) {
+		return panel.SafeInt(limit)
+	}
+	return panel.SafeInt(v)
+}
+
 func readKernelLimits(h *panel.Host) {
 	if runtime.GOOS != "linux" {
 		return
 	}
 	if maxCT, ok := readProcInt("/proc/sys/net/netfilter/nf_conntrack_max"); ok && maxCT > 0 {
-		if usedCT, ok2 := readProcInt("/proc/sys/net/netfilter/nf_conntrack_count"); ok2 {
-			h.ConntrackUsed = usedCT
-			h.ConntrackMax = maxCT
+		if usedCT, ok2 := readProcInt("/proc/sys/net/netfilter/nf_conntrack_count"); ok2 && usedCT >= 0 {
+			h.ConntrackUsed = clampSafeInt(uint64(usedCT))
+			h.ConntrackMax = clampSafeInt(uint64(maxCT))
 		}
 	}
 	if b, err := os.ReadFile("/proc/sys/fs/file-nr"); err == nil {
 		if f := strings.Fields(string(b)); len(f) >= 3 {
-			used, err1 := strconv.ParseInt(f[0], 10, 64)
-			maxFD, err2 := strconv.ParseInt(f[2], 10, 64)
-			if err1 == nil && err2 == nil && used >= 0 && maxFD > 0 {
-				if used > math.MaxInt {
-					used = math.MaxInt
-				}
-				if maxFD > math.MaxInt {
-					maxFD = math.MaxInt
-				}
-				h.FDUsed = int(used)
-				h.FDMax = int(maxFD)
+			used, err1 := strconv.ParseUint(f[0], 10, 64)
+			maxFD, err2 := strconv.ParseUint(f[2], 10, 64)
+			if err1 == nil && err2 == nil && maxFD > 0 {
+				h.FDUsed = clampSafeInt(used)
+				h.FDMax = clampSafeInt(maxFD)
 			}
 		}
 	}
@@ -721,8 +740,8 @@ func askKharej(k *panel.Kharej, via string) error {
 		qdisc, _ := m["qdisc"].(string)
 		k.Res = &panel.Host{
 			IP: ip, IP6: ip6, BBR: bbr,
-			ConntrackUsed: int(f("conntrack_used")), ConntrackMax: int(f("conntrack_max")),
-			FDUsed: int(f("fd_used")), FDMax: int(f("fd_max")), Qdisc: qdisc,
+			ConntrackUsed: safeFloatInt(f("conntrack_used")), ConntrackMax: safeFloatInt(f("conntrack_max")),
+			FDUsed: safeFloatInt(f("fd_used")), FDMax: safeFloatInt(f("fd_max")), Qdisc: qdisc,
 			MemMB: f("mem_mb"), SwapPct: opt("swap_pct"), SwapMB: f("swap_mb"), NetRx: opt("net_rx"), NetTx: opt("net_tx"),
 			Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s")),
 			CPUPct: cpuPct, WatCPUPct: f("wat_cpu_pct"), WatMemMB: f("wat_mem_mb"), WatProcs: int(f("wat_procs")),

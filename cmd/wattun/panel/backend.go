@@ -2,9 +2,55 @@ package panel
 
 import (
 	"context"
+	"encoding/json"
+	"math"
+	"strconv"
+	"strings"
 
 	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
+
+// MaxSafeJSONInt is IEEE-754 float64's maximum exact integer (2^53 - 1),
+// preventing int64 overflow when large Linux sysctls (e.g. fs.file-max = 2^63-1)
+// round-trip through JSON maps or JavaScript numbers.
+const MaxSafeJSONInt = 1<<53 - 1
+
+// SafeInt unmarshals JSON numbers into a non-negative clamped int without
+// failing when a peer sends a value that rounded above math.MaxInt64 (e.g. 2^63).
+type SafeInt int
+
+func (n *SafeInt) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*n = 0
+		return nil
+	}
+	maxVal := uint64(MaxSafeJSONInt)
+	if uint64(math.MaxInt) < maxVal {
+		maxVal = uint64(math.MaxInt)
+	}
+	if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+		if u > maxVal {
+			u = maxVal
+		}
+		*n = SafeInt(u)
+		return nil
+	}
+	var f float64
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	if math.IsNaN(f) || f <= 0 {
+		*n = 0
+		return nil
+	}
+	if f >= float64(maxVal) {
+		*n = SafeInt(maxVal)
+		return nil
+	}
+	*n = SafeInt(f)
+	return nil
+}
 
 // Backend is everything the panel reads. The binary (cmd/wattun/panel_backend.go) implements it with the manager's
 // own functions (cmd/wattun/mgr) and the pairing's scepter commands, so the panel shows exactly what the console
@@ -127,11 +173,11 @@ type Host struct {
 	// BBR is "bbrv3", "bbr", or "" (cached read-only detection).
 	BBR string `json:"bbr,omitempty"`
 	// Kernel & limits health (Linux-only; omitted when unavailable).
-	ConntrackUsed int    `json:"conntrack_used,omitempty"`
-	ConntrackMax  int    `json:"conntrack_max,omitempty"`
-	FDUsed        int    `json:"fd_used,omitempty"`
-	FDMax         int    `json:"fd_max,omitempty"`
-	Qdisc         string `json:"qdisc,omitempty"`
+	ConntrackUsed SafeInt `json:"conntrack_used,omitempty"`
+	ConntrackMax  SafeInt `json:"conntrack_max,omitempty"`
+	FDUsed        SafeInt `json:"fd_used,omitempty"`
+	FDMax         SafeInt `json:"fd_max,omitempty"`
+	Qdisc         string  `json:"qdisc,omitempty"`
 }
 
 // Path is one leg of a bonded tunnel.
