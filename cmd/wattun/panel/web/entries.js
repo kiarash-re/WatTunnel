@@ -1,7 +1,7 @@
 // Network views share the native cards, live chart, ribbons and dialogs.
 // Actions on a tunnel always open the owning Entry, even for namesakes.
-import {h,btn,ib,menu,head,card,small,live,part,pillOf,pickOne,info,toast,rate,mb,when,copy} from './ui.js';
-import {S,act,entryID,switchEntry,loadOverview,fleetRows,fleetVersions} from './store.js';
+import {h,btn,ib,menu,head,card,small,live,part,pillOf,pickOne,info,ask,toast,rate,mb,when,copy} from './ui.js';
+import {S,api,act,entryID,switchEntry,loadOverview,fleetRows,fleetVersions,toastErr} from './store.js';
 import {ribbons} from './charts.js';
 import {plot} from './plot.js';
 import {hostBars} from './servers.js';
@@ -87,6 +87,26 @@ export async function checkFleet(){
   toast('Latest known fleet version is '+r.latest+'.')}
 export const updateFleet=()=>act('entries/update-all',{title:'Update all servers?',ok:'Update all',full:true,
   confirm:'Only outdated servers update. Shared exits update once each, then online peer entries start their updates. The primary entry updates last. Tunnels restart and open connections may drop. This page reconnects automatically.'});
+export async function addExitFleet(){
+  const online=entries().filter(e=>e.online);
+  if(!online.length)return toastErr('No entry server is online.');
+  const v=await ask('Add an exit server',{ok:'Add server',
+    text:'Pairs this exit server with the selected entry servers and tests which carriers work on each.',
+    fields:[
+      {k:'token',label:'Pairing token of the exit server',area:true,rows:3,ph:'wat1:',hint:'On the exit server run '+((S.me&&S.me.cli)||'the installer')+' and press t, or open its panel under Servers.'},
+      ...online.map((e,i)=>({k:'e'+i,label:e.label+(e.id?'':' (Primary)'),check:true,value:true}))]});
+  if(!v)return;
+  const token=(v.token||'').trim();
+  if(!token)return toastErr('Paste the pairing token first.');
+  const picked=online.filter((_,i)=>v['e'+i]);
+  if(!picked.length)return toastErr('Select at least one entry server.');
+  const res=await Promise.all(picked.map(async e=>{
+    const r=await api('kharej-add',{method:'POST',body:{token},entry:e.id}).catch(()=>null);
+    return {e,ok:!!(r&&r.ok),err:r&&r.j&&r.j.error}}));
+  const bad=res.filter(x=>!x.ok);
+  if(bad.length===res.length)return toastErr(bad.map(x=>x.e.label+': '+(x.err||'failed')).join('; '));
+  toast(bad.length?'Started on '+(res.length-bad.length)+' of '+res.length+' entries ('+bad.map(x=>x.e.label).join(', ')+' failed)':'Pairing started on '+res.length+' '+(res.length===1?'entry':'entries'),bad.length>0);
+  loadOverview()}
 export function allServers(){
   const X=S.ov.exits||[],{latest,behind,manual}=fleetVersions(),n=behind.length;
   const summary=entries().length+' entry servers · '+X.length+' exit servers'+
@@ -94,7 +114,8 @@ export function allServers(){
     (manual.length?' · Update '+manual.join(', ')+' from the exit console.':'');
   return [head('Servers',summary,
     n>0&&btn('Update all','pri',updateFleet,'down'),btn('Check for updates','on-bg',checkFleet,'restart'),
-    btn('Add an entry server',n?'on-bg':'pri',addEntry,'plus'),ib('more','Entry pairing',ev=>menu(ev.currentTarget,entryActions().slice(1)))),
+    btn('Add an entry server','on-bg',addEntry,'plus'),btn('Add an exit server',n?'on-bg':'pri',addExitFleet,'plus'),
+    ib('more','Entry pairing',ev=>menu(ev.currentTarget,entryActions().slice(1)))),
     h('div.grid',null,entries().map(e=>part('entry-'+e.id,[e.online,e.host,e.tunnels,e.label,e.online?0:e.seen],()=>entryCard(e))),X.map((k,i)=>part('exit-'+i,[k,entries().map(e=>[e.id,e.label,e.tunnels])],()=>exitCard(k))))]}
 
 function networkChart(){

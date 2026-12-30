@@ -29,7 +29,7 @@ export function fleetTotals(entries,live){
 /* what other modules hand in, so that this one needs none of them */
 export const hooks={signedOut(){},overview(){},live(){},jobs(){},openJob(){},hosts(){}};
 export async function api(path,o={}){
-  const q={method:o.method||'GET',headers:{'X-Requested-With':'panel',...entryHeaders(path)},credentials:'same-origin',cache:'no-store'};
+  const q={method:o.method||'GET',headers:{'X-Requested-With':'panel',...entryHeaders(path,o.entry!==undefined?o.entry:entryID)},credentials:'same-origin',cache:'no-store'};
   if(o.body!==undefined){q.headers['Content-Type']='application/json';q.body=JSON.stringify(o.body)}
   /* an answer that never comes must not hold up the pages; an exit server may take minutes */
   if(q.method==='GET'&&!path.startsWith('kharej/'))q.signal=AbortSignal.timeout(30000);
