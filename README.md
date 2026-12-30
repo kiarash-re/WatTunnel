@@ -2,20 +2,34 @@
 
 <img src="docs/img/banner.jpg" alt="WatTunnel: stay connected, even when only ping gets through" width="100%">
 
-# 🪁 WatTunnel
+# 🪁 WatTunnel (Community Fork)
 
-**Fast, ultra-lightweight encrypted port forwarding (Entry ⇄ Exit) that stays connected on heavily filtered networks — even when only ping gets through.**
+**Fast, ultra-lightweight encrypted port forwarding (Entry ⇄ Exit) that stays connected on heavily filtered networks — extended with unified Multi-Entry fleet management, IPv6 source auto-probing, MCP AI diagnostics, optional BBRv3, and Iran-aware Telegram alerts.**
 
-[![Release](https://img.shields.io/badge/release-v5.0.2--custom.9-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
+> Fork of [`JohnWatsoon/WatTunnel`](https://github.com/JohnWatsoon/WatTunnel) (MIT License) with signed `linux/amd64` & `linux/arm64` custom releases.
+
+[![Release](https://img.shields.io/badge/release-v5.0.2--custom.10-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
+[![Upstream](https://img.shields.io/badge/upstream-JohnWatsoon%2FWatTunnel-2ea44f?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)
-[![Telegram Channel](https://img.shields.io/badge/Channel-@WatxDev-26A5E4?style=flat-square&logo=telegram)](https://t.me/WatxDev)
-[![Telegram](https://img.shields.io/badge/Contact-@watxox-26A5E4?style=flat-square&logo=telegram)](https://t.me/watxox)
 
 **English** · [فارسی](README.fa.md)
 
 </div>
+
+---
+
+## ✨ What's New in This Fork (`custom`)
+
+All additions keep WatTunnel's single static Go binary, zero external dependencies, native UI, and 100% backward compatibility for single-server setups:
+
+- **Unified Multi-Entry + Multi-Exit Web Panel:** Pair multiple Iran Entry servers (`wattun panel entry-token` / `wate1:` one-use invites) directly over SPKI-pinned TLS 1.3 + Scepter (Iran ⇄ Iran, no external Hub or DB). Includes an instant zero-reload SPA scope switcher, deduplicated shared Exit cards, custom server renaming, pairing one Exit to multiple Entries at once, and one-click fleet-wide **`Update all`** (Exits → Peer Entries → Primary).
+- **Source IP (`src-ip`) Selector & IPv6 Auto-Prober:** Pick any detected local NIC IPv4/IPv6 in the New Tunnel wizard and Tunnel Settings (`GET /api/local-ips`), test all local IPv6 addresses in parallel (`POST /api/ipv6/test`), and automatically select a working IPv6 source atomically on **`Move to IPv6`** (skipping broken DHCPv6/SLAAC addresses, with full rollback).
+- **AI Assistant / MCP Server (`wattun mcp`):** Zero-dependency read-only JSON-RPC 2.0 MCP server over SSH `stdio` (`status`, `stats`, `doctor`, `logs`, `exits`) with deterministic privacy masking by default (`--unmasked` opt-out) and ready-to-copy client config snippets in Web Panel **Settings → Assistant / MCP**.
+- **Optional BBRv3 (XanMod LTS) in `wattun boost`:** Interactive opt-in (`wattun boost --bbrv3` or TUI **Settings → Kernel boost**) with full pre-flight safety checks (virtualization/container guard, `x86-64-v2`/`v3` CPU check, 3-state Secure Boot check, atomic APT staging & rollback) plus live **`BBRv3`** badges in the Web Panel and TUI. `wattun boost auto` remains strictly reboot-free.
+- **Iran-Aware Telegram Alerts:** Outage, recovery, and threshold alerts routed **through paired Exit servers over Scepter** (`telegram.send`, SSRF-proof, multi-Exit failover + direct fallback, cooldown, bot token never passed in `argv`), configurable from Web Panel Settings or `wattun panel telegram`.
+- **Panel UX & Carriers:** Instant **`Mbps` ↔ `MB/s`** speed unit toggle (**Settings → This browser**), plus backward-compatible unkeyed 4-byte GRE carriers (`gre-plain`, `gre-tcp-plain`).
 
 ---
 

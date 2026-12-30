@@ -2,18 +2,36 @@
 
 <img src="docs/img/banner.jpg" alt="WatTunnel: stay connected, even when only ping gets through" width="100%">
 
-# 🪁 WatTunnel
+# 🪁 WatTunnel (فورک توسعه‌یافته)
 
-**تونل رمزنگاری‌شده‌ی سریع و فوق‌سبک (ایران ⇄ خارج) که در سخت‌ترین شرایط فیلترینگ هم وصل می‌ماند — حتی وقتی فقط پینگ رد می‌شود.**
+**تونل رمزنگاری‌شده‌ی سریع و فوق‌سبک (ایران ⇄ خارج) که در سخت‌ترین شرایط فیلترینگ هم وصل می‌ماند — همراه با پنل یکپارچه‌ی چندسرور ایران، اتو-تست IPv6، سرور MCP برای هوش مصنوعی، نصب اختیاری BBRv3 و هشدار تلگرام از طریق سرور خارج.**
 
-[![Release](https://img.shields.io/badge/release-v5.0.2--custom.9-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
+> فورک [`JohnWatsoon/WatTunnel`](https://github.com/JohnWatsoon/WatTunnel) (لایسنس MIT) با بیلدهای امضاشده‌ی `linux/amd64` و `linux/arm64`.
+
+[![Release](https://img.shields.io/badge/release-v5.0.2--custom.10-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
+[![Upstream](https://img.shields.io/badge/upstream-JohnWatsoon%2FWatTunnel-2ea44f?style=flat-square)](https://github.com/JohnWatsoon/WatTunnel)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)
-[![Telegram Channel](https://img.shields.io/badge/Channel-@WatxDev-26A5E4?style=flat-square&logo=telegram)](https://t.me/WatxDev)
-[![Telegram](https://img.shields.io/badge/Contact-@watxox-26A5E4?style=flat-square&logo=telegram)](https://t.me/watxox)
 
 [English](README.md) · **فارسی**
+
+</div>
+
+---
+
+<div dir="rtl">
+
+## ✨ امکانات اضافه‌شده در این فورک (`custom`)
+
+همه‌ی تغییرات با حفظ تک‌باینری بودن Go، صفر وابستگی خارجی، ظاهر بومی WatTunnel و سازگاری ۱۰۰٪ با حالت تک‌سرور پیاده‌سازی شده‌اند:
+
+- **پنل وب یکپارچه‌ی چند سرور ایران + چند سرور خارج (Multi-Entry):** جفت‌کردن چند سرور ایران (`wattun panel entry-token` و توکن یک‌بارمصرف `wate1:`) به‌صورت مستقیم ایران ⇄ ایران روی TLS 1.3 با پین SPKI و Scepter (بدون نیاز به Hub یا دیتابیس خارجی). شامل جابه‌جایی فوری بدون رفرش صفحه (SPA)، نمایش بدون تکرار سرورهای خارجِ مشترک، تغییر نام دلخواه سرورها، اتصال یک سرور خارج به چند سرور ایران به‌طور هم‌زمان، و دکمه‌ی **`Update all`** برای آپدیت کل ناوگان با یک کلیک (خارج‌ها ← ایران‌های همتا ← Primary).
+- **انتخابگر Source IP (`src-ip`) و اتو-تست IPv6:** انتخاب هر آی‌پی محلی IPv4/IPv6 در ویزارد ساخت تونل و تنظیمات (`GET /api/local-ips`)، تست موازی همه‌ی IPv6های محلی (`POST /api/ipv6/test`) و انتخاب خودکار و اتمی IPv6 سالم هنگام **`Move to IPv6`** (ردکردن آدرس‌های خراب DHCPv6/SLAAC با برگشت خودکار در صورت خطا).
+- **سرور MCP برای دستیارهای هوش مصنوعی (`wattun mcp`):** سرور Read-Only و بدون وابستگی روی SSH `stdio` (ابزارهای `status`، `stats`، `doctor`، `logs`، `exits`) با ماسک‌کردن خودکار نام‌ها و IPها برای حریم خصوصی (`--unmasked` اختیاری) و کد آماده‌ی کپی در **Settings → Assistant / MCP**.
+- **نصب اختیاری BBRv3 (کرنل XanMod LTS) در `wattun boost`:** انتخاب تعاملی در `wattun boost --bbrv3` یا منوی **Settings → Kernel boost** با بررسی کامل ایمنی قبل از نصب (مجازی‌سازی/کانتینر، سطح پردازنده `x86-64-v2/v3`، وضعیت Secure Boot و rollback امن) به همراه نشانگر **`BBRv3`** در پنل و ترمینال. دستور `wattun boost auto` همچنان بدون ریبوت باقی می‌ماند.
+- **هشدارهای تلگرام سازگار با فیلترینگ ایران:** ارسال هشدار قطعی/وصلی و مصرف منابع **از طریق سرورهای خارج روی کانال Scepter** (مقاوم در برابر SSRF، سوییچ خودکار بین سرورهای خارج + فال‌بک مستقیم، جلوگیری از اسپم با cooldown و بدون نشت توکن در `argv`) با تنظیمات کامل در وب‌پنل و CLI (`wattun panel telegram`).
+- **بهبودهای پنل و کریرها:** تغییر واحد سرعت بین **`Mbps` و `MB/s`** (**Settings → This browser**) و کریرهای GRE بدون کلید (`gre-plain` و `gre-tcp-plain`).
 
 </div>
 
