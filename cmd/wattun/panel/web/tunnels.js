@@ -1,8 +1,9 @@
 // Tunnels: cards that do everything, the page of one tunnel, and every action on a tunnel or its ports.
 import {h,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,rate,mb,bytes,dur,when,ago,toast,modal,nowS} from './ui.js';
-import {S,entryID,switchEntry,fleetRows,exitLabel,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs} from './store.js';
+import {S,khOf,entryID,switchEntry,fleetRows,exitLabel,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs} from './store.js';
 import {liveCard,mini,ribbonOf,unit,bootView,wdOf} from './live.js';
 import {runSpeed,runTune,askTest,tool,jobsCard,tokenBox,useCarrier,lastResults} from './jobs.js';
+import {sourcePicker} from './ipv6.js';
 import {newTunnel} from './wizard.js';
 import {carLabel} from './carriers.js';
 import {go,redraw} from './app.js';
@@ -184,13 +185,31 @@ function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hid
   const load=async()=>{const j=await get(P(n)+'/settings');if(!j||!j.options)return wrap.replaceChildren(h('section.card.sc',null,h('p.mut',null,'Could not read the settings.')));for(const k in pend)delete pend[k];edits.n=0;bar.hidden=true;const O=j.options,secs=[];
     const first=[row('Start at boot','Comes back by itself after this server reboots.',toggle('Start at boot',j.boot,async v=>{const r=await act(P(n)+'/boot',{body:{on:v}});if(!r)return false;loadOverview()}))];
     if(j.presets&&j.presets.length){const cur=(j.presets.find(p=>j.ac_where==='here'&&acIs(j.ac_now,p.value))||{}).value||'';first.push(h('div.set.sm.wide',null,h('div',null,h('b',null,'Anti-censorship'),h('p',null,j.ac_where==='kharej'?'This tunnel is reverse, so it is set on the exit server.':'Hides the start of each connection from filters.')),pickOne([...(cur?[]:[['',j.ac_where==='kharej'?'Pick a preset':'Custom']]),...j.presets.map(p=>[p.value,p.label])],cur,v=>{const p=j.presets.find(x=>x.value===v);if(!p)return;act(P(n)+'/ac-preset',{body:{preset:v},title:'Anti-censorship: '+p.label,confirm:(p.hint?p.hint[0].toUpperCase()+p.hint.slice(1)+'. ':'')+(j.ac_where==='kharej'?'The exit server applies it and goes back if the tunnel does not come up.':n+' restarts with it, so open connections drop for a few seconds.'),ok:'Apply'}).then(x=>x?setTimeout(()=>wrap.isConnected&&load(),x.job?6000:1500):load())},'Anti-censorship preset')));if(j.ac_where==='here')first.push(row('What passes the filter','Tries each disguise against this route.',btn('Test it','',()=>act(P(n)+'/ac-test'),'eye')))}
+    let picker,setSource;
     const v6=j.ipv6;if(v6){const sw=toggle('IPv6 between the servers',v6.link,async on=>{const r=await act(P(n)+'/ipv6',{body:{on},title:on?'Move '+n+' to IPv6?':'Move '+n+' back to IPv4?',confirm:!on?'Open connections drop for a few seconds.':v6.test?'Its carrier, '+carLabel(t.carrier)+', works on IPv4 only, so the other carriers are tested over IPv6 first and the best one is used. That takes a few minutes, and '+n+' keeps running.':'Open connections drop for a few seconds. If IPv6 does not connect, '+n+' goes back to IPv4 by itself.',ok:on?'Use IPv6':'Use IPv4'});
         if(r&&r.job){const off=onJobs(()=>{const q=S.jobs.find(x=>x.id===r.job);if(q&&q.state!=='running'){off();if(wrap.isConnected&&!edits.n)load()}})}return false});sw.disabled=!!v6.why;
       first.push(row('IPv6 between the servers',v6.why||v6.note||(v6.link?'On. '+n+' goes back to IPv4 by itself if IPv6 stops working.':'Connects this server to the exit server over IPv6.'),sw));
+      const src=O.find(o=>o.key==='src-ip');
+      if(src){
+        const slot=h('div',{hidden:true}),entry=entryID;
+        first.push(slot);
+        const peer=(t.peer||'').split(',')[0].replace(/^\[(.*)\](?::\d+)?$/,'$1');
+        const target=khOf(t)?.res?.ip6||(/^[a-fA-F0-9]*:[a-fA-F0-9]*:[a-fA-F0-9:.]*$/.test(peer)?peer:'');
+        get('local-ips').then(data=>{
+          if(!slot.isConnected)return;
+          const ips=(data?.ips||[]).filter(x=>x.family==='ipv6');
+          if(!v6.link&&!ips.length)return;
+          picker=sourcePicker({ips,entry,target,test:true,current:()=>pend['src-ip']??src.value,
+            help:target?'Test the route to the exit server.':'Test public IPv6 connectivity.',
+            choose:ip=>setSource(ip)});
+          slot.replaceWith(picker.row);
+        });
+      }
       if(v6.users)first.push(row('IPv6 for your users','Always on. They can use this address too.'+(v6.warn?' '+v6.warn:''),h('span',{css:{'max-width':'21ch','overflow-wrap':'anywhere','text-align':'right'}},v6.users)))}
     secs.push(['General',first]);
     const draw=()=>{const k=Object.keys(pend);edits.n=k.length;bar.hidden=!k.length;if(!k.length)return;const both=k.some(x=>O.find(o=>o.key===x).both_ends),only=k.length===1&&'max-mbps' in pend;bar.replaceChildren(h('span',null,h('b',null,k.length+(k.length>1?' changes':' change')),h('span.mut',null,' '+k.map(x=>{const o=O.find(q=>q.key===x);return o.label+': '+labelOf(o,pend[x])}).join(', '))),h('div.wb',null,btn('Discard','',load),btn(only?'Apply':'Apply and restart','pri',()=>act(P(n)+'/settings',{method:'PUT',body:{set:{...pend}},title:'Apply '+k.length+(k.length>1?' changes?':' change?'),confirm:only?'The new speed limit is saved on both servers when they are paired, and applies within a few seconds.':(both?'The exit server changes first; if it refuses, nothing changes here. ':'')+n+' restarts once, so open connections drop for a few seconds.',ok:only?'Apply':'Apply and restart'}).then(r=>{if(r){toast(r.note||'Applied. '+n+' restarted.');loadOverview();load()}}))))};
     [...new Set(O.map(o=>o.group))].forEach(g=>secs.push([g,O.filter(o=>o.group===g).map(o=>{const box=h('div.optc'),b=h('div');const paint=()=>{const v=o.key in pend?pend[o.key]:o.value,known=o.choices.some(c=>c.value===v),set=x=>{if(x===o.value)delete pend[o.key];else pend[o.key]=x;paint();draw()};box.classList.toggle('chg',o.key in pend);
+        if(o.key==='src-ip'){setSource=set;picker?.refresh()}
         const custom=async()=>{let err='',val=known?'':v;for(;;){const r=await ask(o.label,{text:o.help,fields:[{k:'v',label:'Value'+(o.custom.unit?' in '+o.custom.unit:''),ph:o.custom.ip?'10.0.0.5':o.custom.min+' to '+o.custom.max,value:val,mode:o.custom.ip?null:'decimal'}],ok:'Set',err});if(!r)return paint();err=checkCustom(o,r.v);if(!err)return set(r.v);val=r.v}};
         b.replaceChildren(pickOne([...o.choices.map(c=>[c.value,c.label]),...(known?[]:[[v,labelOf(o,v)]]),...(o.custom?[['\0','Other value…']]:[])],v,x=>x==='\0'?custom():set(x),o.label))};paint();box.append(b);return h('div.set.sm.wide',null,h('div',null,h('b',null,o.label,o.both_ends&&tip(h('em.tag',null,'both ends'),()=>'Changed on both servers')),h('p',null,o.help)),box)})]));
     wrap.replaceChildren(...secs.map(([g,rs],i)=>h('section.card.sc',{css:{'--k':i}},h('div.ch',null,h('h2',null,g)),rs)))};load();return h('div',null,wrap,bar)}

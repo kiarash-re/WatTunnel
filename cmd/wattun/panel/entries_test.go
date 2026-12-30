@@ -237,6 +237,9 @@ func TestEntryTLSAndTunnelProxy(t *testing.T) {
 	if got := call("GET", "tunnels/t1/logs?n=12", "", 200); !strings.Contains(got, "peer t1 12") {
 		t.Fatal(got)
 	}
+	if got := call("POST", "ipv6/test", `{"target":"2001:db8::f"}`, 200); !strings.Contains(got, `"best":"2001:db8::2"`) {
+		t.Fatal(got)
+	}
 	call("GET", "tunnels/unknown/logs", "", 404)
 	call("GET", "settings", "", 404)
 	call("POST", "entries/revoke", `{`+pass+`}`, 404)

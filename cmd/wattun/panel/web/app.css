@@ -242,6 +242,9 @@ button:hover>.i-restart{transform:rotate(120deg)}button:active>.i-restart{transf
 .note{display:flex;align-items:center;gap:13px;background:var(--well);border-radius:16px;padding:14px 16px;margin-top:14px;font-size:13.5px;animation:rise .4s var(--ease)}.note>div{min-width:0;flex:1}.note b{font-weight:500}.note p{color:var(--mut);overflow-wrap:anywhere}.note>.btn{background:var(--hover)}.note>.btn.pri{background:var(--pri)}.note.warn{background:var(--orangeB)}.note.warn>.i{color:var(--orange)}.note.bad{background:var(--redB)}.note.bad>.i{color:var(--red)}.note.mb{margin:0 0 12px}.tcard .note{margin:0;padding:9px 9px 9px 12px;border-radius:13px;font-size:12.5px}.tcard .note .btn{height:28px;padding:0 12px}
 .hollow{padding:46px 0;text-align:center}.sk{display:grid;gap:12px;padding:10px 0}.sk i{height:14px;border-radius:7px;background:linear-gradient(90deg,var(--well) 25%,var(--hover) 45%,var(--well) 65%) 0 0/300% 100%;animation:skm 1.6s linear infinite}.sk i:nth-child(2){width:72%}.sk i:nth-child(3){width:46%}@keyframes skm{from{background-position:120% 0}to{background-position:-60% 0}}
 #toast div.bad{background:var(--redB);color:var(--redT)}
+/* Keep long IPv6 options within the width that the dropdown measured. */
+.ip-source .dd-p{width:min-content}.ip-source .dd-p button{height:auto;min-height:38px;padding-block:6px;overflow-wrap:anywhere}
+.ip-source .lk{overflow-wrap:anywhere;text-align:left}
 /* the segment marker slides under the chosen button */
 .seg{position:relative}.seg button{position:relative;z-index:1;transition:color .2s}.seg button[aria-pressed=true]{background:none!important}.sgi{position:absolute;left:0;top:3px;height:28px;border-radius:999px;background:var(--hover);opacity:0;transition:transform .4s var(--spring),width .3s var(--ease)}:root[data-theme=light] .sgi{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12)}.head .seg{background:var(--card)}
 /* fields, choices, own select */
