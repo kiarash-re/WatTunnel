@@ -1,6 +1,6 @@
 // The panel's two charts: a line that flows with the clock (plot) and columns that grow from the ground (bars).
 // A chart keeps its picture between redraws of a page: new numbers move it, nothing starts over.
-import {RM,h,cv,tipAt,tipOff,tb,hm,hms} from './ui.js';
+import {RM,h,cv,tipAt,tipOff,tb,hm,hms,rateUnit} from './ui.js';
 import {mount,rgb,fit,fresh} from './matrix.js';
 export const nice=v=>{if(!(v>0))return 1;const p=10**Math.floor(Math.log10(v));return [1,1.5,2,3,4,5,6,8,10].map(x=>x*p).find(x=>x>=v*.999)};
 const ease=t=>t<=0?0:t>=1?1:1-(1-t)**3,MEM={};
@@ -14,8 +14,8 @@ function curve(p){const n=p.length,d=[],m=new Array(n).fill(0);for(let i=0;i<n-1
 const STEP=[15,30,60,120,300,600,900,1800,3600,7200,10800,14400,21600,43200,86400,172800];
 /* plot(get, o): get() answers {id, span (seconds), step, live, end, series:[{c,n,p:[[time,value],...]}], rows(time)}.
    o: key (what the chart remembers itself by), label, h, bare, max (a fixed top), val(v), quiet (no hover) */
-export function plot(get,o){const c=h('canvas',{'aria-hidden':'true'}),pulse=h('i.pdot',{hidden:true}),box=h('div.chart',{role:'img','aria-label':o.label,css:o.h?{'min-height':o.h+'px'}:{}},c,pulse),val=o.val||(v=>v.toFixed(2)+' MB/s'),ax=o.axis||(v=>String(+v.toFixed(2)));
-  const st=MEM[o.key]=MEM[o.key]||{top:0,cols:null,id:null,ticks:new Map()};let x=null,W=0,H=0,D=null,F=[],from=null,t0=0,intro=false,goal=0,lastV=0,last=0,dirty=true,hx=0,hv=0,ha=0,ht=0,on=false,said=0,saidX=0;
+export function plot(get,o){const c=h('canvas',{'aria-hidden':'true'}),pulse=h('i.pdot',{hidden:true}),box=h('div.chart',{role:'img','aria-label':o.label,css:o.h?{'min-height':o.h+'px'}:{}},c,pulse),val=o.val||(v=>v.toFixed(2)+' '+rateUnit()),ax=o.axis||(v=>String(+v.toFixed(2)));
+  const key=o.key+rateUnit(),st=MEM[key]=MEM[key]||{top:0,cols:null,id:null,ticks:new Map()};let x=null,W=0,H=0,D=null,F=[],from=null,t0=0,intro=false,goal=0,lastV=0,last=0,dirty=true,hx=0,hv=0,ha=0,ht=0,on=false,said=0,saidX=0;
   const B=()=>o.bare?4:24,L=()=>o.bare?0:o.left||34,R=()=>o.bare?5:8,T=o.bare?6:10;
   const load=()=>{const n=get();if(!n)return;const same=D&&D.id===n.id;beat(n.beat);if(!same||!n.live){if(st.cols&&(st.id===n.id||st.id!==null)&&!RM&&(!n.live||st.id!==n.id)){from=st.cols;intro=false;t0=performance.now()}else if(!st.cols&&!RM){from=n.series.map(()=>[0,0]);intro=true;t0=performance.now()}}
     D=n;st.id=n.id;F=n.series.map(s=>curve(s.p));dirty=true;let m=0;const lo=(n.live?clockNow():n.end)-n.span-n.step*3;n.series.forEach(s=>s.p.forEach(q=>{if(q[0]>=lo&&q[1]>m)m=q[1]}));const w=o.max||nice(Math.max(o.min||.1,m)*1.1);if(w>goal||w<goal*.55||!same)goal=w;if(!st.top||!same)st.top=goal};

@@ -1,5 +1,5 @@
 // The panel's other pictures of data: the uptime ribbon, the speed dial, the run history, the clock and the month.
-import {RM,h,sv,$$,tip,tipAt,tipOff,tb,hm,hms,dur,when,dayName,spl,sum,nowD} from './ui.js';
+import {RM,h,sv,$$,tip,tipAt,tipOff,tb,hm,hms,dur,when,dayName,spl,sum,nowD,speedVal,speedStr} from './ui.js';
 /* ---- the uptime ribbon: one continuous band per tunnel, cut exactly where the link was lost ----
    w is the panel's watchdog row: from, seen, spans [[start,end]], hours, ongoing_since. One time line runs through every
    ribbon of a card, so an outage that hit all tunnels at once reads as one event. */
@@ -23,14 +23,14 @@ export function ribbons(rows,o={}){const box=h('div.rbs'+(o.big?'.big':'')),cur=
     band.addEventListener('pointermove',say);band.addEventListener('pointerdown',say);band.addEventListener('pointerleave',()=>{tipOff(band);cur.classList.remove('on');$$('.rdn.hot').forEach(i=>i.classList.remove('hot'))});box.append(line)});
   box.append(cur);const f=rows[0]&&rows[0].from;if(f&&o.axis!==false){const ax=h('div.rax.n',{'aria-hidden':'true'});for(let i=0;i<=24;i+=6)ax.append(h('span',null,i===24?'now':hm(f+i*3600)));box.append(ax)}
   box.setAttribute('role','img');box.setAttribute('aria-label',rows.map(w=>w.name+' '+(w.seen?w.uptime_pct.toFixed(2)+' % up, '+w.outages+' outages':'no data')).join('; '));return box}
-/* ---- the speed dial: an even-spaced scale that suits 2 MB/s and 200 MB/s alike ---- */
+/* ---- the speed dial: scale labels follow the selected unit ---- */
 const STOPS=[0,1,5,10,25,50,100,250,1000];
 const pos=v=>{for(let i=1;i<STOPS.length;i++)if(v<=STOPS[i])return Math.min(1,(i-1+(v-STOPS[i-1])/(STOPS[i]-STOPS[i-1]))/7);return 1};
 const A0=205,SW=230,pt=(r,p)=>{const a=(A0-SW*p)*Math.PI/180;return [160+r*Math.cos(a),150-r*Math.sin(a)]};
 const arc=(r,p=1)=>{const a=pt(r,0),b=pt(r,p);return `M${a[0].toFixed(2)} ${a[1].toFixed(2)}A${r} ${r} 0 ${SW*p>180?1:0} 1 ${b[0].toFixed(2)} ${b[1].toFixed(2)}`};
 export function dial(){const g=sv('svg',{viewBox:'0 0 320 222',class:'dial','aria-hidden':'true'});const T=57,ticks=[];
   for(let i=0;i<T;i++){const p=i/(T-1),big=i%8===0,a=pt(big?143:144,p),b=pt(big?152:149,p);const l=sv('line',{x1:a[0],y1:a[1],x2:b[0],y2:b[1],class:'dt'+(big?' b':'')});l.style.setProperty('--w',i);ticks.push(l);g.append(l)}
-  STOPS.slice(0,8).forEach((v,i)=>{const q=pt(100,i/7);g.append(sv('text',{x:q[0],y:q[1]+4,'text-anchor':'middle',class:'dn'},document.createTextNode(v)))});
+  STOPS.slice(0,8).forEach((v,i)=>{const q=pt(100,i/7);g.append(sv('text',{x:q[0],y:q[1]+4,'text-anchor':'middle',class:'dn'},document.createTextNode(speedVal(v))))});
   const mk=(r,c)=>{const n=sv('path',{d:arc(r),class:'da '+c,pathLength:1});return n};
   g.append(sv('path',{d:arc(129),class:'da t1'}),sv('path',{d:arc(114),class:'da t2'}));const run=mk(129,'run'),d=mk(129,'dl'),u=mk(114,'ul'),usual=sv('path',{class:'dus'}),k=sv('circle',{r:6.5,class:'dk'}),k2=sv('circle',{r:4.5,class:'dk u'});g.append(run,d,u,usual,k,k2);
   const st={d:0,u:0,vd:0,vu:0,td:0,tu:0};let raf=0,last=0,cb=null;
@@ -42,8 +42,8 @@ export function dial(){const g=sv('svg',{viewBox:'0 0 320 222',class:'dial','ari
 /* ---- past speed tests: download grows up, upload grows down from one line ---- */
 export function runs(rows,o={}){const box=h('div.runs'+(o.cls?'.'+o.cls:'')),m=Math.max(...rows.flatMap(r=>[r.down,r.up]),1),md=Math.max(...rows.map(r=>r.down),.01),mu=Math.max(...rows.map(r=>r.up),.01);
   box.style.setProperty('--ru',(Math.max(.25,Math.min(.75,md/(md+mu)))*100).toFixed(1)+'%');
-  rows.forEach((r,i)=>{const bad=!r.down&&!r.up,b=h('button.run1'+(bad?'.bad':'')+(i===rows.length-1?'.last':''),{type:'button','aria-label':r.name+', '+r.down.toFixed(1)+' MB/s down, '+r.up.toFixed(1)+' up',css:{'--w':i},onclick:()=>o.pick&&o.pick(r)},h('span.ru',null,h('i',{css:{height:Math.max(bad?0:3,r.down/md*100)+'%'}})),h('span.rd',null,h('i',{css:{height:Math.max(bad?0:3,r.up/mu*100)+'%'}})));
-    box.append(tip(b,()=>tb(r.name,when(r.t),bad?[]:[{c:'var(--green)',l:'Download',v:r.down.toFixed(1)+' MB/s'},{c:'var(--blue)',l:'Upload',v:r.up.toFixed(1)+' MB/s'}],(r.error?r.error.slice(0,160):r.carrier+', '+r.mb+' MB each way')+(r.auto?', scheduled':''))))});return box}
+  rows.forEach((r,i)=>{const bad=!r.down&&!r.up,b=h('button.run1'+(bad?'.bad':'')+(i===rows.length-1?'.last':''),{type:'button','aria-label':r.name+', '+speedStr(r.down)+' down, '+speedVal(r.up).toFixed(1)+' up',css:{'--w':i},onclick:()=>o.pick&&o.pick(r)},h('span.ru',null,h('i',{css:{height:Math.max(bad?0:3,r.down/md*100)+'%'}})),h('span.rd',null,h('i',{css:{height:Math.max(bad?0:3,r.up/mu*100)+'%'}})));
+    box.append(tip(b,()=>tb(r.name,when(r.t),bad?[]:[{c:'var(--green)',l:'Download',v:speedStr(r.down)},{c:'var(--blue)',l:'Upload',v:speedStr(r.up)}],(r.error?r.error.slice(0,160):r.carrier+', '+r.mb+' MB each way')+(r.auto?', scheduled':''))))});return box}
 /* ---- traffic by hour as a clock face: v[0..23], now = the hour running ---- */
 export function clock(v,o){const m=Math.max(...v.map(x=>x.b),1),g=sv('svg',{viewBox:'0 0 240 240',role:'img','aria-label':'Traffic by hour of the day'});const best=v.reduce((a,x,i)=>x.b>v[a].b?i:a,0);const c1=sv('text',{x:120,y:122,'text-anchor':'middle',class:'ck1'}),c2=sv('text',{x:120,y:137,'text-anchor':'middle',class:'ck2'});const mid=(a,b)=>{c1.textContent=a;c2.textContent=b};const rest=()=>v[best].b?mid(String(best).padStart(2,'0')+':00','busiest hour'):mid('–','no traffic yet');
   for(let i=0;i<24;i+=6){const a=i/24*2*Math.PI-Math.PI/2;g.append(sv('text',{x:120+44*Math.cos(a),y:124+43*Math.sin(a),'text-anchor':'middle',class:'ck3'},document.createTextNode(i)))}

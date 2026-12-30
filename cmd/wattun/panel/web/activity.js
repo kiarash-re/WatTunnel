@@ -1,5 +1,5 @@
 // What needs the owner's attention, and what happened: events from alerts, outages, jobs and the audit log in one list.
-import {h,ico,btn,seg,card,small,head,kv,info,when,hm,dur,dayWord,onLeave,nowS} from './ui.js';
+import {h,ico,btn,seg,card,small,head,kv,info,when,hm,dur,dayWord,onLeave,nowS,speedText} from './ui.js';
 import {S,colOf,get,tunnels,cityOf,onJobs,loadUptime} from './store.js';
 import {ribbons,month} from './charts.js';
 import {jobList,runSpeed,askTest,KIND,openJob} from './jobs.js';
@@ -17,7 +17,7 @@ export function needs(){if(!S.ov)return[];const out=[];
     else if(k==='loss'&&t)out.push(['warn',n+' is losing packets',a.text.replace(/^.*? has /,''),'Test carriers',()=>askTest(n)]);
     else if(k==='kharej')out.push(['bad',city+' cannot be reached',since(a)+'; tunnels may still run','Open',()=>go('servers')]);
     else if(k==='quota'&&t){const m=/used (\d+)%/.exec(a.text);out.push([m?'warn':'bad','Port '+p+(m?' at '+m[1]+' % of quota':' is over its quota'),'on '+n+(m?'':', users are refused'),'Change',()=>limitPort(t,p)])}
-    else if(k==='speed'&&t)out.push(['warn',n+' is slower than usual',a.text.replace(/^.*? ran at /,''),'Test again',()=>runSpeed(n)]);
+    else if(k==='speed'&&t)out.push(['warn',n+' is slower than usual',speedText(a.text.replace(/^.*? ran at /,'')),'Test again',()=>runSpeed(n)]);
     else if(k==='cert'){const gone=/expired/.test(a.text);out.push([gone?'bad':'warn',gone?'Certificate expired':'Certificate expires soon',a.text.replace(/^The panel certificate /,''),gone?'Fix it':'See',()=>go('settings/cert')])}
     else if(k==='disk'||k==='ram')out.push(['warn',a.text,'on this server '+since(a),'See',()=>go('servers')]);
     else if(k==='logins')out.push(['warn',a.text,'someone is guessing the password','Protect it',()=>go('settings/account')]);
@@ -31,7 +31,7 @@ export const needCard=c=>card(c,['Needs you',needs().length?small(needs().length
 const ACT={start:['play','started'],stop:['stop','stopped'],restart:['restart','restarted']},okRe=/^(ok|accepted|job )/;
 async function events(){const [al,up,au]=await Promise.all([get('alerts'),get('uptime?days=30'),get('audit')]);if(!al&&!up&&!au)throw new Error('no answer');const ev=[];
   (up&&up.outages||[]).map(o=>o.open?{...o,end:0}:o).forEach(o=>ev.push({t:o.start,k:'problems',i:'pulse',bad:!o.end,x:o.tunnel+' lost its link',s:o.end?'back after '+dur(o.end-o.start):'still down',d:[['Tunnel',o.tunnel],['Lost',when(o.start)],['Back',o.end?when(o.end):'not yet'],['Without a link',dur((o.end||nowS())-o.start)]]}));
-  const A=al||{active:[],history:[]};[...A.active,...A.history].filter(a=>a.kind!=='down').forEach(a=>ev.push({t:a.since,k:'problems',i:a.kind==='update'?'down':'warn',bad:!a.cleared&&a.kind!=='update',x:a.text,s:a.cleared?'over after '+dur(a.cleared-a.since):'still so',d:[['Since',when(a.since)],['Until',a.cleared?when(a.cleared):'now'],['Kind',a.kind]]}));
+  const A=al||{active:[],history:[]};[...A.active,...A.history].filter(a=>a.kind!=='down').forEach(a=>ev.push({t:a.since,k:'problems',i:a.kind==='update'?'down':'warn',bad:!a.cleared&&a.kind!=='update',x:a.kind==='speed'?speedText(a.text):a.text,s:a.cleared?'over after '+dur(a.cleared-a.since):'still so',d:[['Since',when(a.since)],['Until',a.cleared?when(a.cleared):'now'],['Kind',a.kind]]}));
   (au&&au.rows||[]).forEach(r=>{if(/^job /.test(r.result||''))return;const bad=!!r.result&&!okRe.test(r.result),a=ACT[r.action],w=a&&!bad?(r.target||'')+' '+a[1]:r.action[0].toUpperCase()+r.action.slice(1)+(r.target?', '+r.target:'');ev.push({t:r.t,k:'changes',i:a?a[0]:/key|token|pass|2fa|sign|log/i.test(r.action)?'key':/backup/.test(r.action)?'box':'pen',bad,x:w,s:'by '+(r.user||'nobody')+(r.ip?' from '+r.ip:'')+(bad?': '+r.result:''),d:[['When',when(r.t)],['By',r.user||'–'],['From',r.ip||'–'],['Action',r.action],['Target',r.target||'–'],['Result',r.result||'ok']]})});
   S.jobs.filter(j=>j.state!=='running').forEach(j=>ev.push({t:j.started,k:'changes',i:(KIND[j.kind]||['list'])[0]||'list',bad:j.state!=='done',x:j.title,s:(j.state==='done'?'done':'failed')+(j.ended?' in '+dur(j.ended-j.started):'')+', by '+(j.user||'–'),job:j.id}));
   return ev.sort((a,b)=>b.t-a.t)}

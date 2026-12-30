@@ -12,6 +12,25 @@ globalThis.fetch = async path => {
   return { ok: true, status: 200, headers: new Headers({ Date: new Date(Date.now() + AHEAD * 1000).toUTCString() }), json: async () => path === 'api/jobs' ? { jobs: [j] } : path.startsWith('api/jobs/') ? j : { tunnels: [], kharej: [] } };
 };
 const { S, pollJobs } = await import('./store.js'), ui = await import('./ui.js');
+/* Live samples use B/s, test results use MB/s, and totals always use bytes. */
+const prefs = new Map(), events = [];
+localStorage.setItem = (k, v) => prefs.set(k, v);
+localStorage.getItem = k => prefs.get(k) ?? null;
+globalThis.dispatchEvent = e => events.push(e.type);
+assert.equal(ui.rateStr(1250000), '1.25 MB/s');
+assert.equal(ui.speedStr(2.5), '2.5 MB/s');
+const volume = ui.bytes(1250000);
+ui.setUnit('bits');
+assert.equal(prefs.get('wt-unit'), 'bits');
+assert.equal(ui.rateStr(1250000), '10.0 Mbps');
+assert.equal(ui.speedStr(2.5), '20.0 Mbps');
+assert.equal(ui.speedText('2.5 MB/s over 10 MB'), '20.0 Mbps over 10 MB');
+assert.equal((await import('./ui.js?restored')).rateUnit(), 'Mbps');
+assert.equal(ui.bytes(1250000), volume);
+ui.setUnit('bytes');
+assert.equal(ui.rateVal(1250000), 1.25);
+assert.deepEqual(events, ['unit', 'unit']);
+
 S.me = {};
 await pollJobs();
 assert.equal(S.job.j1.state, 'running');

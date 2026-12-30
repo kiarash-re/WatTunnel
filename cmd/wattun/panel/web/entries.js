@@ -1,6 +1,6 @@
 // Network views share the native cards, live chart, ribbons and dialogs.
 // Actions on a tunnel always open the owning Entry, even for namesakes.
-import {h,btn,ib,menu,head,card,small,serverName,live,part,pillOf,pickOne,info,ask,toast,rate,mb,dur,when,copy} from './ui.js';
+import {h,btn,ib,menu,head,card,small,serverName,live,part,pillOf,pickOne,info,ask,toast,dur,when,copy,rate,rateVal,rateStr,rateUnit} from './ui.js';
 import {S,api,act,entryID,switchEntry,loadOverview,fleetRows,fleetVersions,cityOf,exitLabel,toastErr} from './store.js';
 import {ribbons} from './charts.js';
 import {plot} from './plot.js';
@@ -79,7 +79,7 @@ export function renameButton(kind,id,value){
 
 function speed(online,read){
   const v=h('b.n',null,'–');
-  if(online)live(()=>{v.textContent=rate(read())+' MB/s'});
+  if(online)live(()=>{v.textContent=rateStr(read())});
   return v}
 const entrySpeed=e=>speed(e.online,()=>fleetRows(e).reduce((sum,t)=>sum+t.down,0));
 function exitSpeed(k){
@@ -173,13 +173,13 @@ export function allServers(){
 
 function networkChart(){
   const dn=h('span.n'),up=h('b.n'),cn=h('b.n'),count=h('b.n');
-  const series=(key,c)=>({c,p:(S.network||[]).map(x=>[x.t,mb(x[key])])});
+  const series=(key,c)=>({c,p:(S.network||[]).map(x=>[x.t,rateVal(x[key])])});
   const ch=plot(()=>({id:'network',live:true,beat:S.t,span:300,step:1,
     series:[series('down','var(--green)'),series('up','var(--blue)')]}),{key:'network',label:'All entries over the last five minutes',h:200});
-  live(()=>{const x=S.total||{};dn.textContent=rate(x.down);up.textContent=rate(x.up)+' MB/s';cn.textContent=x.conns??'–';
+  live(()=>{const x=S.total||{};dn.textContent=rate(x.down);up.textContent=rateStr(x.up);cn.textContent=x.conns??'–';
     count.textContent=x.count==null?'–':x.upCount+' of '+x.count;ch.redraw()});
   return card('c8',['Speed now',small('all entries')],small('Last 5 min'),
-    h('div.liveh',null,h('div.big.lbig.dn',null,dn,h('span.u',null,'MB/s down')),
+    h('div.liveh',null,h('div.big.lbig.dn',null,dn,h('span.u',null,rateUnit()+' down')),
       h('div.st',null,h('div',null,h('span',null,'Upload'),up),h('div',null,h('span',null,'Connections'),cn),
         h('div',null,h('span',null,'Tunnels up'),count))),ch)}
 

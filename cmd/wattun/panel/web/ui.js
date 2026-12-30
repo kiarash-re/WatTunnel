@@ -23,8 +23,22 @@ export const hash=(a,b)=>{const s=Math.sin(a*127.1+b*311.7)*43758.5453;return s-
 export const cv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 export const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 /* ---- numbers and dates ---- */
-export const mb=b=>b/1048576;
-export const rate=b=>{const v=mb(b||0);return v>=100?v.toFixed(0):v>=10?v.toFixed(1):v.toFixed(2)};
+// Live samples are bytes per second. Saved tests already contain megabytes per second.
+export let unit=store.get('wt-unit')==='bits'?'bits':'bytes';
+export function setUnit(u){
+  unit=u==='bits'?'bits':'bytes';
+  store.set('wt-unit',unit);
+  dispatchEvent(new Event('unit'));
+}
+export const rateUnit=()=>unit==='bits'?'Mbps':'MB/s';
+export const speedVal=v=>unit==='bits'?v*8:v;
+export const speedStr=v=>speedVal(v).toFixed(1)+' '+rateUnit();
+// Server-generated alert and job summaries include their original unit.
+export const speedText=s=>unit==='bits'?s.replace(/(\d+(?:\.\d+)?) MB\/s\b/g,(_,v)=>speedStr(+v)):s;
+export const rateVal=b=>speedVal(b)/1e6;
+export const rateStr=b=>rate(b)+' '+rateUnit();
+export const rate=b=>rateNumber(rateVal(b||0));
+export const rateNumber=v=>v.toFixed(v>=100?0:v>=10?1:2);
 export function bytesParts(b){const u=['B','KB','MB','GB','TB','PB'];let i=0;b=b||0;while(b>=1000&&i<5){b/=1024;i++}return[i<1?b.toFixed(0):b>=100?b.toFixed(0):b.toFixed(b<10?2:1),u[i]]}
 export const bytes=b=>bytesParts(b).join(' ');
 export function dur(s){s=Math.max(0,Math.round(s||0));if(s<60)return s+' s';if(s<3600){const m=Math.floor(s/60),r=s%60;return m+' min'+(m<5&&r?' '+r+' s':'')}if(s<86400){const x=Math.floor(s/3600),m=Math.round(s%3600/60);return x+' h'+(m&&x<10?' '+m+' min':'')}const d=Math.floor(s/86400);return d+(d>1?' days':' day')}
@@ -50,7 +64,7 @@ export function leave(){PARTS.forEach(end);PARTS.clear();end(PAGE);tipOff()}
 export const live=f=>{own().L.add(f);f(true)};
 export const tickLive=()=>[PAGE,...PARTS.values()].forEach(s=>s.L.forEach(f=>f()));
 /* part(id, key, build): build() runs only when key differs from the part now on the page */
-export function part(id,key,build){const k=JSON.stringify(key),o=PARTS.get(id);if(o&&o.k===k&&o.el.isConnected){const e=h('i',{'data-part':id});e.keep=o;return e}
+export function part(id,key,build){const k=JSON.stringify([unit,key]),o=PARTS.get(id);if(o&&o.k===k&&o.el.isConnected){const e=h('i',{'data-part':id});e.keep=o;return e}
   const s={offs:[],L:new Set(),k,id},was=cur;cur=s;try{s.el=build()}finally{cur=was}if(!s.el){end(s);return null}s.el.dataset.part=id;s.el.made=s;return s.el}
 const bare=e=>e.outerHTML?e.outerHTML.replace(/ style="[^"]*"/g,''):e.textContent;
 /* the parts of a that are not in b stay; a node without parts is swapped only when what it says changed */
@@ -136,6 +150,6 @@ export const flaps=w=>dotable(w)?board([...String(w)].slice(0,16).join('')):h('d
 export const head=(t,p,...acts)=>h('div.head',null,h('div',null,h('h1',null,t),p&&h('p',null,...[].concat(p))),h('div.acts',null,...acts));
 export const copy=async t=>{try{await navigator.clipboard.writeText(t);toast('Copied')}catch(e){const a=h('textarea',{css:{position:'fixed',opacity:0}});a.value=t;(document.querySelector('dialog[open]')||document.body).append(a);a.select();document.execCommand('copy');a.remove();toast('Copied')}};
 /* rolling digits: each digit is a column of 0-9 that slides to its value */
-export function odo(e,val,dec=1,unit='MB/s'){const s=(+val||0).toFixed(dec);if(e.dataset.l!==s.length+unit){e.dataset.l=s.length+unit;const o=h('span.odo',{'aria-hidden':'true'});[...s].forEach((ch,i)=>o.append(/\d/.test(ch)?h('span.c'+(i>s.indexOf('.')&&dec?'.dec':''),null,...Array.from({length:10},(_,d)=>h('span',null,''+d))):h('span.dec',null,ch)));e.replaceChildren(o,unit&&h('span.u',null,unit)||'')}
+export function odo(e,val,dec=1,unit=rateUnit()){const s=(+val||0).toFixed(dec);if(e.dataset.l!==s.length+unit){e.dataset.l=s.length+unit;const o=h('span.odo',{'aria-hidden':'true'});[...s].forEach((ch,i)=>o.append(/\d/.test(ch)?h('span.c'+(i>s.indexOf('.')&&dec?'.dec':''),null,...Array.from({length:10},(_,d)=>h('span',null,''+d))):h('span.dec',null,ch)));e.replaceChildren(o,unit&&h('span.u',null,unit)||'')}
   e.setAttribute('aria-label',s+' '+unit);let k=0;const cs=e.querySelectorAll('.c');[...s].forEach(ch=>{if(/\d/.test(ch))cs[k++].style.transform='translateY(-'+ch+'em)'})}
 document.addEventListener('pointerdown',e=>{const b=e.target.closest&&e.target.closest('.btn,.tool,.tile,.quick');if(!b||RM||b.disabled)return;const q=b.getBoundingClientRect(),i=h('i.rip',{css:{left:e.clientX-q.left+'px',top:e.clientY-q.top+'px','--r':Math.max(q.width,q.height)*2+'px'}});b.append(i);setTimeout(()=>i.remove(),650)});

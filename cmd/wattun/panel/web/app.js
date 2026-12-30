@@ -1,5 +1,5 @@
 // The shell: sign-in, router, sidebar, phone bar, theme.
-import {RM,$,$$,h,ico,ib,btn,tip,tb,spin,menu,modal,closeAll,dlg,leave,renew,place as put,live,tickLive,tipOff,store,NS,nowD} from './ui.js';
+import {RM,$,$$,h,ico,ib,btn,tip,tb,spin,menu,modal,closeAll,dlg,leave,renew,place as put,live,tickLive,tipOff,store,NS,nowD,speedText} from './ui.js';
 import {entryBar} from './entries.js';
 import {S,entryID,fleetScope,switchEntry,api,get,hooks,tunnels,statusOf,isUp,loadOverview,openLive,stopStore,pollJobs,running,reconnecting,behind,localBehind,latest,loadAllPorts,loadTraffic,loadTests,loadUptime,loadRange,loadHosts,cityOf,hereName,firstJob,jobsKnown} from './store.js';
 import {startGlobe,stopGlobe} from './map.js';
@@ -40,6 +40,7 @@ function rehover(){if(!ptr)return;const at=document.elementFromPoint(...ptr);if(
    numbers move in place in between (live() in ui.js) */
 const held=force=>modal()||!force&&!!PG[page][1]&&(document.activeElement&&$('#main').contains(document.activeElement)&&/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)&&document.activeElement.type!=='hidden');
 let rt=0;export function redraw(force){if(!S.ov||!S.me||!page||rt)return;rt=setTimeout(()=>{rt=0;if(held(force)){late=true;return}render('')},60)}
+addEventListener('unit',()=>{tickLive();redraw(true)});
 const check=()=>{const p=PG[page];if(!p[1]||p[1]()!==key)redraw()};
 addEventListener('dialogclosed',()=>setTimeout(()=>late&&redraw(),60));document.addEventListener('focusout',()=>setTimeout(()=>late&&!held()&&redraw(),60));document.addEventListener('toggle',e=>{if(e.newState==='closed'&&late)setTimeout(()=>late&&redraw(),80)},true);
 /* ================= sidebar ================= */
@@ -112,7 +113,7 @@ otp.forEach((o,i)=>{o.addEventListener('input',()=>{o.value=o.value.replace(/\D/
 let sending=false;f2.addEventListener('submit',async e=>{e.preventDefault();const code=$('#recWrap').hidden?otp.map(o=>o.value).join(''):$('#rec').value.trim();if(!code||sending)return;sending=true;try{const r=await api('2fa',{method:'POST',body:{ticket,code},auth:true});if(r.ok)return await enter();if(r.status===404)return back1('Too many tries. Wait 15 minutes.');back1((r.j.error||'Wrong code.')+(r.j.server_time?' The server’s clock reads '+r.j.server_time+'.':'')+' Sign in again.')}catch(x){$('#e2').textContent='No answer from the server.'}finally{sending=false}});
 /* ================= life ================= */
 const seen=new Set();let primed=false;
-function notify(){const a=S.ov.alerts||[];if(primed&&store.get('notify')==='1'&&window.Notification&&Notification.permission==='granted')a.forEach(x=>{if(!seen.has(x.key))try{new Notification(document.title,{body:x.text,tag:x.key})}catch(e){}});a.forEach(x=>seen.add(x.key));primed=true}
+function notify(){const a=S.ov.alerts||[];if(primed&&store.get('notify')==='1'&&window.Notification&&Notification.permission==='granted')a.forEach(x=>{if(!seen.has(x.key))try{new Notification(document.title,{body:x.kind==='speed'?speedText(x.text):x.text,tag:x.key})}catch(e){}});a.forEach(x=>seen.add(x.key));primed=true}
 hooks.signedOut=()=>{if($('#login').hidden)showLogin()};hooks.openJob=openJob;hooks.jobs=()=>S.ov&&side();
 hooks.scopeChanged=p=>{
   switching=true;seen.clear();primed=false;notify();$('#toast').replaceChildren();
