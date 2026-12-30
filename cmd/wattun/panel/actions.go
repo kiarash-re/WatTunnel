@@ -974,6 +974,18 @@ func (s *Server) apiNew(c *call) {
 	if in.Bind == "" {
 		in.Bind = s.defaultBind()
 	}
+	// When src_pool is provided without an explicit single src_ip, pass the first
+	// pool IP matching the tunnel's initial IP family (in.IPv6) to creation.
+	createSrcIP := in.SrcIP
+	if createSrcIP == "" && len(in.SrcPool) > 0 {
+		wantV6 := in.IPv6
+		for _, ip := range in.SrcPool {
+			if strings.Contains(ip, ":") == wantV6 {
+				createSrcIP = ip
+				break
+			}
+		}
+	}
 	iranArgs := func(tok string) []string {
 		a := []string{"iran", "--token", tok, "--map", in.Map}
 		if in.Name != "" {
@@ -982,8 +994,8 @@ func (s *Server) apiNew(c *call) {
 		if in.IPv6 {
 			a = append(a, "--ipv6")
 		}
-		if in.SrcIP != "" {
-			a = append(a, "--src-ip", in.SrcIP)
+		if createSrcIP != "" {
+			a = append(a, "--src-ip", createSrcIP)
 		}
 		if len(in.Use) > 0 {
 			return append(a, "--use", strings.Join(in.Use, ","), "--yes")

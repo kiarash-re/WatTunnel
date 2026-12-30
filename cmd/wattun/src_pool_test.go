@@ -50,3 +50,19 @@ func TestSrcPoolMode(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchSourceForCarrier(t *testing.T) {
+	pool := []string{"2a14:ec00:4:3::a8d:f3c7", "193.228.168.149", "193.228.168.150"}
+	if got := matchSourceForCarrier("2a14:ec00:4:3::a8d:f3c7", pool, "152.53.171.40", true); got != "193.228.168.149" {
+		t.Fatalf("v4Only with v6 src got %q want 193.228.168.149", got)
+	}
+	if got := matchSourceForCarrier("", pool, "152.53.171.40", true); got != "193.228.168.149" {
+		t.Fatalf("v4Only with empty src got %q want 193.228.168.149", got)
+	}
+	if got := matchSourceForCarrier("2a14:ec00:4:3::a8d:f3c7", []string{"2a14:ec00:4:3::a8d:f3c7"}, "152.53.171.40", true); got != "" {
+		t.Fatalf("v4Only with v6-only pool got %q want empty auto", got)
+	}
+	if got := matchSourceForCarrier("193.228.168.149", pool, "[2a0a:4cc0:2000:a29f::1]:15564", false); got != "2a14:ec00:4:3::a8d:f3c7" {
+		t.Fatalf("v6 peer with v4 src got %q want 2a14:ec00:4:3::a8d:f3c7", got)
+	}
+}

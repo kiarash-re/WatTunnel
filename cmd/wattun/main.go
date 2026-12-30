@@ -846,6 +846,15 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 		carrier, rev := revLeg(leg) // a -rev leg is its pool carrier with the dial direction swapped (4.1.2)
 		rev = rev || *reverse
+		if route.src == "" && !server && !rev {
+			v4Only := rawIPCarrier[carrier] || kernTunCarrier[carrier] || hopCarrier[carrier]
+			if adj := matchSourceForCarrier(src, sources, peer, v4Only); adj != src {
+				if src != "" {
+					logf("%s carrier: ignoring incompatible source IP %s, using %s", carrier, src, orAuto(adj))
+				}
+				src = adj
+			}
+		}
 		var srcNetIP net.IP
 		if src != "" {
 			srcNetIP = net.ParseIP(src)
@@ -2961,4 +2970,53 @@ func withDefaultPort(addr string, port int) string {
 		return "[" + addr + "]:" + strconv.Itoa(port)
 	}
 	return net.JoinHostPort(addr, strconv.Itoa(port))
+}
+
+func orAuto(s string) string {
+	if s == "" {
+		return "auto"
+	}
+	return s
+}
+
+// matchSourceForCarrier ensures a single-path or IPv4-only carrier never tries to
+// bind an incompatible source IP family (e.g. an IPv6 source from src-pool when
+// starting an IPv4-only carrier like gre/ipip/icmp/gre-tcp).
+func matchSourceForCarrier(src string, pool []string, peer string, v4Only bool) string {
+	wantV4, wantV6 := v4Only, false
+	if !wantV4 && peer != "" {
+		host := strings.Split(peer, ",")[0]
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, "[]")
+		if ip := net.ParseIP(host); ip != nil {
+			if ip.To4() != nil {
+				wantV4 = true
+			} else {
+				wantV6 = true
+			}
+		}
+	}
+	pickPool := func(v6 bool) string {
+		for _, ip := range pool {
+			if strings.Contains(ip, ":") == v6 {
+				return ip
+			}
+		}
+		return ""
+	}
+	if wantV4 {
+		if src != "" && !strings.Contains(src, ":") {
+			return src
+		}
+		return pickPool(false)
+	}
+	if wantV6 {
+		if src != "" && strings.Contains(src, ":") {
+			return src
+		}
+		return pickPool(true)
+	}
+	return src
 }
