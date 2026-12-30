@@ -184,6 +184,7 @@ func hostRes(h *panel.Host) {
 	m := sysutil.ReadHostMetrics()
 	h.CPUs, h.Uptime, h.Load1, h.DiskPct = m.CPUs, m.Uptime, m.Load1, m.DiskPct
 	h.MemPct, h.MemMB, h.SwapPct, h.SwapMB, h.NetRx, h.NetTx = m.MemPct, m.MemMB, m.SwapPct, m.SwapMB, m.NetRx, m.NetTx
+	h.BBR = m.BBR
 }
 
 // hostProcs is the answer of host.procs and of the panel's own process list.
@@ -226,6 +227,9 @@ func buildScepterHostInfo(tun string) map[string]any {
 		"mem_mb": h.MemMB, "swap_pct": h.SwapPct, "swap_mb": h.SwapMB, "net_rx": h.NetRx, "net_tx": h.NetTx}
 	if hostID != "" {
 		info["host_id"] = fmt.Sprintf("%x", sha256.Sum256([]byte("wat-exit:"+hostID)))
+	}
+	if h.BBR != "" {
+		info["bbr"] = h.BBR
 	}
 	if cpu >= 0 {
 		info["cpu_pct"] = cpu
@@ -649,8 +653,9 @@ func askKharej(k *panel.Kharej, via string) error {
 		k.Identity, _ = m["host_id"].(string)
 		ip, _ := m["ip"].(string)
 		ip6, _ := m["ip6"].(string)
+		bbr, _ := m["bbr"].(string)
 		k.Res = &panel.Host{
-			IP: ip, IP6: ip6,
+			IP: ip, IP6: ip6, BBR: bbr,
 			MemMB: f("mem_mb"), SwapPct: opt("swap_pct"), SwapMB: f("swap_mb"), NetRx: opt("net_rx"), NetTx: opt("net_tx"),
 			Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s")),
 			CPUPct: cpuPct, WatCPUPct: f("wat_cpu_pct"), WatMemMB: f("wat_mem_mb"), WatProcs: int(f("wat_procs")),

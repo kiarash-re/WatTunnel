@@ -541,6 +541,7 @@ func (s *Server) apiSettingsTelegram(c *call) {
 		c.fail(http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.notifyOverview()
 	c.ok(map[string]any{"ok": true, "telegram": s.telegramSettingsView(snap)})
 }
 

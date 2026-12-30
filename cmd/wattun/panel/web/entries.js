@@ -5,6 +5,9 @@ import {S,act,entryID,switchEntry,loadOverview,fleetRows,fleetVersions} from './
 import {ribbons} from './charts.js';
 import {plot} from './plot.js';
 import {hostBars} from './servers.js';
+import {go} from './app.js';
+
+const bbrTag=b=>b==='bbrv3'&&h('span.tag.bbr',null,'BBRv3');
 
 const entries=()=>S.ov.entries||[];
 const entry=id=>entries().find(e=>e.id===id);
@@ -61,7 +64,7 @@ function entryCard(e){
   const t=e.tunnels||[],speed=h('span.n');
   live(()=>{speed.textContent=e.online?rate(fleetRows(e).reduce((s,r)=>s+r.down,0))+' MB/s':'–'});
   return card('c6.srv',[e.label,small(e.id?'Entry server':'Primary entry')],status(e.online),
-    h('p.mut.mb',null,[e.host.name,e.host.ip,e.host.version].filter(Boolean).join(' · ')),
+    h('p.mut.mb',null,[e.host.name,e.host.ip,e.host.version].filter(Boolean).join(' · '),bbrTag(e.host.bbr)),
     e.online?hostBars(()=>entry(e.id)?.host):h('p.mut',null,e.seen?'Last seen '+when(e.seen):'Waiting for the first reading.'),
     h('div.kv',null,'Download',speed),h('div.kv',null,'Tunnels',list(e,t.map(x=>x.name))),
     h('div.wb.end',null,e.online&&btn('Tunnels','',()=>open(e,'tunnels'),'route'),e.online&&btn('Manage','',()=>open(e,'servers/entry'),'gear'),
@@ -74,7 +77,7 @@ function exitCard(k){
       const names=new Set(r.tunnels);
       for(const t of fleetRows(entry(r.entry)))if(names.has(t.name))sum+=t.down}
     speed.textContent=k.online?rate(sum)+' MB/s':'–'});
-  return card('c6.srv.ex',['Exit server',small(k.host)],status(k.online),
+  return card('c6.srv.ex',['Exit server',small(k.host),bbrTag(k.res&&k.res.bbr)],status(k.online),
     k.version&&h('div.kv',null,'Version',h('span.n',null,k.version)),
     k.res&&hostBars(()=>k.res),h('div.kv',null,'Download',speed),
     k.routes.map(r=>{const e=entry(r.entry);return h('div.kv',null,
@@ -112,6 +115,7 @@ export function allOverview(){
   const E=entries(),T=E.flatMap(e=>e.tunnels||[]),alerts=E.flatMap(e=>e.online?(e.alerts||[]).map(a=>[e,a.text]):[[e,'Entry unreachable']]);
   const W=E.flatMap(e=>e.online?(e.watchdog||[]).map(w=>({...w,name:e.label+' · '+w.name,off:!e.tunnels.find(t=>t.name===w.name)?.active})):[]);
   return [head('Overview',T.length+' tunnels · '+E.filter(e=>e.online).length+' of '+E.length+' entry servers online',
+    S.ov.tg_on&&h('button.pill.up.tg-pill',{type:'button',onclick:()=>go('settings/alerts')},h('i'),'Telegram alerts on'),
     pickOne([['*','All entries'],...E.map(e=>[e.id,e.label])],'*',id=>id!=='*'&&switchEntry(id,'overview/entry'),'Entry overview'),
     btn('Manage tunnels','pri',()=>switchEntry(entryID,'tunnels'),'route')),
     h('div.grid.ov',null,part('network',1,networkChart),

@@ -115,6 +115,8 @@ type Host struct {
 	DaemonStale   bool   `json:"daemon_stale,omitempty"`
 	DaemonRunning int    `json:"daemon_running,omitempty"`
 	DaemonTunnels int    `json:"daemon_tunnels,omitempty"`
+	// BBR is "bbrv3", "bbr", or "" (cached read-only detection).
+	BBR string `json:"bbr,omitempty"`
 }
 
 // Path is one leg of a bonded tunnel.

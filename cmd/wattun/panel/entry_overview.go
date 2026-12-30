@@ -51,13 +51,20 @@ func (s *Server) localOverview() entrySnapshot {
 type panelOverview struct {
 	entrySnapshot
 	TwoFA   bool         `json:"twofa"`
+	TGOn    bool         `json:"tg_on,omitempty"`
 	Seq     int64        `json:"seq"`
 	Entries []entryView  `json:"entries,omitempty"`
 	Exits   []sharedExit `json:"exits,omitempty"`
 }
 
 func (s *Server) apiOverview(w http.ResponseWriter) {
-	o := panelOverview{entrySnapshot: s.localOverview(), TwoFA: s.conf().TOTP != "", Seq: s.ovSeq.Load()}
+	tg := s.snapshotTGConfig()
+	o := panelOverview{
+		entrySnapshot: s.localOverview(),
+		TwoFA:         s.conf().TOTP != "",
+		TGOn:          tg.Enabled && tg.Token != "" && tg.ChatID != "",
+		Seq:           s.ovSeq.Load(),
+	}
 	o.Entries = s.entries.views(o.entrySnapshot)
 	o.Exits = mergeExits(o.Entries)
 	writeJSON(w, 200, o)
