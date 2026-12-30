@@ -6,7 +6,7 @@
 
 **Fast, ultra-lightweight encrypted port forwarding (Entry ⇄ Exit) that stays connected on heavily filtered networks — even when only ping gets through.**
 
-[![Release](https://img.shields.io/badge/release-v5.0.2--custom.1-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
+[![Release](https://img.shields.io/badge/release-v5.0.2--custom.2-blue?style=flat-square)](https://github.com/kiarash-re/WatTunnel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go)](go.mod)
 ![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-lightgrey?style=flat-square)

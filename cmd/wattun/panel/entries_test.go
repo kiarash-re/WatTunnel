@@ -418,3 +418,26 @@ func TestMergeExitsEdgeCases(t *testing.T) {
 		t.Fatalf("cloned machine-id merged distinct exits: got %d exits (%+v)", len(exits), exits)
 	}
 }
+
+func TestMakeEntryTokenAndHotReload(t *testing.T) {
+	dir := t.TempDir()
+	var e entries
+	e.load(dir)
+	tok, err := MakeEntryToken(dir, "203.0.113.55:8443")
+	if err != nil {
+		t.Fatalf("MakeEntryToken: %v", err)
+	}
+	inv, ok := parseInvite(tok)
+	if !ok || inv.Address != "203.0.113.55:8443" {
+		t.Fatalf("invalid CLI token %q", tok)
+	}
+	// Running panel reloads entries.json & entry.crt on disk without restart
+	e.mu.Lock()
+	e.reloadIfChanged()
+	id, hasCert := e.config.ID, e.identity != nil
+	claim, claimed := e.claim(inv.Ticket)
+	e.mu.Unlock()
+	if id != inv.ID || !hasCert || !claimed || claim == "" {
+		t.Fatalf("hot reload failed: id=%q want=%q cert=%v claimed=%v", id, inv.ID, hasCert, claimed)
+	}
+}

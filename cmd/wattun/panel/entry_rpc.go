@@ -77,6 +77,7 @@ func (e *entries) rpc(ctx context.Context, p entryPeer, cmd string, args map[str
 func (e *entries) authorize(r *http.Request, raw []byte, q wat.ScepterRequest) (string, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.reloadIfChanged()
 	if e.config.ID == "" || r.URL.Path != "/"+e.config.ID+"/" {
 		return "", false
 	}
@@ -109,6 +110,7 @@ func (e *entries) authorize(r *http.Request, raw []byte, q wat.ScepterRequest) (
 func (s *Server) entryRPC(w http.ResponseWriter, r *http.Request, ip string) {
 	e := &s.entries
 	e.mu.Lock()
+	e.reloadIfChanged()
 	id := e.config.ID
 	e.mu.Unlock()
 	if id == "" || r.TLS == nil || r.URL.Path != "/"+id+"/" || r.Method != "POST" {

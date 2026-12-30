@@ -52,6 +52,7 @@ type entries struct {
 	mu       sync.Mutex
 	pairing  sync.Mutex
 	file     string
+	modTime  time.Time
 	identity *tls.Certificate
 	config   entryConfig
 	err      error
@@ -68,6 +69,13 @@ func (e *entries) load(dir string) {
 		return
 	}
 	e.file = filepath.Join(dir, "entries.json")
+	fi, err := os.Stat(e.file)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err == nil {
+		e.modTime = fi.ModTime()
+	}
 	b, err := os.ReadFile(e.file)
 	if errors.Is(err, os.ErrNotExist) {
 		return
@@ -81,6 +89,33 @@ func (e *entries) load(dir string) {
 	} else if e.config.ID != "" {
 		// Losing this key requires another invitation. The browser panel
 		// must still be usable so its owner can issue one.
+		_ = e.loadIdentity(false)
+	}
+}
+
+// reloadIfChanged refreshes entries.json when the CLI (wattun panel entry-token)
+// writes a fresh invitation while the panel daemon is already running.
+// Caller holds mu.
+func (e *entries) reloadIfChanged() {
+	if e.file == "" {
+		return
+	}
+	fi, err := os.Stat(e.file)
+	if err != nil || (!e.modTime.IsZero() && !fi.ModTime().After(e.modTime)) {
+		return
+	}
+	b, err := os.ReadFile(e.file)
+	if err != nil {
+		return
+	}
+	var cfg entryConfig
+	if json.Unmarshal(b, &cfg) != nil {
+		return
+	}
+	e.config = cfg
+	e.err = nil
+	e.modTime = fi.ModTime()
+	if e.config.ID != "" && e.identity == nil {
 		_ = e.loadIdentity(false)
 	}
 }
@@ -116,6 +151,7 @@ func (s *Server) panelCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate,
 	if hello.ServerName != "" {
 		e := &s.entries
 		e.mu.Lock()
+		e.reloadIfChanged()
 		id, cert := e.config.ID, e.identity
 		e.mu.Unlock()
 		if cert != nil && id != "" && hello.ServerName == entrySNI(id) {
@@ -148,6 +184,9 @@ func (e *entries) save(cfg entryConfig) error {
 	}
 	if err = os.Rename(f.Name(), e.file); err != nil {
 		return err
+	}
+	if fi, err := os.Stat(e.file); err == nil {
+		e.modTime = fi.ModTime()
 	}
 	e.config = cfg
 	return nil
@@ -217,28 +256,17 @@ func parseInvite(token string) (entryInvite, bool) {
 		perr == nil && len(pin) == 32 && ierr == nil && len(id) == 24 && v.Ticket != ""
 }
 
-func (s *Server) apiEntryToken(c *call) {
-	var in struct{ Address string }
-	if c.json(&in) != nil || s.be.Host().Role == "kharej" {
-		c.fail(400, "Make an entry token on an entry server.")
-		return
-	}
-	addr, err := netip.ParseAddrPort(strings.TrimSpace(in.Address))
+func (e *entries) makeTokenLocked(address string) (string, int, error) {
+	addr, err := netip.ParseAddrPort(strings.TrimSpace(address))
 	if err != nil || addr.Port() == 0 || addr.Addr().Zone() != "" || addr.Addr().IsUnspecified() || addr.Addr().IsMulticast() {
-		c.fail(400, "Give the IP and panel port reachable from the primary entry.")
-		return
+		return "", 400, errors.New("Give the IP and panel port reachable from the primary entry.")
 	}
-	e := &s.entries
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if err := e.loadIdentity(true); err != nil {
-		c.fail(500, "Could not load the entry certificate.")
-		return
+		return "", 500, errors.New("Could not load the entry certificate.")
 	}
 	leaf, err := x509.ParseCertificate(e.identity.Certificate[0])
 	if err != nil {
-		c.fail(500, "Cannot read the entry certificate.")
-		return
+		return "", 500, errors.New("Cannot read the entry certificate.")
 	}
 	cfg := e.config
 	if cfg.ID == "" {
@@ -258,12 +286,45 @@ func (s *Server) apiEntryToken(c *call) {
 	ticket := a.Seal(nonce, nonce, []byte(p.Line()), []byte(cfg.ID))
 	v.Ticket = base64.RawURLEncoding.EncodeToString(ticket)
 	if e.save(cfg) != nil {
-		c.fail(500, "Could not save the invitation.")
-		return
+		return "", 500, errors.New("Could not save the invitation.")
 	}
 	raw, _ := json.Marshal(v)
+	return "wate1:" + base64.RawURLEncoding.EncodeToString(raw), 200, nil
+}
+
+// MakeEntryToken creates a single-use 10-minute wate1: entry pairing token on
+// disk (for CLI `wattun panel entry-token`). The running panel reloads it
+// automatically on the next pairing handshake without needing a restart.
+func MakeEntryToken(dataDir, address string) (string, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return "", err
+	}
+	var e entries
+	e.load(dataDir)
+	if e.err != nil {
+		return "", e.err
+	}
+	tok, _, err := e.makeTokenLocked(address)
+	return tok, err
+}
+
+func (s *Server) apiEntryToken(c *call) {
+	var in struct{ Address string }
+	if c.json(&in) != nil || s.be.Host().Role == "kharej" {
+		c.fail(400, "Make an entry token on an entry server.")
+		return
+	}
+	e := &s.entries
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reloadIfChanged()
+	tok, code, err := e.makeTokenLocked(in.Address)
+	if err != nil {
+		c.fail(code, err.Error())
+		return
+	}
 	s.audit(c, "entry token", "", "ok")
-	c.ok(map[string]string{"token": "wate1:" + base64.RawURLEncoding.EncodeToString(raw)})
+	c.ok(map[string]string{"token": tok})
 }
 
 func (e *entries) claim(ticket string) (string, bool) {
