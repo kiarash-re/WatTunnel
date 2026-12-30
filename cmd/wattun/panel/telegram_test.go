@@ -188,22 +188,59 @@ func TestTelegramDeliveryScepterAndFallback(t *testing.T) {
 		t.Fatalf("expected link-2 first, got %v", calledVias)
 	}
 
-	// 3. Failover: first exit fails, second exit succeeds.
+	// 3. Failover across multiple Via routes on the same Exit, then to second Exit.
+	s.khMu.Lock()
+	s.kh[0].Via = []string{"link-1a", "link-1b"}
+	s.khMu.Unlock()
 	calledVias = nil
 	fakeKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
 		calledVias = append(calledVias, via)
-		if via == "link-1" {
-			return nil, "", errors.New("scepter timeout")
+		if via == "link-1a" {
+			return nil, "", errors.New("link-1a down")
 		}
 		return map[string]any{"sent": true}, "", nil
 	}
 	via, err = s.deliverTelegram(context.Background(), testTGToken, "12345", "", "hello")
+	if err != nil || via != "exit:198.51.100.10" {
+		t.Fatalf("multi-via failover on same exit: via=%q err=%v", via, err)
+	}
+	if len(calledVias) != 2 || calledVias[0] != "link-1a" || calledVias[1] != "link-1b" {
+		t.Fatalf("expected [link-1a link-1b], got %v", calledVias)
+	}
+
+	// 3b. Failover when a hung Exit exceeds tgAttemptTimeout.
+	// Use a dedicated mutex-safe backend for the hung-goroutine test so concurrent
+	// calls do not race on panel_test.go's unguarded global fakeCalls slice.
+	sHung, _ := newTestServer(t, "")
+	defer sHung.tg.stop()
+	block := make(chan struct{})
+	defer close(block)
+	sHung.be = &syncKharejBE{
+		fakeBE: fakeBE{},
+		fn: func(via, cmd string, args map[string]any) (map[string]any, string, error) {
+			if via == "link-1" {
+				<-block
+				return nil, "", errors.New("late")
+			}
+			return map[string]any{"sent": true}, "", nil
+		},
+	}
+	sHung.khMu.Lock()
+	sHung.kh = []Kharej{
+		{Host: "198.51.100.10", Via: []string{"link-1"}, Online: true},
+		{Host: "198.51.100.20", Via: []string{"link-2"}, Online: true},
+	}
+	sHung.khMu.Unlock()
+	oldAttemptTimeout := tgAttemptTimeout
+	tgAttemptTimeout = 40 * time.Millisecond
+	defer func() { tgAttemptTimeout = oldAttemptTimeout }()
+	via, err = sHung.deliverTelegram(context.Background(), testTGToken, "12345", "", "hello")
 	if err != nil || via != "exit:198.51.100.20" {
-		t.Fatalf("failover to second exit: via=%q err=%v", via, err)
+		t.Fatalf("hung exit failover: via=%q err=%v", via, err)
 	}
-	if len(calledVias) != 2 {
-		t.Fatalf("expected 2 exit attempts, got %v", calledVias)
-	}
+	s.khMu.Lock()
+	s.kh[0].Via = []string{"link-1"}
+	s.khMu.Unlock()
 
 	// 4. Fallback to direct HTTPS POST when all exits fail.
 	fakeKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
@@ -267,25 +304,44 @@ func TestTelegramAlertFormattingDedupAndCooldown(t *testing.T) {
 		t.Fatalf("clear without prior raise must be suppressed")
 	}
 
-	// First raise fires.
-	msg, ok := n.prepare("iran-1", alertEvent{
+	// First raise: if delivery fails (finish(..., false)), state must NOT be committed:
+	// recovery stays suppressed and a retry is still allowed.
+	evRaise := alertEvent{
 		Alert:  alert{Key: "down:t1", Kind: "down", Text: "t1 is down", Since: t0.Unix()},
 		Raised: true,
 		Now:    t0,
-	})
+	}
+	msg, ok := n.prepare("iran-1", evRaise)
 	if !ok || !strings.Contains(msg, "iran-1") || !strings.Contains(msg, "t1 is down") {
 		t.Fatalf("first raise: ok=%v msg=%q", ok, msg)
 	}
+	n.finish(evRaise, false)
+	if _, ok := n.prepare("iran-1", alertEvent{
+		Alert:  alert{Key: "down:t1", Kind: "down", Text: "t1 is down", Since: t0.Unix(), Cleared: t0.Unix() + 30},
+		Raised: false,
+		Now:    t0.Add(30 * time.Second),
+	}); ok {
+		t.Fatalf("recovery after failed raise must be suppressed")
+	}
+
+	// Retry raise succeeds -> state is committed.
+	msg, ok = n.prepare("iran-1", evRaise)
+	if !ok {
+		t.Fatalf("retry raise after failed delivery should be allowed")
+	}
+	n.finish(evRaise, true)
 
 	// Immediate recovery fires with duration.
-	msg, ok = n.prepare("iran-1", alertEvent{
+	evClear := alertEvent{
 		Alert:  alert{Key: "down:t1", Kind: "down", Text: "t1 is down", Since: t0.Unix(), Cleared: t0.Unix() + 125},
 		Raised: false,
 		Now:    t0.Add(125 * time.Second),
-	})
+	}
+	msg, ok = n.prepare("iran-1", evClear)
 	if !ok || !strings.Contains(msg, "t1 is back up") || !strings.Contains(msg, "2m 5s") {
 		t.Fatalf("recovery: ok=%v msg=%q", ok, msg)
 	}
+	n.finish(evClear, true)
 
 	// Flapping: another down + up within 15m cooldown must be suppressed.
 	if _, ok := n.prepare("iran-1", alertEvent{
@@ -311,6 +367,18 @@ func TestTelegramAlertFormattingDedupAndCooldown(t *testing.T) {
 	}); !ok {
 		t.Fatalf("raise after cooldown expired should fire")
 	}
+
+	// ValidTelegramExit rejects control chars, newlines, spaces, and slashes.
+	for _, bad := range []string{"1.2.3.4\ntg-enabled: off", "1.2.3.4\r\n", "bad host", "1.2.3.4/path", "1.2.3.4\x00"} {
+		if ValidTelegramExit(bad) {
+			t.Errorf("ValidTelegramExit(%q) = true, want false", bad)
+		}
+	}
+	for _, good := range []string{"", "auto", "direct", "198.51.100.10", "exit-1.example.com"} {
+		if !ValidTelegramExit(good) {
+			t.Errorf("ValidTelegramExit(%q) = false, want true", good)
+		}
+	}
 }
 
 func TestTelegramWiredToAlertsPipeline(t *testing.T) {
@@ -331,6 +399,7 @@ func TestTelegramWiredToAlertsPipeline(t *testing.T) {
 		done <- struct{}{}
 		return "direct", nil
 	})
+	defer s.tg.stop()
 
 	t0 := time.Unix(1700000000, 0)
 	// Tunnel down for 30s triggers alert -> Telegram.
@@ -365,4 +434,52 @@ func TestTelegramWiredToAlertsPipeline(t *testing.T) {
 	if !strings.Contains(sent[1], "t1 is back up") {
 		t.Errorf("second alert = %q, want t1 is back up", sent[1])
 	}
+}
+
+func TestTelegramConfigConcurrentRace(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	defer s.tg.stop()
+
+	s.tg = newTelegramNotifier(func(ctx context.Context, text string) (string, error) {
+		return "direct", nil
+	})
+	defer s.tg.stop()
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 15; i++ {
+			do(s, "PUT", api+"settings/telegram", `{"enabled":true,"bot_token":"`+testTGToken+`","chat_id":"12345","exit":"direct"}`, xr, ck)
+			do(s, "PUT", api+"settings/telegram", `{"enabled":false,"chat_id":"12345","exit":"auto"}`, xr, ck)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 30; i++ {
+			do(s, "GET", api+"settings", "", nil, ck)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		now := time.Unix(1700000000, 0)
+		for i := 0; i < 30; i++ {
+			s.onAlertChange(alertEvent{
+				Alert:  alert{Key: "disk", Kind: "disk", Text: "Disk 95%", Since: now.Unix()},
+				Raised: true,
+				Now:    now.Add(time.Duration(i) * time.Second),
+			})
+		}
+	}()
+	wg.Wait()
+}
+
+type syncKharejBE struct {
+	fakeBE
+	fn func(via, cmd string, args map[string]any) (map[string]any, string, error)
+}
+
+func (b *syncKharejBE) KharejCall(via, cmd string, args map[string]any) (map[string]any, string, error) {
+	return b.fn(via, cmd, args)
 }

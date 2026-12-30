@@ -47,7 +47,7 @@ export function settingsPage(jump){const col=h('div.scol',null,...SEC.map((x,i)=
       {k:'exit',label:'Delivery path',value:tg.exit||'',options:tgOpts},
       {k:'enabled',label:'Turn on Telegram alerts',check:true,value:wantOn!=null?wantOn:tg.enabled||!tg.has_token}
     ];if(tg.has_token)fields.push({k:'clear_token',label:'Remove saved bot token',check:true,value:false});
-      const r=await form('Telegram alerts',{text:'Alerts are relayed through a paired exit server when this server cannot reach api.telegram.org directly.',fields,ok:'Save'},'settings/telegram',v=>({enabled:!!v.enabled&&!v.clear_token,bot_token:v.bot_token||'',clear_token:!!v.clear_token,chat_id:v.chat_id||'',exit:v.exit||''}),'PUT');
+      const r=await form('Telegram alerts',{text:'Alerts are delivered through a paired exit server first, with direct HTTPS fallback if no exit is reachable.',fields,ok:'Save'},'settings/telegram',v=>({enabled:!!v.enabled&&!v.clear_token,bot_token:v.bot_token||'',clear_token:!!v.clear_token,chat_id:v.chat_id||'',exit:v.exit||''}),'PUT');
       if(r){toast('Saved');redraw(true)}};
     const tgTest=async()=>{const r=await api('settings/telegram/test',{method:'POST',body:{}}).catch(()=>null);if(!r||!r.ok)return toastErr((r&&r.j&&r.j.error)||'Could not send the test message.');const via=r.j.via&&r.j.via.startsWith('exit:')?'via exit server '+r.j.via.slice(5):'directly';toast('Test message sent '+via)};
     const tgDesc=tg.has_token&&tg.chat_id?'Bot '+tg.token_masked+' · Chat '+tg.chat_id+' · '+tgRoute(tg.exit):'Not configured yet. Create a bot with @BotFather and enter its token and your chat ID.';
@@ -55,7 +55,7 @@ export function settingsPage(jump){const col=h('div.scol',null,...SEC.map((x,i)=
       h('h3.sub',null,'Telegram alerts'),
       row('Send alerts to Telegram',tg.enabled?'On. Alerts and recoveries are sent with anti-spam cooldown.':'Off right now.',toggle('Send alerts to Telegram',tg.enabled,async v=>{if(v&&(!tg.has_token||!tg.chat_id)){tgCfg(true);return false}const r=await act('settings/telegram',{method:'PUT',body:{enabled:v,chat_id:tg.chat_id,exit:tg.exit||''}});if(r){toast(v?'Telegram alerts are on':'Telegram alerts are off');redraw(true)}return !!r})),
       row('Bot and delivery',tgDesc,h('span.wb',null,btn('Configure','',()=>tgCfg()),tg.has_token&&tg.chat_id&&btn('Test','',tgTest))),
-      h('p.hint',null,'When this server cannot reach api.telegram.org directly, alerts are relayed through a paired exit server automatically.'),
+      h('p.hint',null,'Alerts are delivered through a paired exit server first, with direct HTTPS fallback if no exit is reachable.'),
       h('h3.sub',null,'By itself'),row('Speed test of every tunnel','0 turns it off.',num('Speed test every',a.speed_every,'hours',sv('speed_every'))),row('Backup of this server','0 turns it off.',num('Backup every',a.backup_every,'hours',sv('backup_every'))),row('Scheduled backups to keep','Older ones are deleted.',num('Backups to keep',a.keep,'',sv('keep'))));
     jumpTo(jump)});
   setTimeout(()=>jumpTo(jump),80);return[head('Settings',null,seg(SEC,SEC.some(x=>x[0]===jump)?jump:'account',k=>{history.replaceState(null,'','#settings/'+k);jumpTo(k)},'Jump to')),col]}

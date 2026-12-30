@@ -176,11 +176,37 @@ func (c *Config) SaveAs(file string) error {
 	if c.TGExit != "" {
 		fmt.Fprintf(&b, "tg-exit: %s\n", c.TGExit)
 	}
-	tmp := file + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+	tf, err := os.CreateTemp(dir, ".panel.conf.tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, file)
+	tmp := tf.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := tf.Chmod(0o600); err != nil {
+		_ = tf.Close()
+		return err
+	}
+	if _, err := tf.WriteString(b.String()); err != nil {
+		_ = tf.Close()
+		return err
+	}
+	if err := tf.Sync(); err != nil {
+		_ = tf.Close()
+		return err
+	}
+	if err := tf.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func (c *Config) defaults() {

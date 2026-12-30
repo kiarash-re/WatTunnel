@@ -273,8 +273,16 @@ func scepterExec(tunnel, cmd string, args map[string]any) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), scepterCallTimeout)
 	defer cancel()
+	argsFlag := string(aj)
+	if cmd == "telegram.send" {
+		// Never put the Telegram bot token in subprocess argv (visible via ps / /proc/pid/cmdline).
+		argsFlag = "-"
+	}
 	c := exec.CommandContext(ctx, engineBin(), "-config", filepath.Join(P.Conf, tunnel+".yml"),
-		"-scepter-call", cmd, "-scepter-args", string(aj))
+		"-scepter-call", cmd, "-scepter-args", argsFlag)
+	if cmd == "telegram.send" {
+		c.Stdin = bytes.NewReader(aj)
+	}
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Run(); err != nil {

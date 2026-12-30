@@ -16,8 +16,12 @@ import (
 const (
 	tgDefaultCooldown = 15 * time.Minute
 	tgQueueSize       = 64
-	tgSendTimeout     = 12 * time.Second
+	tgSendTimeout     = 15 * time.Second
 )
+
+// tgAttemptTimeout bounds each individual Scepter Exit relay attempt so a hung Exit
+// never stalls subsequent Exits or the direct HTTPS fallback. Overridable in tests.
+var tgAttemptTimeout = 10 * time.Second
 
 // tgDirectSend is the direct Telegram Bot API sender; overridden in unit tests.
 var tgDirectSend = wat.SendTelegramDirect
@@ -28,16 +32,34 @@ type alertEvent struct {
 	Now    time.Time
 }
 
+type tgJob struct {
+	ev   alertEvent
+	text string
+}
+
+type tgConfigSnap struct {
+	Enabled bool
+	Token   string
+	ChatID  string
+	Exit    string
+	Title   string
+}
+
 // telegramNotifier handles deduplication, cooldown rate-limiting, and non-blocking async delivery
-// of panel alerts to Telegram.
+// of panel alerts to Telegram. Delivery state (notified / cooldown timestamps) is committed ONLY
+// after a send succeeds, so dropped or failed raises never produce orphan recovery messages.
 type telegramNotifier struct {
 	mu        sync.Mutex
 	cooldown  time.Duration
 	lastRaise map[string]time.Time
 	lastClear map[string]time.Time
 	notified  map[string]bool
-	ch        chan string
+	inFlight  map[string]bool
+	ch        chan tgJob
+	stopCh    chan struct{}
+	stopOnce  sync.Once
 	started   bool
+	stopped   bool
 	sendFn    func(ctx context.Context, text string) (string, error)
 }
 
@@ -47,25 +69,53 @@ func newTelegramNotifier(sendFn func(ctx context.Context, text string) (string, 
 		lastRaise: map[string]time.Time{},
 		lastClear: map[string]time.Time{},
 		notified:  map[string]bool{},
-		ch:        make(chan string, tgQueueSize),
+		inFlight:  map[string]bool{},
+		ch:        make(chan tgJob, tgQueueSize),
+		stopCh:    make(chan struct{}),
 		sendFn:    sendFn,
 	}
 }
 
+func (n *telegramNotifier) stop() {
+	if n == nil {
+		return
+	}
+	n.stopOnce.Do(func() {
+		n.mu.Lock()
+		n.stopped = true
+		n.mu.Unlock()
+		close(n.stopCh)
+	})
+}
+
 func (n *telegramNotifier) startLocked() {
-	if n.started {
+	if n.started || n.stopped {
 		return
 	}
 	n.started = true
 	go func() {
-		for msg := range n.ch {
-			ctx, cancel := context.WithTimeout(context.Background(), tgSendTimeout)
-			via, err := n.sendFn(ctx, msg)
-			cancel()
-			if err != nil {
-				log.Printf("panel: telegram alert failed: %v", err)
-			} else {
-				log.Printf("panel: telegram alert sent (%s)", via)
+		baseCtx, cancelBase := context.WithCancel(context.Background())
+		defer cancelBase()
+		go func() {
+			<-n.stopCh
+			cancelBase()
+		}()
+		for {
+			select {
+			case <-n.stopCh:
+				return
+			case job := <-n.ch:
+				ctx, cancel := context.WithTimeout(baseCtx, tgSendTimeout)
+				via, err := n.sendFn(ctx, job.text)
+				cancel()
+				n.finish(job.ev, err == nil)
+				if err != nil {
+					if !errors.Is(err, context.Canceled) {
+						log.Printf("panel: telegram alert failed: %v", err)
+					}
+				} else {
+					log.Printf("panel: telegram alert sent (%s)", via)
+				}
 			}
 		}
 	}()
@@ -74,24 +124,40 @@ func (n *telegramNotifier) startLocked() {
 // handle evaluates an alert transition against deduplication/cooldown state and enqueues a
 // formatted Telegram message without blocking the caller. Returns true if a message was enqueued.
 func (n *telegramNotifier) handle(host string, ev alertEvent) bool {
-	msg, ok := n.prepare(host, ev)
-	if !ok {
+	n.mu.Lock()
+	if n.stopped {
+		n.mu.Unlock()
 		return false
 	}
-	n.mu.Lock()
+	msg, ok := n.canSendLocked(host, ev)
+	if !ok {
+		n.mu.Unlock()
+		return false
+	}
+	key := ev.Alert.Key
+	n.inFlight[key] = true
 	n.startLocked()
 	n.mu.Unlock()
+
 	select {
-	case n.ch <- msg:
+	case n.ch <- tgJob{ev: ev, text: msg}:
 		return true
+	case <-n.stopCh:
+		n.mu.Lock()
+		delete(n.inFlight, key)
+		n.mu.Unlock()
+		return false
 	default:
-		// Queue full: drop rather than stall the 1 s / 5 s panel sampler.
+		// Queue full: drop without committing notified/cooldown state so the sampler never stalls.
+		n.mu.Lock()
+		delete(n.inFlight, key)
+		n.mu.Unlock()
 		return false
 	}
 }
 
-// prepare applies per-key deduplication and cooldown rules and formats the message.
-func (n *telegramNotifier) prepare(host string, ev alertEvent) (string, bool) {
+// finish clears inFlight and commits notified/cooldown state ONLY when delivery succeeded.
+func (n *telegramNotifier) finish(ev alertEvent, ok bool) {
 	now := ev.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -99,28 +165,50 @@ func (n *telegramNotifier) prepare(host string, ev alertEvent) (string, bool) {
 	key := ev.Alert.Key
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	delete(n.inFlight, key)
+	if !ok {
+		return
+	}
+	if ev.Raised {
+		n.lastRaise[key] = now
+		n.notified[key] = true
+	} else {
+		n.lastClear[key] = now
+		n.notified[key] = false
+	}
+}
 
+// prepare checks cooldown/notified rules and returns the formatted message without committing state.
+// State is committed via finish(ev, true) only after delivery succeeds.
+func (n *telegramNotifier) prepare(host string, ev alertEvent) (string, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.canSendLocked(host, ev)
+}
+
+func (n *telegramNotifier) canSendLocked(host string, ev alertEvent) (string, bool) {
+	now := ev.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	key := ev.Alert.Key
+	if n.inFlight[key] {
+		return "", false
+	}
 	if ev.Raised {
 		if last, ok := n.lastRaise[key]; ok && now.Sub(last) < n.cooldown {
 			return "", false
 		}
-		n.lastRaise[key] = now
-		n.notified[key] = true
 		return formatTelegramAlert(host, ev), true
 	}
 
-	// Recovery notification: only for operational alerts that previously fired a raise notification.
-	if !n.notified[key] {
-		return "", false
-	}
-	n.notified[key] = false
-	if !notifyRecoveryKind(ev.Alert.Kind) {
+	// Recovery notification: only for operational alerts that previously delivered a raise notification.
+	if !n.notified[key] || !notifyRecoveryKind(ev.Alert.Kind) {
 		return "", false
 	}
 	if last, ok := n.lastClear[key]; ok && now.Sub(last) < n.cooldown {
 		return "", false
 	}
-	n.lastClear[key] = now
 	return formatTelegramAlert(host, ev), true
 }
 
@@ -193,32 +281,70 @@ func formatShortDur(d time.Duration) string {
 	return fmt.Sprintf("%dh %dm", h, m)
 }
 
+func (s *Server) snapshotTGConfig() tgConfigSnap {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	return tgConfigSnap{
+		Enabled: s.cfg.TGEnabled,
+		Token:   s.cfg.TGBotToken,
+		ChatID:  s.cfg.TGChatID,
+		Exit:    s.cfg.TGExit,
+		Title:   s.cfg.Title,
+	}
+}
+
 // onAlertChange is wired into alerts.onChange so every panel alert transition triggers Telegram
 // notifications when enabled.
 func (s *Server) onAlertChange(ev alertEvent) {
-	cfg := s.conf()
-	if !cfg.TGEnabled || cfg.TGBotToken == "" || cfg.TGChatID == "" || s.tg == nil {
+	snap := s.snapshotTGConfig()
+	if !snap.Enabled || snap.Token == "" || snap.ChatID == "" || s.tg == nil {
 		return
 	}
 	host := s.hostCached(ev.Now).Name
 	if host == "" {
-		host = cfg.Title
+		host = snap.Title
 	}
 	s.tg.handle(host, ev)
 }
 
-// sendTelegramWithSavedConfig delivers TEXT using the current saved panel.conf Telegram settings.
+// sendTelegramWithSavedConfig delivers TEXT using a lock-safe snapshot of the saved panel.conf Telegram settings.
 func (s *Server) sendTelegramWithSavedConfig(ctx context.Context, text string) (string, error) {
-	cfg := s.conf()
-	if !cfg.TGEnabled || cfg.TGBotToken == "" || cfg.TGChatID == "" {
+	snap := s.snapshotTGConfig()
+	if !snap.Enabled || snap.Token == "" || snap.ChatID == "" {
 		return "", errors.New("Telegram notifications are not configured")
 	}
-	return s.deliverTelegram(ctx, cfg.TGBotToken, cfg.TGChatID, cfg.TGExit, text)
+	return s.deliverTelegram(ctx, snap.Token, snap.ChatID, snap.Exit, text)
+}
+
+// callTelegramExit runs a single Scepter telegram.send attempt with a bounded per-attempt timeout so a
+// hung Exit never blocks subsequent routes, Exits, or the direct HTTPS fallback.
+func (s *Server) callTelegramExit(ctx context.Context, via, token, chatID, text string) (string, error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, tgAttemptTimeout)
+	defer cancel()
+	type res struct {
+		refused string
+		err     error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		_, refused, err := s.be.KharejCall(via, "telegram.send", map[string]any{
+			"token":   token,
+			"chat_id": chatID,
+			"text":    text,
+		})
+		ch <- res{refused: refused, err: err}
+	}()
+	select {
+	case r := <-ch:
+		return r.refused, r.err
+	case <-attemptCtx.Done():
+		return "", attemptCtx.Err()
+	}
 }
 
 // deliverTelegram implements Iran-aware delivery:
-// 1. Unless exitPref == "direct", tries relaying over Scepter through a live paired Exit server
-//    (preferring exitPref if set, then any other online paired Exit server).
+// 1. Unless exitPref == "direct", tries relaying over Scepter through live paired Exit servers
+//    (preferring exitPref if set, iterating all routes in k.Via with active tunnels first).
 // 2. Falls back to direct HTTPS POST to api.telegram.org if no paired Exit succeeds or none is available.
 func (s *Server) deliverTelegram(ctx context.Context, token, chatID, exitPref, text string) (string, error) {
 	if !wat.ValidTelegramToken(token) {
@@ -231,24 +357,30 @@ func (s *Server) deliverTelegram(ctx context.Context, token, chatID, exitPref, t
 	var relayErrs []string
 
 	if exitPref != "direct" {
+		activeTun := map[string]bool{}
+		for _, t := range s.be.Tunnels() {
+			if t.Active {
+				activeTun[t.Name] = true
+			}
+		}
 		exits := s.orderedTelegramExits(exitPref)
 		for _, k := range exits {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
-			via := k.Via[0]
-			_, refused, err := s.be.KharejCall(via, "telegram.send", map[string]any{
-				"token":   token,
-				"chat_id": chatID,
-				"text":    text,
-			})
-			if err == nil && refused == "" {
-				return "exit:" + k.Host, nil
-			}
-			if err != nil {
-				relayErrs = append(relayErrs, k.Host+": "+redactToken(err.Error(), token))
-			} else {
-				relayErrs = append(relayErrs, k.Host+": "+redactToken(refused, token))
+			for _, via := range orderViaRoutes(k.Via, activeTun) {
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				refused, err := s.callTelegramExit(ctx, via, token, chatID, text)
+				if err == nil && refused == "" {
+					return "exit:" + k.Host, nil
+				}
+				if err != nil {
+					relayErrs = append(relayErrs, k.Host+"/"+via+": "+redactToken(err.Error(), token))
+				} else {
+					relayErrs = append(relayErrs, k.Host+"/"+via+": "+redactToken(refused, token))
+				}
 			}
 		}
 	}
@@ -265,6 +397,21 @@ func (s *Server) deliverTelegram(ctx context.Context, token, chatID, exitPref, t
 		}
 		return "", errors.New(directErr)
 	}
+}
+
+func orderViaRoutes(vias []string, active map[string]bool) []string {
+	if len(vias) <= 1 || len(active) == 0 {
+		return vias
+	}
+	var up, other []string
+	for _, v := range vias {
+		if active[v] {
+			up = append(up, v)
+		} else {
+			other = append(other, v)
+		}
+	}
+	return append(up, other...)
 }
 
 func (s *Server) orderedTelegramExits(preferred string) []Kharej {
@@ -290,7 +437,7 @@ func redactToken(s, token string) string {
 	return strings.ReplaceAll(s, token, "[redacted]")
 }
 
-func (s *Server) telegramSettingsView(cfg *Config) map[string]any {
+func (s *Server) telegramSettingsView(snap tgConfigSnap) map[string]any {
 	exits := []string{}
 	for _, k := range s.kharejSnap() {
 		if k.Host != "" {
@@ -298,20 +445,31 @@ func (s *Server) telegramSettingsView(cfg *Config) map[string]any {
 		}
 	}
 	return map[string]any{
-		"enabled":      cfg.TGEnabled,
-		"has_token":    cfg.TGBotToken != "",
-		"token_masked": wat.MaskTelegramToken(cfg.TGBotToken),
-		"chat_id":      cfg.TGChatID,
-		"exit":         cfg.TGExit,
+		"enabled":      snap.Enabled,
+		"has_token":    snap.Token != "",
+		"token_masked": wat.MaskTelegramToken(snap.Token),
+		"chat_id":      snap.ChatID,
+		"exit":         snap.Exit,
 		"exits":        exits,
 	}
 }
 
-func validTelegramExit(exit string) bool {
+// ValidTelegramExit validates the optional preferred Exit host or routing mode ("", "auto", "direct").
+// Rejects control characters, whitespace, and path separators so panel.conf lines can never be injected.
+func ValidTelegramExit(exit string) bool {
 	if exit == "" || exit == "auto" || exit == "direct" {
 		return true
 	}
-	return len(exit) <= 128 && !strings.ContainsAny(exit, " \t\r\n/\\")
+	if len(exit) > 128 {
+		return false
+	}
+	for i := 0; i < len(exit); i++ {
+		c := exit[i]
+		if c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 // apiSettingsTelegram updates Telegram notification settings in panel.conf (0600).
@@ -334,7 +492,7 @@ func (s *Server) apiSettingsTelegram(c *call) {
 	if in.Exit == "auto" {
 		in.Exit = ""
 	}
-	if !validTelegramExit(in.Exit) {
+	if !ValidTelegramExit(in.Exit) {
 		c.fail(http.StatusBadRequest, "Invalid exit server selection.")
 		return
 	}
@@ -369,7 +527,13 @@ func (s *Server) apiSettingsTelegram(c *call) {
 	if err != nil {
 		s.cfg.TGEnabled, s.cfg.TGBotToken, s.cfg.TGChatID, s.cfg.TGExit = oldEnabled, oldToken, oldChat, oldExit
 	}
-	view := s.telegramSettingsView(s.cfg)
+	snap := tgConfigSnap{
+		Enabled: s.cfg.TGEnabled,
+		Token:   s.cfg.TGBotToken,
+		ChatID:  s.cfg.TGChatID,
+		Exit:    s.cfg.TGExit,
+		Title:   s.cfg.Title,
+	}
 	s.cfgMu.Unlock()
 
 	s.audit(c, "telegram settings", "", errText(err))
@@ -377,7 +541,7 @@ func (s *Server) apiSettingsTelegram(c *call) {
 		c.fail(http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.ok(map[string]any{"ok": true, "telegram": view})
+	c.ok(map[string]any{"ok": true, "telegram": s.telegramSettingsView(snap)})
 }
 
 // apiSettingsTelegramTest sends a test Telegram message and reports whether it succeeded and via which path.
@@ -391,18 +555,22 @@ func (s *Server) apiSettingsTelegramTest(c *call) {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
 	}
-	cfg := s.conf()
+	snap := s.snapshotTGConfig()
 	token := strings.TrimSpace(in.BotToken)
 	if token == "" {
-		token = cfg.TGBotToken
+		token = snap.Token
 	}
 	chatID := strings.TrimSpace(in.ChatID)
 	if chatID == "" {
-		chatID = cfg.TGChatID
+		chatID = snap.ChatID
 	}
 	exitPref := strings.TrimSpace(in.Exit)
 	if exitPref == "" {
-		exitPref = cfg.TGExit
+		exitPref = snap.Exit
+	}
+	if !ValidTelegramExit(exitPref) {
+		c.fail(http.StatusBadRequest, "Invalid exit server selection.")
+		return
 	}
 	if token == "" || chatID == "" {
 		c.fail(http.StatusBadRequest, "Configure a bot token and chat ID first.")
@@ -418,7 +586,7 @@ func (s *Server) apiSettingsTelegramTest(c *call) {
 	}
 	host := s.be.Host().Name
 	if host == "" {
-		host = cfg.Title
+		host = snap.Title
 	}
 	text := fmt.Sprintf("🔔 Test alert — %s\nTelegram notifications are configured and working.\n%s",
 		host, time.Now().UTC().Format("2006-01-02 15:04:05 UTC"))

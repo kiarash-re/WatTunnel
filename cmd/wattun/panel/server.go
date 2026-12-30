@@ -140,6 +140,7 @@ func RunContext(ctx context.Context, file string, be Backend) error {
 		return fmt.Errorf("certificate: %w", err)
 	}
 	s := New(cfg, be, dataDir)
+	defer s.tg.stop()
 	if err := s.certs.load(cfg.CertFile, cfg.KeyFile); err != nil {
 		if cfg.CertKind == "self" {
 			return fmt.Errorf("certificate: %w", err)

@@ -588,6 +588,10 @@ func panelTelegram(args []string) bool {
 			if setExit == "auto" {
 				setExit = ""
 			}
+			if !panel.ValidTelegramExit(setExit) {
+				Err("Invalid --exit value (must be auto, direct, or a valid exit host without spaces or control characters).")
+				return false
+			}
 			cfg.TGExit = setExit
 		}
 		if enableFlag {
@@ -681,9 +685,9 @@ func sendTelegramCLI(cfg *panel.Config, text string) (string, error) {
 				return "exit:" + h, nil
 			}
 			if err != nil {
-				relayErrs = append(relayErrs, via+": "+err.Error())
+				relayErrs = append(relayErrs, via+": "+strings.ReplaceAll(err.Error(), cfg.TGBotToken, "[redacted]"))
 			} else {
-				relayErrs = append(relayErrs, via+": "+refused)
+				relayErrs = append(relayErrs, via+": "+strings.ReplaceAll(refused, cfg.TGBotToken, "[redacted]"))
 			}
 		}
 	}
@@ -691,9 +695,11 @@ func sendTelegramCLI(cfg *panel.Config, text string) (string, error) {
 	defer cancel()
 	if err := wat.SendTelegramDirect(ctx, cfg.TGBotToken, cfg.TGChatID, text); err == nil {
 		return "direct", nil
-	} else if len(relayErrs) > 0 {
-		return "", fmt.Errorf("exit relay failed (%s); direct failed (%v)", strings.Join(relayErrs, "; "), err)
 	} else {
-		return "", err
+		directErr := strings.ReplaceAll(err.Error(), cfg.TGBotToken, "[redacted]")
+		if len(relayErrs) > 0 {
+			return "", fmt.Errorf("exit relay failed (%s); direct failed (%s)", strings.Join(relayErrs, "; "), directErr)
+		}
+		return "", fmt.Errorf("%s", directErr)
 	}
 }
