@@ -1,6 +1,6 @@
 // Tunnels: cards that do everything, the page of one tunnel, and every action on a tunnel or its ports.
 import {h,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,rate,mb,bytes,dur,when,ago,toast,modal,nowS} from './ui.js';
-import {S,entryID,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs} from './store.js';
+import {S,entryID,switchEntry,fleetRows,exitLabel,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs} from './store.js';
 import {liveCard,mini,ribbonOf,unit,bootView,wdOf} from './live.js';
 import {runSpeed,runTune,askTest,tool,jobsCard,tokenBox,useCarrier,lastResults} from './jobs.js';
 import {newTunnel} from './wizard.js';
@@ -78,11 +78,66 @@ function tcard(t){const n=t.name,big=h('div.big.n'),up=h('span.n'),us=h('b.n'),l
    h('div.pcs',null,ps.slice(0,3).map(p=>chip(p,t)),ps.length>3&&tip(h('button.pc.m',{type:'button',onclick:open},'+'+(ps.length-3)),()=>tb('More ports',null,ps.slice(3,11).map(p=>({l:p.here+(p.exit!==p.here?' → '+p.exit:''),v:p.u?bytes(p.u.down+p.u.up):''})),ps.length>11?'and '+(ps.length-11)+' more':'')),h('button.pc.ad',{type:'button','aria-label':'Add a port to '+n,onclick:()=>addPort(t)},ico('plus'),'Port')),
    q.map(p=>quota(p,t)),blockedOf(n)&&h('div.note.warn',null,ico('warn'),h('p',null,'The exit server refuses port '+blockedOf(n)+'.'),btn('Allow','',()=>allowPorts(t))),h('div.sp1'),iran(t)&&three(t),
    h('div.tcf',null,t.active||S.busy[n]?[btn('Restart','',()=>unit(n,'restart'),'restart'),btn('Stop','',()=>unit(n,'stop'),'stop')]:btn('Start','pri',()=>unit(n,'start'),'play'),btn('Details','',open)),bootView(n))}
+/* ================= all entries tunnels ================= */
+const entryCityOf=(e,host)=>exitLabel(host)||e.geo?.[host]?.city||cityOf(host)||'';
+const entryKhOf=(e,t)=>{const a=e.kharej||[];return a.find(k=>(k.via||[]).includes(t.name))||a.find(k=>t.peer&&(k.host===t.peer||t.peer.startsWith(k.host+':')))};
+const entryPlaceOf=(e,t)=>{const k=entryKhOf(e,t),host=k?k.host:t.peer;return entryCityOf(e,host)||host||(t.role==='Kharej'?'entry server':'exit server')};
+const entryBlockedOf=(e,n)=>{for(const k of e.kharej||[])if(k.blocked&&k.blocked[n])return k.blocked[n];return ''};
+function entryStatusOf(e,t,r){
+  if(!e.online)return['off','Offline'];
+  if(!t.active)return t.enabled?['down','Down']:['off','Stopped'];
+  if(!r)return['off','Checking'];
+  if(r.metrics&&!r.alive)return['down','No link'];
+  if(entryBlockedOf(e,t.name))return['slow','Ports refused'];
+  if(r.loss>=5)return['slow','Lossy'];
+  return['up','Up']}
+function entryTunnelsCard(e){
+  const T=e.tunnels||[],speed=h('span.n.mut'),openEntry=()=>switchEntry(e.id,'tunnels');
+  live(()=>{
+    if(!e.online){speed.textContent=e.seen?'Last seen '+when(e.seen):'–';return}
+    const rows=fleetRows(e),dn=rows.reduce((s,r)=>s+(r.down||0),0),up=rows.reduce((s,r)=>s+(r.up||0),0);
+    speed.textContent='↓ '+rate(dn)+' · ↑ '+rate(up)+' MB/s'});
+  let body;
+  if(!T.length){
+    body=h('div.kv',null,h('span.mut',null,e.online?'No tunnels on this entry yet.':'Entry is unreachable.'),e.online&&btn('New tunnel','',()=>newTunnel({entry:e.id}),'plus'));
+  }else{
+    const rows=h('div.rows',null,h('div.tr.hd',null,h('span',null,'Name'),h('span',null,'Status'),h('span.o1',null,'Exit'),h('span.r',null,'Download'),h('span.r.hs',null,'Upload'),h('span.r.hs',null,'Conns'),h('span.r.hs',null,'Latency'),h('span.r.hs.o1',null,'Loss'),h('span')));
+    T.forEach((t,i)=>{
+      const n=t.name,ps=t.ports||[],openT=()=>switchEntry(e.id,'tunnels/'+n);
+      const st=h('span'),d=h('span.r.n'),u=h('span.r.n.mut.hs'),cn=h('span.r.n.hs'),la=h('span.r.n.hs'),lo=h('span.r.n.hs.o1');
+      live(()=>{
+        const l=e.online?fleetRows(e).find(x=>x.name===n):null,[cls,txt]=entryStatusOf(e,t,l),sk=cls+':'+txt;
+        if(st.dataset.s!==sk){st.dataset.s=sk;st.replaceChildren(pillOf(cls,txt))}
+        const ok=!!(l&&l.metrics&&l.alive);
+        d.textContent=ok?rate(l.down)+' MB/s':'–';u.textContent=ok?rate(l.up)+' MB/s':'–';
+        cn.textContent=ok?l.conns:'–';la.textContent=ok&&l.rtt?l.rtt.toFixed(0)+' ms':'–';
+        lo.textContent=ok?(l.loss||0).toFixed(1)+' %':'–'});
+      rows.append(h('div.tr',{css:{'--w':i,cursor:'pointer'},onclick:ev=>{if(!ev.target.closest('button'))openT()}},
+        h('button.nm',{type:'button',onclick:openT},h('b',null,n),h('span',null,carName(t)+' · '+ps.length+(ps.length===1?' port':' ports'))),
+        st,h('span.o1.mut',null,entryPlaceOf(e,t)),d,u,cn,la,lo,h('div.ra',null,btn('Open','',openT))))});
+    body=rows}
+  const sub=e.id?(e.host&&e.host.ip)||'Entry':'Primary'+(e.host&&e.host.ip?' · '+e.host.ip:'');
+  const right=h('div.lrt',null,(T.length||!e.online)&&speed,e.online&&T.length>0&&btn('New tunnel','',()=>newTunnel({entry:e.id}),'plus'),h('button.lk',{type:'button',onclick:openEntry},'Open entry'));
+  return card('c12',[e.label,pillOf(e.online?'up':'down',e.online?'Online':'Unreachable'),small(sub)],right,body)}
+function allTunnelsPage(){
+  const E=S.ov.entries||[],total=E.reduce((s,e)=>s+(e.tunnels||[]).length,0);
+  const ekey=e=>[e.online,e.label,e.host&&e.host.ip,e.online?0:e.seen,(e.tunnels||[]).map(t=>[t.name,t.active,t.enabled,t.carrier,t.reverse,t.peer,(t.ports||[]).length,entryPlaceOf(e,t),entryBlockedOf(e,t.name)])];
+  const hdr=part('ft-head',[E.length,total,E.map(e=>e.online)],()=>{
+    const sumEl=h('span');
+    live(()=>{
+      let up=0;
+      for(const e of S.ov&&S.ov.entries||[]){
+        if(!e.online)continue;
+        const m=new Map(fleetRows(e).map(r=>[r.name,r]));
+        for(const t of e.tunnels||[]){const r=m.get(t.name);if(t.active&&r&&(!r.metrics||r.alive))up++}}
+      sumEl.textContent='Total '+total+(total===1?' tunnel':' tunnels')+' across '+E.length+(E.length===1?' entry':' entries')+' · '+up+' up'});
+    return head('Tunnels',sumEl,btn('New tunnel','pri',()=>newTunnel(),'plus'))});
+  return[hdr,h('div.grid',null,E.map(e=>part('ft-'+(e.id||'_'),ekey(e),()=>entryTunnelsCard(e))))]}
 /* ================= the list ================= */
 let find='';
 /* what a tunnel's card is made of; everything else on it moves in place */
 const wkey=n=>{const w=wdOf(n)||{};return[w.outages,w.ongoing_since]},tkey=t=>[statusOf(t),blockedOf(t.name),t.active,t.carrier,t.reverse,t.peer,t.ports,t.paired,t.uptime?1:0,placeOf(t),hereName(),wkey(t.name),portsOf(t).filter(p=>p.u&&p.u.quota_limit).map(p=>[p.here,Math.round(p.u.quota_used/p.u.quota_limit*50),p.u.exceeded])];
-export function tunnelsPage(a,b){if(entryID&&!S.ov.online)return[head('Tunnels',S.ov.label+' is unreachable. Waiting to reconnect.')];const t=a&&tun(a);if(t)return tunnelPage(t,b);const T=tunnels(),up=T.filter(isUp).length,down=T.filter(x=>statusOf(x)[0]==='down').length,off=T.filter(x=>statusOf(x)[1]==='Stopped').length,wait=T.some(x=>statusOf(x)[1]==='Checking'),slow=Math.floor(Date.now()/300000);
+export function tunnelsPage(a,b){if(entryID&&!S.ov.online)return[head('Tunnels',S.ov.label+' is unreachable. Waiting to reconnect.')];const t=a&&tun(a);if(t)return tunnelPage(t,b);if(!a&&S.ov.entries&&S.fleetScope!==false&&!entryID)return allTunnelsPage();const T=tunnels(),up=T.filter(isUp).length,down=T.filter(x=>statusOf(x)[0]==='down').length,off=T.filter(x=>statusOf(x)[1]==='Stopped').length,wait=T.some(x=>statusOf(x)[1]==='Checking'),slow=Math.floor(Date.now()/300000);
   const flt=()=>$$('.tcard').forEach(c=>{c.hidden=!!find&&!c.dataset.n.includes(find)}),f=h('input.in.find',{type:'search',value:find,placeholder:'Find a tunnel or port','aria-label':'Find a tunnel or port',oninput:e=>{find=e.target.value.toLowerCase().trim();flt()}});requestAnimationFrame(flt);
   if(!T.length)return[head('Tunnels','None on this server yet.'),empty()];
   return[head('Tunnels',wait?'Asking the tunnels how they are':up+' of '+T.length+' up'+(down?', '+down+' down':'')+(off?', '+off+' stopped':''),T.length>3&&f,btn('New tunnel','pri',()=>newTunnel(),'plus'),ib('more','All tunnels',e=>bulkMenu(e.currentTarget))),h('div.tg',null,T.map(t=>part('t-'+t.name,[tkey(t),slow],()=>tcard(t))),part('t:jobs',1,()=>jobsCard('tgj',null,7)))]}
