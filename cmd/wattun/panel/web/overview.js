@@ -1,6 +1,6 @@
 // The Overview: what runs now, where it goes, what needs doing.
 import {h,ico,btn,ib,spin,sum,card,small,head,bar,flaps,part,live,onLeave,tip,tb,spl,bytes,bytesParts,rate,dur,ago,when,pickOne,nowS,nowD} from './ui.js';
-import {S,tunnels,tun,statusOf,isUp,cityOf,hereName,latest,newer,reconnecting,loadTests,testsOf,usual,portsOf,running,onJobs,jobTunnel,get} from './store.js';
+import {S,entryID,tunnels,tun,statusOf,isUp,cityOf,hereName,latest,newer,reconnecting,loadTests,testsOf,usual,portsOf,running,onJobs,jobTunnel,get} from './store.js';
 import {runs} from './charts.js';
 import {bars} from './plot.js';
 import {liveCard,spark,latCard,upCard,unit} from './live.js';
@@ -10,6 +10,7 @@ import {mapCard,viaOf,hostRate} from './map.js';
 import {newTunnel,addServer} from './wizard.js';
 import {needCard,needs} from './activity.js';
 import {pairCard,hostBars} from './servers.js';
+import {allOverview} from './entries.js';
 import {go} from './app.js';
 const names=a=>a.length<3?a.join(' and '):a.slice(0,2).join(', ')+' and '+(a.length-2)+' more';
 function rows(){const r=h('div.rows',null,h('div.tr.hd',null,h('span',null,'Name'),h('span',null,'Status'),h('span.o1',null,'Last 2 min'),h('span.r',null,'Download'),h('span.r.hs',null,'Upload'),h('span.r.hs',null,'Conns'),h('span.r.hs',null,'Latency'),h('span.r.hs.o1',null,'Loss'),h('span')));
@@ -37,9 +38,12 @@ const topPorts=()=>tunnels().flatMap(t=>portsOf(t).filter(p=>p.u).map(p=>[t.name
 function exitCard(cls){const K=S.ov.kharej;if(!K.length)return card(cls,'Exit server',null,h('p.mut.pe',null,'No exit server is paired. Pair one and this panel makes, updates and backs up both ends.'),h('div.wb.end',null,btn('Add a server','pri',addServer,'plus')));
   const k=K[0],re=reconnecting(k);if(K.length===1)return card(cls,'Exit server',h('span.pill.'+(k.online?'up':re?'slow':'down'),null,h('i'),k.online?'Online':re?'Reconnecting':'Unreachable'),flaps(cityOf(k.host)||k.host),h('p.mut.sm13.mb',null,h('span.m',null,k.host),k.version&&' · version '+k.version),k.online&&k.res?hostBars(()=>((S.ov.kharej.find(x=>x.host===k.host)||{}).res)):h('p.mut.sm13',null,re?'The management channel comes back by itself; tunnels keep forwarding.':k.error||'No answer.'),h('div.wb.end',null,btn('Open','',()=>go('servers')),btn('Add a server','',addServer)));
   return card(cls,['Exit servers',small(K.filter(x=>x.online).length+' of '+K.length+' online')],btn('Add','',addServer,'plus'),h('div.xs',null,K.slice(0,5).map((x,i)=>{const v=h('span.n.mut'),r=reconnecting(x);live(()=>v.textContent=x.online?rate(hostRate(x))+' MB/s':r?'reconnecting':'unreachable');return h('button.xr',{type:'button',css:{'--w':i},onclick:()=>go('servers')},h('i.d',{css:{color:x.online?'var(--green)':r?'var(--orange)':'var(--red)'}}),h('span',null,h('b',null,cityOf(x.host)||x.host),h('em',null,viaOf(x).length+(viaOf(x).length===1?' tunnel':' tunnels')+(x.version?', '+x.version:''))),x.online&&viaOf(x).length?spark(viaOf(x).map(t=>t.name),'var(--mut)'):h('span'),v)})),K.length>5&&btn('All '+K.length,'mt',()=>go('servers')))}
-function hereCard(cls){const o=S.ov.host,L=latest(),bk=h('span.n',null,'–');get('backups').then(j=>{const b=j&&j.backups&&j.backups[0];bk.textContent=b?when(b.t):'never'});const up=h('span.n');live(()=>up.textContent='up '+dur(S.ov.host.uptime_s));
-  return card(cls,'This server',up,flaps(hereName()),hostBars(()=>S.ov.host),h('div.mt',null,h('div.kv',null,h('span',null,'Version'),h('span.n',null,o.version+(L&&newer(L,o.version)?', '+L+' is out':', newest'))),h('div.kv',null,h('span',null,'Last backup'),bk),h('div.kv',null,h('span',null,'Two-step sign-in'),S.ov.twofa?h('span',null,'on'):btn('Turn on','',()=>go('settings/account')))))}
-export function overviewPage(){const T=tunnels(),kh=S.ov.host.role==='kharej';
+function hereCard(cls){const o=S.ov.host,L=latest(),bk=h('span.n',null,'–');if(!entryID)get('backups').then(j=>{const b=j&&j.backups&&j.backups[0];bk.textContent=b?when(b.t):'never'});const up=h('span.n');live(()=>up.textContent='up '+dur(S.ov.host.uptime_s));
+  return card(cls,'This server',up,flaps(hereName()),hostBars(()=>S.ov.host),h('div.mt',null,h('div.kv',null,h('span',null,'Version'),h('span.n',null,o.version+(L&&newer(L,o.version)?', '+L+' is out':', newest'))),!entryID&&h('div.kv',null,h('span',null,'Last backup'),bk),h('div.kv',null,h('span',null,entryID?'Primary two-step sign-in':'Two-step sign-in'),S.ov.twofa?h('span',null,'on'):btn('Turn on','',()=>go('settings/account')))))}
+export function overviewPage(view){
+  if(S.ov.entries&&view!=='entry')return allOverview();
+  if(entryID&&!S.ov.online)return [head('Overview',S.ov.label+' is unreachable. Waiting to reconnect.')];
+  const T=tunnels(),kh=S.ov.host.role==='kharej';
   if(!T.length)return[head('Overview',kh?'This is an exit server. Its tunnels are made from the entry server.':'Nothing runs here yet.'),h('div.grid',null,kh?pairCard('c8'):h('div.c8.stack',null,empty()),h('div.c4.stack',null,hereCard(''),needCard('')))];
   const by=c=>T.filter(t=>statusOf(t)[0]===c),dn=by('down'),off=T.filter(t=>!t.active&&!t.enabled),bz=T.filter(t=>S.busy[t.name]),first=dn[0],w=first&&(S.ov.watchdog||[]).find(x=>x.name===first.name);
   const say=dn.length?[h('b.badt',null,names(dn.map(t=>t.name))),dn.length===1?' has no link'+(w&&w.ongoing_since?' for '+dur(nowS()-w.ongoing_since):'')+'.':' have no link.',T.length>dn.length&&' Everything else is working.']:bz.length?names(bz.map(t=>t.name))+(bz.length>1?' are':' is')+' starting.':off.length?names(off.map(t=>t.name))+(off.length>1?' are':' is')+' stopped. Everything else is working.':T.length===1?T[0].name+' is working.':'All '+T.length+' tunnels are working.';

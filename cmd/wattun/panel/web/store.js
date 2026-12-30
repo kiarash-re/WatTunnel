@@ -2,10 +2,34 @@
 import {$,sum,toast,ask,tickLive,store,syncClock} from './ui.js';
 export const S={me:null,ov:null,ovSeq:0,live:{},hist:{},t:0,on:false,es:null,busy:{},jobs:[],job:{},jobsAt:0,lastTest:null,hosts:{}};
 export const enc=encodeURIComponent;
+// A change of Entry starts a fresh document. Identical tunnel names, job
+// ids, cached charts and even pending dialogs stay on their own Entry.
+export const entryID=new URLSearchParams(globalThis.location?.search||'').get('entry')||'';
+export const entryHeaders=(path,id=entryID)=>id&&!/^(?:login|2fa|logout|logout-all|me|overview|entries|settings)(?:$|[/?])/.test(path)?{'X-Entry':id}:{};
+export function switchEntry(id,page='tunnels'){
+  location.assign(location.pathname+(id?'?entry='+enc(id):'')+'#'+page.split('/').map(enc).join('/'))}
+export function selectOverview(j,id){
+  if(!id)return j;
+  const v=(j.entries||[]).find(e=>e.id===id);
+  if(!v)return null;
+  return {...j,...v,tunnels:v.tunnels||[],kharej:v.kharej||[],watchdog:v.watchdog||[],alerts:v.alerts||[],twofa:j.twofa}}
+export const fleetRows=e=>e&&S.fleetLive?.[e.id]||[];
+export function fleetTotals(entries,live){
+  const total={down:0,up:0,conns:0,count:0,upCount:0};
+  for(const e of entries){
+    const rows=new Map((live[e.id]||[]).map(r=>[r.name,r]));
+    for(const t of e.tunnels||[]){
+      total.count++;
+      const r=rows.get(t.name);
+      if(!e.online||!r)continue;
+      total.down+=r.down;total.up+=r.up;total.conns+=r.conns;
+      if(t.active&&(!r.metrics||r.alive))total.upCount++}}
+  return total}
+
 /* what other modules hand in, so that this one needs none of them */
 export const hooks={signedOut(){},overview(){},live(){},jobs(){},openJob(){},hosts(){}};
 export async function api(path,o={}){
-  const q={method:o.method||'GET',headers:{'X-Requested-With':'panel'},credentials:'same-origin',cache:'no-store'};
+  const q={method:o.method||'GET',headers:{'X-Requested-With':'panel',...entryHeaders(path)},credentials:'same-origin',cache:'no-store'};
   if(o.body!==undefined){q.headers['Content-Type']='application/json';q.body=JSON.stringify(o.body)}
   /* an answer that never comes must not hold up the pages; an exit server may take minutes */
   if(q.method==='GET'&&!path.startsWith('kharej/'))q.signal=AbortSignal.timeout(30000);
@@ -31,7 +55,7 @@ export function saveBlob(b,name){const a=document.createElement('a');a.href=URL.
 /* ---- overview: polled, and pushed by the stream when something changes ---- */
 let ovBusy=false,ovAgain=false;
 export async function loadOverview(){if(ovBusy){ovAgain=true;return}ovBusy=true;
-  try{const j=await get('overview');if(j){S.ov=j;S.ovSeq=j.seq||0;hooks.overview()}}finally{ovBusy=false;if(ovAgain){ovAgain=false;loadOverview()}}}
+  try{const j=await get('overview');if(j){S.ov=selectOverview(j,entryID);if(!S.ov){switchEntry('','servers');return}S.ovSeq=j.seq||0;hooks.overview()}}finally{ovBusy=false;if(ovAgain){ovAgain=false;loadOverview()}}}
 export const tunnels=()=>S.ov?S.ov.tunnels:[];
 export const tun=n=>tunnels().find(t=>t.name===n);
 /* a tunnel's colour is its place in the list; one that only lives in the history takes the next free colour */
@@ -55,7 +79,7 @@ export const latest=()=>S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(
 /* what the pairing lets this panel do on an exit server; one that does not say is not held back */
 const CAPS=['tunnel','create','manage','full'];export const may=(k,need)=>!CAPS.includes(k.caps)||CAPS.indexOf(k.caps)>=CAPS.indexOf(need);
 /* the servers with an older version that this panel can update */
-export const behind=()=>{const o=S.ov,L=o&&o.latest;return L?[o.host.version&&newer(L,o.host.version)&&'this server',...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
+export const behind=()=>{if(entryID)return [];const o=S.ov,L=o&&o.latest;return L?[o.host.version&&newer(L,o.host.version)&&'this server',...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
 /* ---- live: one sample a second, five minutes kept per tunnel ---- */
 const KEEP=320;
 export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hist[n]=S.hist[n]||[];a.seeded=true;const d=await get('tunnels/'+enc(n)+'/history'),t=tun(n);if(!Array.isArray(d)||d.length<2||d.some(x=>x.bytes_in===undefined))return; // an engine before 4.0.1 kept no byte totals
@@ -63,7 +87,15 @@ export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hi
   for(let i=1;i<d.length;i++){const dt=Math.max(1,d[i].t-d[i-1].t);let dn=(d[i].bytes_in-d[i-1].bytes_in)/dt,up=(d[i].bytes_out-d[i-1].bytes_out)/dt;if(dn<0||up<0)dn=up=0;if(t&&t.role==='Kharej')[dn,up]=[up,dn];
     out.push({t:d[i].t,d:dn,u:up,r:d[i].srtt_ms||0,l:0})}
   const first=a.length?a[0].t:Infinity;a.unshift(...out.filter(x=>x.t<first))}
-function sample(d){S.t=d.t;S.live={};d.tunnels.forEach(t=>{S.live[t.name]=t;const a=S.hist[t.name]=S.hist[t.name]||[];a.push({t:d.t,d:t.down,u:t.up,r:t.rtt,l:t.loss,c:t.conns});while(a.length>KEEP||a.length&&a[0].t<d.t-KEEP)a.shift()});
+export function sample(d){
+  if(S.ov?.entries){
+    S.fleetLive={...d.entries,'':d.tunnels};
+    S.total=fleetTotals(S.ov.entries,S.fleetLive);
+    const a=S.network||(S.network=[]);
+    if(a.length&&a.at(-1).t===d.t)a.pop();
+    a.push({t:d.t,...S.total});while(a.length>300)a.shift()}
+  if(entryID)d={...d,tunnels:d.entries?.[entryID]||[]};
+  S.t=d.t;S.live={};d.tunnels.forEach(t=>{S.live[t.name]=t;const a=S.hist[t.name]=S.hist[t.name]||[];a.push({t:d.t,d:t.down,u:t.up,r:t.rtt,l:t.loss,c:t.conns});while(a.length>KEEP||a.length&&a[0].t<d.t-KEEP)a.shift()});
   for(const n in S.hist)if(!S.live[n])delete S.hist[n]}
 /* series(names, key, n, step): n buckets of step seconds ending now; the gaps between samples are filled in */
 export function series(names,key,n,step){const out=new Array(n).fill(0),now=Math.floor((S.t||0)/step);
@@ -98,7 +130,7 @@ export const jobTunnel=j=>j.tunnel||(tunnels().find(t=>(' '+j.title+' ').include
 /* the running job of a tunnel, of one kind or of any */
 export const jobOf=(n,k)=>running().find(j=>jobTunnel(j)===n&&(!k||j.kind===k));
 export const lastJob=(n,k)=>S.jobs.find(j=>j.state!=='running'&&j.kind===k&&jobTunnel(j)===n);
-export function stopStore(){closeLive();clearTimeout(jt);S.me=null;S.ov=null;S.jobs=[];S.job={};S.jobsAt=0;S.hist={}}
+export function stopStore(){closeLive();clearTimeout(jt);S.me=null;S.ov=null;S.jobs=[];S.job={};S.jobsAt=0;S.hist={};S.network=[];S.total=null;S.fleetLive={}}
 /* ---- speed tests kept by the server, newest first ---- */
 export async function loadTests(){const j=await get('speedtests');if(j)S.tests=j.rows||[];return S.tests||[]}
 export const testsOf=n=>(S.tests||[]).filter(r=>(!n||r.name===n)&&(r.down||r.up));

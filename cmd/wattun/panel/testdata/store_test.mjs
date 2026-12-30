@@ -40,4 +40,51 @@ assert.ok(Math.abs(ui.nowS() - Date.now() / 1000) < 2, 'a slow answer moved the 
 const { rgb } = await import('./matrix.js');
 assert.equal(rgb('var(--fg)'), '23,23,26');
 assert.equal(rgb('var(--card)'), '255,255,255');
+// A tunnel name is local to one entry. The fleet can count both while the
+// selected panel still sees the original unqualified name and primary 2FA.
+const { entryHeaders, selectOverview, fleetTotals, sample } = await import('./store.js');
+const local = { id: '', label: 'Primary', online: true, host: { name: 'local' }, tunnels: [{ name: 'same', active: true }], kharej: [] };
+const peer = { ...local, id: 'north', label: 'North', host: { name: 'north' }, watchdog: [{ name: 'same', seen: 1, from: 1, uptime_pct: 99.5, outages: 1 }], alerts: [{ text: 'disk full' }] };
+const offline = { ...peer, id: 'south', online: false };
+const single = { host: local.host, twofa: true, tunnels: local.tunnels, kharej: [] };
+const all = { ...single, entries: [local, peer, offline], exits: [{host:'203.0.113.1', online:true, routes:[{entry:'',online:true,tunnels:['same']},{entry:'north',online:true,tunnels:['same']}]}] };
+assert.strictEqual(selectOverview(single, ''), single);
+assert.strictEqual(selectOverview(all, 'removed'), null);
+assert.equal(selectOverview(all, 'north').host.name, 'north');
+assert.equal(selectOverview(all, 'north').twofa, true);
+for (const path of ['jobs/123','tunnels/same/stop','new','kharej/host/delete','traffic.csv','bulk'])
+  assert.deepEqual(entryHeaders(path, 'north'), { 'X-Entry': 'north' });
+for (const path of ['me','overview','login','logout','settings/2fa/setup','entries/token'])
+  assert.deepEqual(entryHeaders(path, 'north'), {});
+assert.deepEqual(entryHeaders('tunnels/same/delete',''), {});
+const row = { name: 'same', alive: true, metrics: true, down: 15, up: 3, conns: 2 };
+const live = { '': [row], north: [{ ...row, down: 20 }], south: [{ ...row, down: 55 }] };
+assert.deepEqual(fleetTotals(all.entries, live), { down: 35, up: 6, conns: 4, count: 3, upCount: 2 });
+S.ov = all;
+sample({t: 100, tunnels: [row], entries: { north: live.north }});
+assert.equal(S.live.same.down, 15);
+assert.equal(S.total.down, 35);
+assert.equal((await import('./store.js')).entryID, '');
+globalThis.location = { search: '?entry=north', pathname: '/panel/' };
+const scoped = await import('./store.js?peer');
+scoped.S.ov = selectOverview(all, scoped.entryID);
+scoped.sample({t: 100, tunnels: [row], entries: { north: live.north }});
+assert.equal(scoped.S.live.same.down, 20);
+scoped.sample({t: 101, tunnels: [row]});
+assert.equal(scoped.S.live.same, undefined, 'stale peer sample fell back to primary');
+assert.equal(scoped.S.total.down, 15);
+
+// Load the real module graph (including the app's circular imports), and
+// build the views against the same lightweight document as the store.
+if (!globalThis.navigator) globalThis.navigator = {};
+globalThis.ResizeObserver = class { observe() {} };
+document.querySelector = el;
+globalThis.fetch = () => new Promise(() => {});
+const views = await import('./entries.js');
+S.ov = single;
+assert.equal(views.entryBar('tunnels'), null);
+S.ov = all;
+assert.ok(views.entryBar('tunnels'));
+assert.equal(views.allServers().length, 2);
+assert.equal(views.allOverview().length, 2);
 process.exit(0);

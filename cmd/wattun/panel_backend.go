@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -214,6 +215,9 @@ func buildScepterHostInfo(tun string) map[string]any {
 		"tunnel": tun, "wat_mem_mb": watMem, "wat_procs": watProcs, "daemon": activeSupervisor() != nil,
 		// 5.0.0: swap (-1 = none) and the default interface's byte counters (-1 = unknown), for the panel's history
 		"mem_mb": h.MemMB, "swap_pct": h.SwapPct, "swap_mb": h.SwapMB, "net_rx": h.NetRx, "net_tx": h.NetTx}
+	if hostID != "" {
+		info["host_id"] = fmt.Sprintf("%x", sha256.Sum256([]byte("wat-exit:"+hostID)))
+	}
 	if cpu >= 0 {
 		info["cpu_pct"] = cpu
 		info["wat_cpu_pct"] = watCPU
@@ -633,9 +637,11 @@ func askKharej(k *panel.Kharej, via string) error {
 			}
 			return -1
 		}
+		k.Identity, _ = m["host_id"].(string)
+		ip, _ := m["ip"].(string)
 		ip6, _ := m["ip6"].(string)
 		k.Res = &panel.Host{
-			IP6:   ip6,
+			IP: ip, IP6: ip6,
 			MemMB: f("mem_mb"), SwapPct: opt("swap_pct"), SwapMB: f("swap_mb"), NetRx: opt("net_rx"), NetTx: opt("net_tx"),
 			Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s")),
 			CPUPct: cpuPct, WatCPUPct: f("wat_cpu_pct"), WatMemMB: f("wat_mem_mb"), WatProcs: int(f("wat_procs")),

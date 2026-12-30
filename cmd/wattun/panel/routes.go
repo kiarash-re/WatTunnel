@@ -51,6 +51,10 @@ type route struct {
 
 // routes: pattern segments "*" match one path segment. Order matters only for overlapping patterns.
 var routes = []route{
+	{"POST", "entries/token", tierFull, 0, (*Server).apiEntryToken},
+	{"POST", "entries/add", tierFull, 0, (*Server).apiEntryAdd},
+	{"POST", "entries/revoke", tierFull, 0, (*Server).apiEntryRevoke},
+	{"POST", "entries/*/remove", tierFull, 0, (*Server).apiEntryRemove},
 	{"GET", "me", tierRead, 0, (*Server).apiMe},
 	{"GET", "overview", tierRead, 0, (*Server).apiOverviewR},
 	{"GET", "live", tierRead, 0, (*Server).apiLiveR},
@@ -198,6 +202,10 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request, path, ip strin
 			c.body = b
 		}
 		if rt.tier == tierFull && !s.reauth(c) {
+			return
+		}
+		if id := r.Header.Get("X-Entry"); id != "" {
+			s.proxyEntry(c, rt, path, id)
 			return
 		}
 		rt.h(s, c)
