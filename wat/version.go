@@ -1,4 +1,4 @@
 package wat
 
 // Version is shown by `wattun -version`; the bot compares it with the installed binaries.
-const Version = "5.0.2-custom.9"
+const Version = "5.0.2-custom.10"
