@@ -59,7 +59,7 @@ Usage: $SELF [command]
                         Bonded tunnels: every pool leg is tested. The exit server is never contacted except
                         through the tunnel itself. Linux only.
   reset-traffic NAME    zero the lifetime traffic counters the dashboard shows for a tunnel (restarts it)
-  boost [--status|--undo|--yes]  kernel speed boost (BBR, 64MB buffers, FQ)
+  boost [--status|--undo|--yes|--bbrv3]  kernel speed boost (BBR, 64MB buffers, FQ; --bbrv3 installs XanMod LTS)
   iran-firewall [on|off|status]  accept connections on the client ports only from Iranian addresses
   backup [dest.tar.gz]  backup all tunnel configs and keys to archive
   restore <archive.tar.gz> restore tunnel configs and keys from archive
