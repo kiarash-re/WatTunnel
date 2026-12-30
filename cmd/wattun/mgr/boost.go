@@ -20,7 +20,15 @@ const (
 	xanmodKeyURL       = "https://dl.xanmod.org/archive.key"
 	xanmodKeyringPath  = "/usr/share/keyrings/xanmod-archive-keyring.gpg"
 	xanmodRepoListPath = "/etc/apt/sources.list.d/xanmod-release.list"
-	xanmodRepoLine     = "deb [signed-by=/usr/share/keyrings/xanmod-archive-keyring.gpg] https://deb.xanmod.org releases main\n"
+)
+
+// secureBootState represents EFI Secure Boot verification state.
+type secureBootState int
+
+const (
+	sbDisabled secureBootState = iota
+	sbEnabled
+	sbUnknown
 )
 
 // boostEnv holds all host probes and side-effecting operations so every
@@ -36,6 +44,8 @@ type boostEnv struct {
 	runCmd      func(name string, args ...string) error
 	runShell    func(script string) error
 	writeFile   func(path string, data []byte, perm os.FileMode) error
+	chmodFile   func(path string, perm os.FileMode) error
+	renameFile  func(oldpath, newpath string) error
 	mkdirAll    func(path string, perm os.FileMode) error
 	removeFile  func(path string) error
 	isContainer func() bool
@@ -66,6 +76,8 @@ func liveBoostEnv() boostEnv {
 			return c.Run()
 		},
 		writeFile:   os.WriteFile,
+		chmodFile:   os.Chmod,
+		renameFile:  os.Rename,
 		mkdirAll:    os.MkdirAll,
 		removeFile:  os.Remove,
 		isContainer: isContainer,
@@ -78,7 +90,11 @@ func liveBoostEnv() boostEnv {
 	}
 }
 
-var bEnv = liveBoostEnv()
+var bEnv boostEnv
+
+func init() {
+	bEnv = liveBoostEnv()
+}
 
 func boostSysctl() string { return "/etc/sysctl.d/99-" + P.Prefix + "-boost.conf" }
 func boostOff() string    { return filepath.Join(P.Conf, ".boost-off") }
@@ -99,7 +115,9 @@ func boostCmd(args ...string) int {
 	switch a {
 	case "":
 		if NonInteractive {
-			boostApply()
+			if boostApply() != nil {
+				return 1
+			}
 		} else {
 			boostMenu()
 		}
@@ -108,12 +126,14 @@ func boostCmd(args ...string) int {
 	case "--undo", "-u", "undo":
 		boostUndo()
 	case "--yes", "-y", "apply":
-		boostApply()
+		if boostApply() != nil {
+			return 1
+		}
 	case "auto": // installer and update: strictly reboot-free, applies sysctl only
 		if !bEnv.fileExists(boostOff()) && !bEnv.isContainer() {
 			old := Stdout
 			Stdout = io.Discard
-			boostApply()
+			_ = boostApply()
 			Stdout = old
 		}
 	default:
@@ -138,8 +158,10 @@ func boostMenu() {
 			bbrv3Item.Desc = GRN + "BBRv3 active" + RST + GRY + " · already running on this kernel" + RST
 		case pf.Eligible:
 			extra := ""
-			if pf.SecureBoot {
+			if pf.SecureBoot == sbEnabled {
 				extra = " · " + YEL + "Secure Boot enabled" + RST + GRY
+			} else if pf.SecureBoot == sbUnknown {
+				extra = " · " + YEL + "Secure Boot unknown" + RST + GRY
 			}
 			bbrv3Item.Desc = GRN + "recommended" + RST + GRY + " · " + pf.Package + extra + " (requires reboot)" + RST
 		default:
@@ -162,7 +184,7 @@ func boostMenu() {
 		fmt.Fprintln(Stdout)
 		switch i {
 		case 0:
-			boostApply()
+			_ = boostApply()
 		case 1:
 			boostInstallBBRv3(false)
 		case 2:
@@ -286,16 +308,17 @@ type bbrv3PreflightResult struct {
 	AlreadyV3  bool
 	Virt       string
 	Arch       string
+	Codename   string
 	CPULevel   int
 	Package    string
-	SecureBoot bool
+	SecureBoot secureBootState
 	Reason     string
 }
 
 // classifyVirt determines whether the host can install and boot a custom kernel.
-// Bare metal ("none") and full VMs (kvm, qemu, vmware, xen, microsoft, oracle,
-// bochs, bhyve, amazon, etc.) are allowed; containers (lxc, openvz, docker,
-// podman, wsl, etc.) are cleanly rejected.
+// Explicit bare metal ("none") and full VMs (kvm, qemu, vmware, xen, microsoft,
+// oracle, bochs, bhyve, amazon, etc.) are allowed; containers (lxc, openvz,
+// docker, podman, wsl, etc.) and unknown/empty outputs are cleanly rejected.
 func classifyVirt(detectVirtOut string, hasContainerMarker bool) (allowed bool, kind string, reason string) {
 	v := strings.ToLower(strings.TrimSpace(detectVirtOut))
 	switch v {
@@ -310,8 +333,10 @@ func classifyVirt(detectVirtOut string, hasContainerMarker bool) (allowed bool, 
 		return false, v, fmt.Sprintf("container environment (%s) cannot install or boot a custom kernel", v)
 	}
 	switch v {
-	case "", "none":
+	case "none":
 		return true, "bare-metal", ""
+	case "":
+		return false, "unknown", "could not verify virtualization environment (systemd-detect-virt unavailable)"
 	case "kvm", "qemu", "vmware", "xen", "microsoft", "hyperv", "oracle",
 		"bochs", "bhyve", "amazon", "zvm", "uml", "parallels", "acrn", "qnx",
 		"apple", "sre", "google":
@@ -321,18 +346,184 @@ func classifyVirt(detectVirtOut string, hasContainerMarker bool) (allowed bool, 
 	}
 }
 
+// detectContainerMarker inspects common container/WSL files and procfs markers.
+// Returns the detected container kind or "" when none are found.
+func detectContainerMarker() string {
+	if bEnv.fileExists("/.dockerenv") {
+		return "docker"
+	}
+	if bEnv.fileExists("/run/.containerenv") {
+		return "podman"
+	}
+	if bEnv.fileExists("/proc/user_beancounters") || (bEnv.fileExists("/proc/vz") && !bEnv.fileExists("/proc/bc")) {
+		return "openvz"
+	}
+	if b, err := bEnv.readFile("/proc/sys/kernel/osrelease"); err == nil {
+		rel := strings.ToLower(string(b))
+		if strings.Contains(rel, "microsoft") || strings.Contains(rel, "wsl") {
+			return "wsl"
+		}
+	}
+	if b, err := bEnv.readFile("/proc/1/cgroup"); err == nil {
+		cg := strings.ToLower(string(b))
+		switch {
+		case strings.Contains(cg, "lxc"):
+			return "lxc"
+		case strings.Contains(cg, "docker"):
+			return "docker"
+		case strings.Contains(cg, "kubepods"):
+			return "container"
+		case strings.Contains(cg, "containerd"):
+			return "containerd"
+		}
+	}
+	if b, err := bEnv.readFile("/proc/1/environ"); err == nil {
+		for _, entry := range strings.Split(string(b), "\x00") {
+			if val, ok := strings.CutPrefix(entry, "container="); ok && val != "" {
+				return strings.ToLower(val)
+			}
+		}
+	}
+	return ""
+}
+
+// detectVirtFromDMI checks /sys/hypervisor/type and DMI product/vendor strings
+// for positive evidence of a full VM when systemd-detect-virt is unavailable.
+func detectVirtFromDMI() string {
+	if b, err := bEnv.readFile("/sys/hypervisor/type"); err == nil {
+		h := strings.ToLower(strings.TrimSpace(string(b)))
+		if h == "xen" {
+			return "xen"
+		}
+	}
+	var dmi strings.Builder
+	for _, p := range []string{"/sys/class/dmi/id/product_name", "/sys/class/dmi/id/sys_vendor"} {
+		if b, err := bEnv.readFile(p); err == nil {
+			dmi.WriteString(" ")
+			dmi.WriteString(strings.ToLower(string(b)))
+		}
+	}
+	s := dmi.String()
+	switch {
+	case strings.Contains(s, "kvm"):
+		return "kvm"
+	case strings.Contains(s, "qemu"):
+		return "qemu"
+	case strings.Contains(s, "vmware"):
+		return "vmware"
+	case strings.Contains(s, "virtualbox"), strings.Contains(s, "innotek"):
+		return "oracle"
+	case strings.Contains(s, "microsoft"), strings.Contains(s, "hyper-v"):
+		return "microsoft"
+	case strings.Contains(s, "xen"):
+		return "xen"
+	case strings.Contains(s, "amazon"), strings.Contains(s, "ec2"):
+		return "amazon"
+	case strings.Contains(s, "bochs"):
+		return "bochs"
+	case strings.Contains(s, "bhyve"):
+		return "bhyve"
+	case strings.Contains(s, "google"):
+		return "google"
+	case strings.Contains(s, "parallels"):
+		return "parallels"
+	}
+	return ""
+}
+
 func detectVirt() (allowed bool, kind string, reason string) {
-	hasMarker := bEnv.fileExists("/.dockerenv") || bEnv.fileExists("/run/.containerenv") || bEnv.fileExists("/proc/user_beancounters")
+	marker := detectContainerMarker()
 	if _, err := bEnv.lookPath("systemd-detect-virt"); err == nil {
+		isCont := marker != ""
 		if _, err := bEnv.cmdOutput("systemd-detect-virt", "--container", "-q"); err == nil {
-			hasMarker = true
+			isCont = true
 		}
 		// systemd-detect-virt exits 1 with stdout "none" on bare metal, so inspect output regardless of err.
 		out, _ := bEnv.cmdOutput("systemd-detect-virt")
-		return classifyVirt(string(out), hasMarker)
+		trimmed := strings.TrimSpace(string(out))
+		if trimmed != "" {
+			return classifyVirt(trimmed, isCont)
+		}
+		if isCont {
+			if marker == "" {
+				marker = "container"
+			}
+			return classifyVirt(marker, true)
+		}
 	}
-	return classifyVirt("", hasMarker)
+	if marker != "" {
+		return classifyVirt(marker, true)
+	}
+	if dmiVirt := detectVirtFromDMI(); dmiVirt != "" {
+		return classifyVirt(dmiVirt, false)
+	}
+	return classifyVirt("", false)
 }
+
+// ---- Debian/Ubuntu suite codename detection ----
+
+// isValidCodename verifies that a Debian/Ubuntu suite codename is a safe
+// lowercase alphanumeric token (e.g. "bookworm", "trixie", "jammy", "noble").
+func isValidCodename(s string) bool {
+	if len(s) == 0 || len(s) > 32 {
+		return false
+	}
+	if s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// parseOSReleaseCodename extracts VERSION_CODENAME from /etc/os-release content.
+func parseOSReleaseCodename(content string) string {
+	for _, line := range strings.Split(content, "\n") {
+		l := strings.TrimSpace(line)
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		val, ok := strings.CutPrefix(l, "VERSION_CODENAME=")
+		if !ok {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		val = strings.Trim(val, `"'`)
+		val = strings.ToLower(strings.TrimSpace(val))
+		if isValidCodename(val) {
+			return val
+		}
+		return ""
+	}
+	return ""
+}
+
+func detectDistroCodename() string {
+	if b, err := bEnv.readFile("/etc/os-release"); err == nil {
+		if c := parseOSReleaseCodename(string(b)); c != "" {
+			return c
+		}
+	}
+	if _, err := bEnv.lookPath("lsb_release"); err == nil {
+		if out, err := bEnv.cmdOutput("lsb_release", "-sc"); err == nil {
+			c := strings.ToLower(strings.TrimSpace(string(out)))
+			if isValidCodename(c) {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
+func xanmodRepoLine(codename string) string {
+	return fmt.Sprintf("deb [signed-by=%s] http://deb.xanmod.org %s main\n", xanmodKeyringPath, codename)
+}
+
+// ---- CPU microarchitecture level detection ----
 
 // parseLDMicroarch parses `/lib64/ld-linux-x86-64.so.2 --help` output for
 // glibc-hwcaps x86-64-v2/v3/v4 support. Returns 3, 2, or 0 if not found.
@@ -358,39 +549,49 @@ func parseLDMicroarch(out string) int {
 }
 
 // parseCPUInfoMicroarch parses `/proc/cpuinfo` flags as a fallback when ld.so
-// does not report glibc-hwcaps. Returns 3 for x86-64-v3, 2 for x86-64-v2,
-// 1 for v1/below-v2, or 0 if no flags line was found.
+// does not report glibc-hwcaps, intersecting flags across ALL processors.
+// Returns 3 for x86-64-v3, 2 for x86-64-v2, 1 for v1/below-v2, or 0 if no flags line was found.
 func parseCPUInfoMicroarch(cpuinfo string) int {
-	var flags map[string]bool
+	var common map[string]bool
 	for _, line := range strings.Split(cpuinfo, "\n") {
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
-		if strings.TrimSpace(strings.ToLower(k)) == "flags" {
-			flags = make(map[string]bool)
-			for _, f := range strings.Fields(strings.ToLower(v)) {
-				flags[f] = true
+		if strings.TrimSpace(strings.ToLower(k)) != "flags" {
+			continue
+		}
+		cur := make(map[string]bool)
+		for _, f := range strings.Fields(strings.ToLower(v)) {
+			cur[f] = true
+		}
+		if common == nil {
+			common = cur
+		} else {
+			for f := range common {
+				if !cur[f] {
+					delete(common, f)
+				}
 			}
-			break
 		}
 	}
-	if len(flags) == 0 {
+	if len(common) == 0 {
 		return 0
 	}
-	v2 := []string{"cx16", "lahf_lm", "popcnt", "sse4_1", "sse4_2", "ssse3"}
+	// x86-64-v2 requires SSE3 (pni), SSSE3, SSE4.1, SSE4.2, POPCNT, LAHF/SAHF, CMPXCHG16B.
+	v2 := []string{"cx16", "lahf_lm", "pni", "popcnt", "sse4_1", "sse4_2", "ssse3"}
 	for _, req := range v2 {
-		if !flags[req] {
+		if !common[req] {
 			return 1
 		}
 	}
 	v3 := []string{"avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "xsave"}
 	for _, req := range v3 {
-		if !flags[req] {
+		if !common[req] {
 			return 2
 		}
 	}
-	if !flags["abm"] && !flags["lzcnt"] {
+	if !common["abm"] && !common["lzcnt"] {
 		return 2
 	}
 	return 3
@@ -421,6 +622,8 @@ func detectCPUMicroarch() int {
 	return 0
 }
 
+// ---- Secure Boot detection ----
+
 // parseEFISecureBoot parses the 5-byte EFI variable payload from
 // `/sys/firmware/efi/efivars/SecureBoot-*` (4 attribute bytes + 1 state byte).
 func parseEFISecureBoot(data []byte) (enabled bool, known bool) {
@@ -442,12 +645,16 @@ func parseMokutilSBState(out string) (enabled bool, known bool) {
 	return false, false
 }
 
-func detectSecureBoot() bool {
+func detectSecureBoot() secureBootState {
+	efiPresent := bEnv.fileExists("/sys/firmware/efi")
 	if matches, err := bEnv.glob("/sys/firmware/efi/efivars/SecureBoot-*"); err == nil {
 		for _, m := range matches {
 			if b, err := bEnv.readFile(m); err == nil {
 				if en, known := parseEFISecureBoot(b); known {
-					return en
+					if en {
+						return sbEnabled
+					}
+					return sbDisabled
 				}
 			}
 		}
@@ -455,11 +662,17 @@ func detectSecureBoot() bool {
 	if _, err := bEnv.lookPath("mokutil"); err == nil {
 		if out, err := bEnv.cmdOutput("mokutil", "--sb-state"); err == nil {
 			if en, known := parseMokutilSBState(string(out)); known {
-				return en
+				if en {
+					return sbEnabled
+				}
+				return sbDisabled
 			}
 		}
 	}
-	return false
+	if efiPresent {
+		return sbUnknown
+	}
+	return sbDisabled
 }
 
 func bbrv3Preflight() bbrv3PreflightResult {
@@ -489,6 +702,12 @@ func bbrv3Preflight() bbrv3PreflightResult {
 		res.Reason = "XanMod APT repository requires Debian or Ubuntu (apt-get not found)"
 		return res
 	}
+	codename := detectDistroCodename()
+	if codename == "" {
+		res.Reason = "could not determine Debian/Ubuntu suite codename from /etc/os-release or lsb_release"
+		return res
+	}
+	res.Codename = codename
 	lvl := detectCPUMicroarch()
 	res.CPULevel = lvl
 	pkg := xanmodPackageForLevel(lvl)
@@ -509,7 +728,9 @@ func boostInstallBBRv3(yes bool) int {
 	if pf.AlreadyV3 {
 		Ok("BBRv3 is already active on this kernel.")
 		if !bEnv.fileExists(boostSysctl()) {
-			boostApply()
+			if boostApply() != nil {
+				return 1
+			}
 		}
 		return 0
 	}
@@ -522,11 +743,12 @@ func boostInstallBBRv3(yes bool) int {
 	Panel(Stdout, "BBRv3 (XanMod LTS kernel)",
 		KV(11, "host", fmt.Sprintf("%s · x86_64 (x86-64-v%d)", pf.Virt, pf.CPULevel)),
 		KV(11, "package", pf.Package),
-		KV(11, "apt repo", "https://deb.xanmod.org (releases main)"),
+		KV(11, "apt repo", fmt.Sprintf("http://deb.xanmod.org (%s main)", pf.Codename)),
 		KV(11, "keyring", xanmodKeyringPath),
 		KV(11, "sysctl", boostSysctl()+" (fq, bbr, 64 MiB buffers)"))
 
-	if pf.SecureBoot {
+	switch pf.SecureBoot {
+	case sbEnabled:
 		fmt.Fprintln(Stdout)
 		Warn("EFI Secure Boot is ENABLED on this host.")
 		Warn("XanMod kernels are unsigned for Secure Boot — this server may fail to boot unless Secure Boot is disabled in UEFI/BIOS or a MOK key is enrolled.")
@@ -535,6 +757,18 @@ func boostInstallBBRv3(yes bool) int {
 			return 1
 		}
 		if !Confirm("Continue installing unsigned XanMod kernel despite Secure Boot?", false) {
+			Warn("Cancelled.")
+			return 0
+		}
+	case sbUnknown:
+		fmt.Fprintln(Stdout)
+		Warn("EFI firmware detected, but Secure Boot state could not be determined.")
+		Warn("XanMod kernels are unsigned for Secure Boot — if Secure Boot is enabled, this server may fail to boot unless it is disabled in UEFI/BIOS or a MOK key is enrolled.")
+		if NonInteractive {
+			Err("Refusing to install unsigned XanMod kernel while EFI Secure Boot state is unknown in non-interactive mode.")
+			return 1
+		}
+		if !Confirm("Continue installing unsigned XanMod kernel with unknown Secure Boot state?", false) {
 			Warn("Cancelled.")
 			return 0
 		}
@@ -549,13 +783,17 @@ func boostInstallBBRv3(yes bool) int {
 	}
 
 	fmt.Fprintln(Stdout)
-	if err := installXanmodRepoAndKernel(pf.Package); err != nil {
+	if err := installXanmodRepoAndKernel(pf.Package, pf.Codename); err != nil {
 		Err("BBRv3 installation failed: " + err.Error())
 		return 1
 	}
 
 	// Ensure WatTunnel's 99-wattun-boost.conf sysctl tuning is written and preserved.
-	boostApply()
+	if err := boostApply(); err != nil {
+		Err("Installed " + pf.Package + ", but applying " + boostSysctl() + " failed: " + err.Error())
+		Hint("Fix sysctl configuration and run '" + P.Self + " boost --yes' before rebooting.")
+		return 1
+	}
 	Ok("Installed " + pf.Package + " and preserved " + boostSysctl() + ".")
 	Hint("A reboot is required to boot into the XanMod LTS kernel and activate BBRv3.")
 
@@ -577,7 +815,11 @@ func boostInstallBBRv3(yes bool) int {
 	return 0
 }
 
-func installXanmodRepoAndKernel(pkg string) error {
+func installXanmodRepoAndKernel(pkg, codename string) error {
+	if !isValidCodename(codename) {
+		return fmt.Errorf("invalid Debian/Ubuntu suite codename %q", codename)
+	}
+
 	// Ensure curl/wget, gpg, and ca-certificates are installed for APT keyring setup.
 	_, hasCurl := bEnv.lookPath("curl")
 	_, hasWget := bEnv.lookPath("wget")
@@ -596,32 +838,86 @@ func installXanmodRepoAndKernel(pkg string) error {
 	if err := bEnv.mkdirAll(filepath.Dir(xanmodKeyringPath), 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", filepath.Dir(xanmodKeyringPath), err)
 	}
+	if err := bEnv.mkdirAll(filepath.Dir(xanmodRepoListPath), 0o755); err != nil {
+		return fmt.Errorf("mkdir %s: %w", filepath.Dir(xanmodRepoListPath), err)
+	}
+
+	tmpKeyPath := xanmodKeyringPath + ".tmp"
+	tmpRepoPath := xanmodRepoListPath + ".tmp"
+	defer func() {
+		_ = bEnv.removeFile(tmpKeyPath)
+		_ = bEnv.removeFile(tmpRepoPath)
+	}()
+
+	// Stage the XanMod PGP keyring to a temp file, validate non-empty, and chmod 0644.
 	Say("  Adding XanMod PGP keyring...")
 	var keyCmd string
 	if hasCurl == nil {
-		keyCmd = fmt.Sprintf("curl -fsSL %s | gpg --dearmor --yes -o %s", xanmodKeyURL, xanmodKeyringPath)
+		keyCmd = fmt.Sprintf("curl -fsSL %s | gpg --dearmor --yes -o %s", xanmodKeyURL, tmpKeyPath)
 	} else {
-		keyCmd = fmt.Sprintf("wget -qO - %s | gpg --dearmor --yes -o %s", xanmodKeyURL, xanmodKeyringPath)
+		keyCmd = fmt.Sprintf("wget -qO - %s | gpg --dearmor --yes -o %s", xanmodKeyURL, tmpKeyPath)
 	}
 	if err := bEnv.runShell(keyCmd); err != nil {
 		return fmt.Errorf("fetching XanMod PGP key: %w", err)
 	}
-
-	Say("  Configuring XanMod APT repository...")
-	if err := bEnv.mkdirAll(filepath.Dir(xanmodRepoListPath), 0o755); err != nil {
-		return fmt.Errorf("mkdir %s: %w", filepath.Dir(xanmodRepoListPath), err)
+	keyData, err := bEnv.readFile(tmpKeyPath)
+	if err != nil || len(keyData) == 0 {
+		return fmt.Errorf("downloaded XanMod PGP keyring is empty or unreadable")
 	}
-	if err := bEnv.writeFile(xanmodRepoListPath, []byte(xanmodRepoLine), 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", xanmodRepoListPath, err)
+	if err := bEnv.chmodFile(tmpKeyPath, 0o644); err != nil {
+		return fmt.Errorf("chmod %s: %w", tmpKeyPath, err)
+	}
+
+	// Stage the APT repository list to a temp file.
+	Say("  Configuring XanMod APT repository (" + codename + ")...")
+	if err := bEnv.writeFile(tmpRepoPath, []byte(xanmodRepoLine(codename)), 0o644); err != nil {
+		return fmt.Errorf("staging %s: %w", xanmodRepoListPath, err)
+	}
+
+	// Back up any pre-existing keyring/repo files so we can restore them on failure.
+	var oldKey []byte
+	hadOldKey := bEnv.fileExists(xanmodKeyringPath)
+	if hadOldKey {
+		oldKey, _ = bEnv.readFile(xanmodKeyringPath)
+	}
+	var oldRepo []byte
+	hadOldRepo := bEnv.fileExists(xanmodRepoListPath)
+	if hadOldRepo {
+		oldRepo, _ = bEnv.readFile(xanmodRepoListPath)
+	}
+
+	rollback := func() {
+		if hadOldKey {
+			_ = bEnv.writeFile(xanmodKeyringPath, oldKey, 0o644)
+		} else {
+			_ = bEnv.removeFile(xanmodKeyringPath)
+		}
+		if hadOldRepo {
+			_ = bEnv.writeFile(xanmodRepoListPath, oldRepo, 0o644)
+		} else {
+			_ = bEnv.removeFile(xanmodRepoListPath)
+		}
+	}
+
+	// Atomically move staged files into place.
+	if err := bEnv.renameFile(tmpKeyPath, xanmodKeyringPath); err != nil {
+		rollback()
+		return fmt.Errorf("installing keyring %s: %w", xanmodKeyringPath, err)
+	}
+	if err := bEnv.renameFile(tmpRepoPath, xanmodRepoListPath); err != nil {
+		rollback()
+		return fmt.Errorf("installing repo list %s: %w", xanmodRepoListPath, err)
 	}
 
 	Say("  Updating APT package index...")
 	if err := bEnv.runCmd("apt-get", "update"); err != nil {
+		rollback()
 		return fmt.Errorf("apt-get update: %w", err)
 	}
 
 	Say("  Installing " + pkg + "...")
 	if err := bEnv.runShell("DEBIAN_FRONTEND=noninteractive apt-get install -y " + pkg); err != nil {
+		rollback()
 		return fmt.Errorf("installing %s: %w", pkg, err)
 	}
 	return nil
@@ -674,23 +970,27 @@ net.ipv4.tcp_slow_start_after_idle = 0
 net.ipv4.tcp_fastopen = 3
 `
 
-func boostApply() {
+func boostApply() error {
 	if bEnv.isContainer() {
 		Warn("Container environment detected. Sysctl writes may be restricted by the host.")
 	}
 	_ = bEnv.mkdirAll(filepath.Dir(boostSysctl()), 0o755)
 	if err := bEnv.writeFile(boostSysctl(), []byte(boostBody), 0o644); err != nil {
 		Err(err.Error())
-		return
+		return err
 	}
 	_ = bEnv.runCmd("modprobe", "tcp_bbr")
-	if bEnv.runCmd("sysctl", "-p", boostSysctl()) != nil {
-		_ = bEnv.runCmd("sysctl", "--system")
+	if err := bEnv.runCmd("sysctl", "-p", boostSysctl()); err != nil {
+		if err2 := bEnv.runCmd("sysctl", "--system"); err2 != nil {
+			Err("sysctl apply failed: " + err2.Error())
+			return err2
+		}
 	}
 	boostQdisc()
 	_ = bEnv.removeFile(boostOff())
 	Ok("Boost parameters written to " + boostSysctl() + " and applied.")
 	boostStatus(Stdout)
+	return nil
 }
 
 func boostUndo() {
@@ -737,7 +1037,7 @@ func defaultDev() string {
 }
 
 func isContainer() bool {
-	if fileExists("/.dockerenv") || fileExists("/run/.containerenv") || fileExists("/proc/user_beancounters") {
+	if detectContainerMarker() != "" {
 		return true
 	}
 	if exec.Command("systemd-detect-virt", "--container", "-q").Run() == nil {
