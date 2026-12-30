@@ -58,22 +58,27 @@ type panelOverview struct {
 
 func (s *Server) apiOverview(w http.ResponseWriter) {
 	o := panelOverview{entrySnapshot: s.localOverview(), TwoFA: s.conf().TOTP != "", Seq: s.ovSeq.Load()}
-	e := &s.entries
-	e.mu.Lock()
-	if len(e.config.Peers) > 0 {
-		o.Entries = []entryView{{ID: "", Label: "Primary", Online: true, entrySnapshot: o.entrySnapshot}}
-		for _, p := range e.config.Peers {
-			x := e.cache[p.ID]
-			v := entryView{ID: p.ID, Label: p.Label, Online: x.online, entrySnapshot: x.snapshot}
-			if !x.seen.IsZero() {
-				v.Seen = x.seen.Unix()
-			}
-			o.Entries = append(o.Entries, v)
-		}
-	}
-	e.mu.Unlock()
+	o.Entries = s.entries.views(o.entrySnapshot)
 	o.Exits = mergeExits(o.Entries)
 	writeJSON(w, 200, o)
+}
+
+func (e *entries) views(local entrySnapshot) []entryView {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.config.Peers) == 0 {
+		return nil
+	}
+	views := []entryView{{Label: "Primary", Online: true, entrySnapshot: local}}
+	for _, p := range e.config.Peers {
+		x := e.cache[p.ID]
+		v := entryView{ID: p.ID, Label: p.Label, Online: x.online, entrySnapshot: x.snapshot}
+		if !x.seen.IsZero() {
+			v.Seen = x.seen.Unix()
+		}
+		views = append(views, v)
+	}
+	return views
 }
 
 func (e *entries) live() map[string][]*liveRow {
@@ -166,11 +171,14 @@ type exitRoute struct {
 	Tunnels []string `json:"tunnels"`
 }
 type sharedExit struct {
-	Host   string      `json:"host"`
-	Online bool        `json:"online"`
-	Res    *Host       `json:"res,omitempty"`
-	Seen   int64       `json:"seen,omitempty"`
-	Routes []exitRoute `json:"routes"`
+	Host      string      `json:"host"`
+	Online    bool        `json:"online"`
+	Res       *Host       `json:"res,omitempty"`
+	Seen      int64       `json:"seen,omitempty"`
+	Routes    []exitRoute `json:"routes"`
+	Version   string      `json:"version,omitempty"`
+	CanUpdate bool        `json:"can_update"`
+	updateVia exitUpdateRoute
 }
 
 // A pairing UUID can differ per tunnel. Prefer the Exit's machine
@@ -319,6 +327,15 @@ func mergeExits(entries []entryView) []sharedExit {
 				x.Host, x.Res, x.Seen = k.Host, k.Res, k.Seen
 			}
 			x.Online = x.Online || online
+			if online {
+				// A stale route must not trigger a second install on an updated Exit.
+				x.Version = newestVersion(x.Version, k.Version)
+				// Prefer a known full pairing over a legacy, unadvertised capability.
+				if (k.Caps == "full" && !x.updateVia.full) || (k.Caps == "" && !x.CanUpdate) {
+					x.updateVia = exitUpdateRoute{entry: v.ID, host: k.Host, full: k.Caps == "full"}
+					x.CanUpdate = true
+				}
+			}
 			// An Entry may see the same machine under more than one dial
 			// address. List each tunnel once and retain a working route.
 			j := slices.IndexFunc(x.Routes, func(r exitRoute) bool { return r.Entry == v.ID })

@@ -46,7 +46,10 @@ export async function act(path,o={}){
   const body={...(o.body||{})};
   if(o.confirm||o.full||o.fields){const v=await askMe(o.title||'Are you sure?',{text:o.confirm,fields:o.fields,full:o.full,danger:o.danger,ok:o.ok});if(!v)return null;Object.assign(body,v)}
   for(let i=0;i<4;i++){let r;try{r=await api(path,{method:o.method||'POST',body})}catch(e){toast('No answer from the server.',true);return null}
-    if(r.ok){if(r.j.job){jobStarted(r.j.job);if(!o.quiet)hooks.openJob(r.j.job,true)}return r.j}
+    if(r.ok){if(r.j.job){
+      // A fleet job belongs to the primary even on a peer-scoped Servers page.
+      if(entryID&&path.startsWith('entries/')){switchEntry('','jobs/'+r.j.job);return r.j}
+      jobStarted(r.j.job);if(!o.quiet)hooks.openJob(r.j.job,true)}return r.j}
     if(r.status===409&&r.j.lastlink){const v=await askMe('Last link to '+r.j.host,{text:r.j.error,fields:[{k:'confirm',label:'Type '+(r.j.name||'the tunnel name')+' to confirm',ph:r.j.name}],danger:true});if(!v)return null;body.confirm=v.confirm;continue}
     if(r.status===403&&r.j.reauth){const v=await askMe(o.title||'Confirm',{full:true,err:r.j.error});if(!v)return null;Object.assign(body,v);continue}
     toast(r.j.error||('Failed ('+r.status+').'),true);return null}
@@ -75,11 +78,22 @@ export const isUp=t=>['up','slow'].includes(statusOf(t)[0])&&!S.busy[t.name]&&t.
 /* the management channel lost its hello: it retries by itself and the tunnels keep forwarding */
 export const reconnecting=k=>!k.online&&/pairing hello/.test(k.error||'');
 export function newer(a,b){const x=String(a||'').split('.').map(Number),y=String(b||'').split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++)if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0);return false}
-export const latest=()=>S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(k=>k.version)].filter(Boolean).reduce((a,b)=>newer(b,a)?b:a);
+// Shared Exits already have one version and one eligible route per machine.
+const version=v=>/^v?\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v?.trim())?v.trim().replace(/^v/,''):'';
+export function fleetVersions(o=S.ov){
+  const entries=o.entries.filter(e=>e.online),exits=(o.exits||[]).filter(k=>k.online);
+  const versions=[...entries.flatMap(e=>[e.latest,e.host.version]),...exits.map(k=>k.version)];
+  const latest=versions.map(version).reduce((a,b)=>newer(b,a)?b:a,'');
+  const old=v=>version(v)&&newer(latest,version(v));
+  const behind=entries.filter(e=>old(e.host.version)).map(e=>e.label);
+  const manual=[];
+  for(const k of exits)if(old(k.version))(k.can_update?behind:manual).push(k.host);
+  return {latest,behind,manual}}
+export const latest=()=>S.ov?.entries?fleetVersions().latest:S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(k=>k.version)].filter(Boolean).reduce((a,b)=>newer(b,a)?b:a);
 /* what the pairing lets this panel do on an exit server; one that does not say is not held back */
 const CAPS=['tunnel','create','manage','full'];export const may=(k,need)=>!CAPS.includes(k.caps)||CAPS.indexOf(k.caps)>=CAPS.indexOf(need);
 /* the servers with an older version that this panel can update */
-export const behind=()=>{if(entryID)return [];const o=S.ov,L=o&&o.latest;return L?[o.host.version&&newer(L,o.host.version)&&'this server',...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
+export const behind=()=>{if(S.ov?.entries)return fleetVersions().behind;if(entryID)return [];const o=S.ov,L=o&&o.latest;return L?[o.host.version&&newer(L,o.host.version)&&'this server',...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
 /* ---- live: one sample a second, five minutes kept per tunnel ---- */
 const KEEP=320;
 export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hist[n]=S.hist[n]||[];a.seeded=true;const d=await get('tunnels/'+enc(n)+'/history'),t=tun(n);if(!Array.isArray(d)||d.length<2||d.some(x=>x.bytes_in===undefined))return; // an engine before 4.0.1 kept no byte totals

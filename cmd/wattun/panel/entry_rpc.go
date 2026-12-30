@@ -153,12 +153,12 @@ func (s *Server) entryRPC(w http.ResponseWriter, r *http.Request, ip string) {
 	writeJSON(w, 200, reply)
 }
 
-// Only existing tunnel, exit and monitoring routes are delegated. Both
-// ends check the table. Account, host maintenance, backups of the Entry,
+// Only the listed operations are delegated, including a single Entry
+// update. Both ends check the table. Account changes, Entry backups,
 // enrollment and recursive forwarding are never available over this link.
 func entryRoute(pattern string) bool {
 	switch pattern {
-	case "new", "bulk", "kharej-add", "jobs", "jobs/*", "jobs/*/ctl", "traffic", "traffic.csv", "throughput", "uptime", "speedtests", "hosts", "procs", "alerts", "schedule", "audit":
+	case "update", "update-check", "new", "bulk", "kharej-add", "jobs", "jobs/*", "jobs/*/ctl", "traffic", "traffic.csv", "throughput", "uptime", "speedtests", "hosts", "procs", "alerts", "schedule", "audit":
 		return true
 	}
 	return strings.HasPrefix(pattern, "tunnels/*/") || strings.HasPrefix(pattern, "kharej/*/")

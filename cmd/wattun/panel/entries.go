@@ -51,6 +51,7 @@ type entryConfig struct {
 type entries struct {
 	mu       sync.Mutex
 	pairing  sync.Mutex
+	update   sync.Mutex // serialize fleet job admission
 	file     string
 	modTime  time.Time
 	identity *tls.Certificate
