@@ -126,6 +126,12 @@ type Host struct {
 	DaemonTunnels int    `json:"daemon_tunnels,omitempty"`
 	// BBR is "bbrv3", "bbr", or "" (cached read-only detection).
 	BBR string `json:"bbr,omitempty"`
+	// Kernel & limits health (Linux-only; omitted when unavailable).
+	ConntrackUsed int    `json:"conntrack_used,omitempty"`
+	ConntrackMax  int    `json:"conntrack_max,omitempty"`
+	FDUsed        int    `json:"fd_used,omitempty"`
+	FDMax         int    `json:"fd_max,omitempty"`
+	Qdisc         string `json:"qdisc,omitempty"`
 }
 
 // Path is one leg of a bonded tunnel.

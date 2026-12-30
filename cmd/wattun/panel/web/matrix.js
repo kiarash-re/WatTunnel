@@ -1,5 +1,5 @@
 // Pictures drawn on a canvas: one loop for all of them, and the dot letters for the one big number or name of a page.
-import {RM,h,cv,hash} from './ui.js';
+import {RM,h,cv,hash,card,small,part,live,rateStr} from './ui.js';
 /* ---- one loop for all of them: 30 pictures a second, only for what is on screen, and none for what has settled ---- */
 const ON=new Set(),ALL=new Set();let raf=0;
 const eye=new IntersectionObserver(l=>l.forEach(e=>{const m=e.target.mx;m.vis=e.isIntersecting;if(m.vis)m.wake()}),{rootMargin:'60px'});
@@ -35,3 +35,86 @@ export function led(o={}){const c=h('canvas',{'aria-hidden':'true'}),e=h('span.l
       p=o.max?Math.min(o.p,o.max/D.length):o.p||6;if(W!==D.length*p)x=fit(c,W=D.length*p,7*p);m.wake()}}}
 /* a word on the board, for a server's name */
 export const board=s=>{const l=led({p:4,max:220});l.set(s,s);l.el.classList.add('board');return l.el};
+
+// Overview route matrix
+import {S,entryID,fleetRows,cityOf,exitLabel,hereName,statusOf} from './store.js';
+function styles(){
+  if(document.getElementById('wt-matrix-css'))return;
+  const marker=h('style',{id:'wt-matrix-css'});
+  document.head.append(marker);
+  // The panel CSP permits same-origin sheets and blocks inline style text.
+  const sheet=marker.sheet||Array.from(document.styleSheets).find(s=>s.href&&new URL(s.href).origin===location.origin);
+  const css=`
+.wtm{overflow-x:auto;background:var(--s1)}
+.wtm table{width:100%;border-spacing:5px;font-size:13px;color:var(--txt)}
+.wtm th{max-width:12rem;overflow-wrap:anywhere;padding:6px;color:var(--dim)}
+.wtm tr>:first-child{position:sticky;left:0;background:var(--s1);text-align:left;min-width:5rem;z-index:1}
+.wtm td{min-width:9rem;background:var(--bg);border-radius:10px}
+.wtm button{width:100%;display:flex;align-items:center;justify-content:center;gap:7px;min-height:54px;padding:7px;border-radius:10px;border:1px solid var(--bd);background:var(--s2);color:var(--txt);font:inherit;cursor:pointer}
+.wtm button+button{margin-top:4px}
+.wtm button.empty-route{background:transparent;border-style:dashed;color:var(--dim);font-size:20px}
+.wtm button:hover,.wtm button:focus-visible{border-color:var(--violet);color:var(--violet)}
+.wtm i{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
+.wtm b{font-size:11px;padding:3px 5px;background:var(--bg);border-radius:5px}
+.wtm span{white-space:pre-line;font-variant-numeric:tabular-nums;font-size:12px}
+`
+  for(const rule of css.trim().split('\n'))sheet.insertRule(rule,sheet.cssRules.length)
+}
+
+// Fleet routes already combine aliases of the same exit and exclude management links.
+function columns(fleet){
+  if(S.ov.exits?.length)return S.ov.exits.filter(k=>fleet||k.routes.some(r=>r.entry===entryID));
+  const hosts=new Map();
+  for(const k of S.ov.kharej||[]){
+    if(!hosts.has(k.host))hosts.set(k.host,{host:k.host,label:k.label,routes:[{entry:entryID,host:k.host,tunnels:[]}]});
+    const names=hosts.get(k.host).routes[0].tunnels;
+    for(const n of k.via||[])if(n!==k.link&&!names.includes(n))names.push(n)
+  }
+  return [...hosts.values()]
+}
+
+function routeButton(e,t,fleet,read,openTunnel){
+  const dot=h('i'),stats=h('span'),path='tunnels/'+t.name;
+  const peer=(t.peer||'').split(',')[0],carrier=(t.carrier||'–').toUpperCase();
+  const badge=peer.split(':').length>2?carrier.replace(/^(UDP|TCP|GRE)$/,c=>c+'6'):carrier;
+  const button=h('button',{type:'button',onclick:()=>openTunnel(e.id,path)},dot,h('b',null,badge),stats);
+  live(()=>{
+    const r=read(),ok=r&&(!r.metrics||r.alive)&&t.active;
+    const [state,label]=!fleet?statusOf(t):!e.online?['down','Unreachable']:
+      !t.active?['down',t.enabled?'Down':'Stopped']:!r?['slow','Checking']:
+      r.metrics&&!r.alive?['down','No link']:r.loss>=5?['slow','Lossy']:['up','Up'];
+    dot.style.color=state==='up'?'var(--green)':state==='down'||label==='Stopped'?'var(--red)':'var(--amber)';
+    button.title=t.name+' · '+label;
+    button.setAttribute('aria-label',button.title);
+    stats.textContent=(ok&&r.rtt?r.rtt.toFixed(0)+' ms':'–')+'\n↓ '+(ok?rateStr(r.down):'–')
+  });
+  return button
+}
+
+export function routeMatrix(fleet,openTunnel,newTunnel){
+  const exits=columns(fleet);
+  if(!exits.length)return null;
+  const entries=fleet?S.ov.entries:[{id:entryID,label:hereName(),online:true,tunnels:S.ov.tunnels}];
+  const labels=exits.map(k=>k.label||exitLabel(k.host)||cityOf(k.host)||k.host);
+  const key=[fleet,labels,exits.map(k=>[k.host,k.routes]),entries.map(e=>[e.id,e.label,e.online,
+    e.tunnels?.map(t=>[t.name,t.carrier,t.peer,t.active,t.enabled])])];
+  return part('route-matrix',key,()=>{
+    styles();
+    const rows=entries.map(e=>{
+      const tunnels=new Map((e.tunnels||[]).map(t=>[t.name,t]));
+      let metrics;
+      if(fleet)live(()=>metrics=new Map(fleetRows(e).map(r=>[r.name,r])));
+      return h('tr',null,h('th',{scope:'row'},e.label),exits.map((k,i)=>{
+        const route=k.routes.find(r=>r.entry===e.id),via=route?.host||k.host;
+        const names=(route?.tunnels||[]).filter(n=>tunnels.has(n));
+        return h('td',null,names.length?names.map(n=>routeButton(e,tunnels.get(n),fleet,
+          ()=>fleet?e.online&&metrics.get(n):S.live[n],openTunnel)):
+          h('button.empty-route',{type:'button',title:'New tunnel · '+e.label+' → '+labels[i],
+            onclick:()=>newTunnel({entry:e.id,via})},'+'))
+      }))
+    });
+    return card('c12',['Route Matrix',small('Iran × Exit')],null,h('div.wtm',null,
+      h('table',{'aria-label':'Routes by entry and exit'},h('thead',null,h('tr',null,h('th',null,'Iran'),
+        exits.map((k,i)=>h('th',{scope:'col',title:k.host},labels[i])))),h('tbody',null,rows))))
+  })
+}

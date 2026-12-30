@@ -198,6 +198,73 @@ func IPv6Of(n string) *IPv6State {
 	return st
 }
 
+// ipv6FallbackVias returns every other active paired entry tunnel or pairing link (pair / pair-*)
+// to the same exit host as N, prioritizing dedicated pairing links first.
+func ipv6FallbackVias(n string) []string {
+	host := PairHost(n)
+	if host == "" {
+		return nil
+	}
+	seen := map[string]bool{n: true}
+	var out []string
+	add := func(c string) {
+		if c == "" || seen[c] {
+			return
+		}
+		if Role(c) != "Iran" || !(IsLink(c) || IsPaired(c)) || PairHost(c) != host || !IsActive(Unit(c)) {
+			return
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	for _, c := range IranLinks() {
+		add(c)
+	}
+	if v := otherVia(n); v != "" && !seen[v] {
+		seen[v] = true
+		out = append(out, v)
+	}
+	for _, c := range ManagedTunnels() {
+		add(c)
+	}
+	return out
+}
+
+// fallbackScepterClient tries the primary tunnel's Scepter channel first and falls back across
+// sibling live paired links (such as pair / pair-*) when the primary tunnel is unreachable.
+type fallbackScepterClient struct {
+	primary ScepterClient
+	vias    []string
+	dial    func(string) (ScepterClient, error)
+}
+
+func (f fallbackScepterClient) Call(cmd string, args map[string]any) (ScepterResult, error) {
+	var lastErr error
+	if f.primary != nil {
+		res, err := f.primary.Call(cmd, args)
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
+	}
+	for _, via := range f.vias {
+		cl, err := f.dial(via)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		res, err := cl.Call(cmd, args)
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no live paired link reached the exit server")
+	}
+	return ScepterResult{}, lastErr
+}
+
 // exitIPv6 asks N's exit server for its IPv6 address ("" = it has none).
 func exitIPv6(n string) (string, error) {
 	hello := func(via string) (ScepterResult, error) {
@@ -208,9 +275,14 @@ func exitIPv6(n string) (string, error) {
 		return cl.Call("scepter.hello", nil)
 	}
 	r, err := hello(n)
-	if err != nil {
-		if v := otherVia(n); v != "" {
-			r, err = hello(v)
+	if err != nil || r.Code != scepterCodeOK {
+		for _, v := range ipv6FallbackVias(n) {
+			if r2, err2 := hello(v); err2 == nil && r2.Code == scepterCodeOK {
+				r, err = r2, nil
+				break
+			} else if err == nil && err2 != nil {
+				err = err2
+			}
 		}
 	}
 	if err != nil {
@@ -350,6 +422,19 @@ func ipv6On(n, addr string) error {
 // ipv6ByTest: N's carrier is IPv4 only, so a carrier test over IPv6 picks one that is not.
 func ipv6ByTest(n, old, addr string, back func(error) error) error {
 	Hint(Cfg(n, "carrier") + " works on IPv4 only, so the other carriers are tested over IPv6 and the fastest one is used. That takes a few minutes; " + n + " keeps running.")
+	origDial := scepterDial
+	scepterDial = func(via string) (ScepterClient, error) {
+		cl, err := origDial(via)
+		if via != n {
+			return cl, err
+		}
+		vias := ipv6FallbackVias(n)
+		if len(vias) == 0 {
+			return cl, err
+		}
+		return fallbackScepterClient{primary: cl, vias: vias, dial: origDial}, nil
+	}
+	defer func() { scepterDial = origDial }()
 	savedNon, savedVerify, savedNI := NonInteractive, atVerify, NI
 	NonInteractive, atVerify = true, true
 	NI.Test, NI.Pick, NI.NoCDN = orStr(NI.Test, "normal"), orStr(NI.Pick, "best"), true
@@ -516,8 +601,12 @@ func reverseAddress(n, ip string) error {
 		if err == nil && code != scepterCodeNotFound {
 			return p, code, nil
 		}
-		if v := otherVia(n); v != "" { // N's own link is down while the exit server moves it
-			return kharejCall(v, "reverse.address", args, true)
+		for _, v := range ipv6FallbackVias(n) { // N's own link is down while the exit server moves it
+			if p2, code2, err2 := kharejCall(v, "reverse.address", args, true); err2 == nil && code2 != scepterCodeNotFound {
+				return p2, code2, nil
+			} else if err2 == nil {
+				p, code, err = p2, code2, nil
+			}
 		}
 		return p, code, err
 	}

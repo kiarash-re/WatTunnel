@@ -7,6 +7,7 @@ package panel
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -36,6 +38,7 @@ type jobMeta struct {
 
 // JobView is what the page polls.
 type JobView struct {
+	Cancellable bool `json:"cancellable"`
 	jobMeta
 	State  string            `json:"state"` // running | done | failed | lost
 	RC     int               `json:"rc"`
@@ -49,11 +52,12 @@ type jobs struct {
 	dir     string
 	mu      sync.Mutex
 	running map[string]bool // in-process jobs of this panel run
+	groups  map[string]int  // process group leaders of local commands
 	useUnit bool            // systemd-run available (Linux, root)
 }
 
 func newJobs(dir string) *jobs {
-	j := &jobs{dir: dir, running: map[string]bool{}}
+	j := &jobs{dir: dir, running: map[string]bool{}, groups: make(map[string]int)}
 	if dir != "" {
 		os.MkdirAll(dir, 0o700)
 		j.prune()
@@ -115,6 +119,7 @@ func (j *jobs) run(kind, title, user string, argv []string, env ...string) (stri
 		return "", err
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = f, f
 	if err := cmd.Start(); err != nil {
@@ -122,7 +127,10 @@ func (j *jobs) run(kind, title, user string, argv []string, env ...string) (stri
 		os.WriteFile(rcf, []byte("127\n"), 0o600)
 		return m.ID, nil
 	}
-	j.setRunning(m.ID, true)
+	j.mu.Lock()
+	j.running[m.ID] = true
+	j.groups[m.ID] = cmd.Process.Pid
+	j.mu.Unlock()
 	go func() {
 		err := cmd.Wait()
 		f.Close()
@@ -133,8 +141,14 @@ func (j *jobs) run(kind, title, user string, argv []string, env ...string) (stri
 				rc = ee.ExitCode()
 			}
 		}
-		os.WriteFile(rcf, []byte(strconv.Itoa(rc)+"\n"), 0o600)
-		j.setRunning(m.ID, false)
+		j.mu.Lock()
+		// Once cancellation owns the group, it also owns the final status.
+		if _, ok := j.groups[m.ID]; ok {
+			os.WriteFile(rcf, []byte(strconv.Itoa(rc)+"\n"), 0o600)
+			delete(j.groups, m.ID)
+			delete(j.running, m.ID)
+		}
+		j.mu.Unlock()
 	}()
 	return m.ID, nil
 }
@@ -203,8 +217,12 @@ func (j *jobs) isRunning(id string) bool {
 // ctl hands a running carrier test one command ("skip LABEL" or "stop"): the manager polls ID.ctl (WAT_AT_CTL)
 // and acts on the lines it has not seen yet.
 func (j *jobs) ctl(id, line string) error {
-	if v, ok := j.get(id); !ok || v.State != "running" {
+	v, ok := j.get(id)
+	if !ok || v.State != "running" {
 		return fmt.Errorf("that job is not running")
+	}
+	if line == "cancel" {
+		return j.cancel(v)
 	}
 	f, err := os.OpenFile(j.path(id, "ctl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -215,6 +233,61 @@ func (j *jobs) ctl(id, line string) error {
 		err = cerr
 	}
 	return err
+}
+
+// cancel targets only groups started by this runner or the job's own transient unit.
+// A Go callback shares the panel process and cannot safely be signalled.
+func (j *jobs) cancel(v JobView) error {
+	id := v.ID
+	if v.Unit != "" {
+		if v.Unit != "panel-job-"+id {
+			return fmt.Errorf("invalid job unit")
+		}
+		signal := func(sig string) error {
+			ctx, done := context.WithTimeout(context.Background(), 3*time.Second)
+			defer done()
+			return exec.CommandContext(ctx, "systemctl", "kill", "--signal="+sig, v.Unit).Run()
+		}
+		if err := signal("SIGTERM"); err != nil {
+			return fmt.Errorf("could not stop job unit: %w", err)
+		}
+		time.Sleep(2 * time.Second)
+		// A unit that exited on TERM may already have been collected.
+		if err := signal("SIGKILL"); err != nil {
+			ctx, done := context.WithTimeout(context.Background(), 3*time.Second)
+			defer done()
+			cmd := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", v.Unit)
+			if cmd.Run() == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() < 3 {
+				return fmt.Errorf("could not confirm job stopped: %w", err)
+			}
+		}
+	} else {
+		j.mu.Lock()
+		pid := j.groups[id]
+		if pid <= 0 {
+			j.mu.Unlock()
+			return fmt.Errorf("this job has no separate process to stop")
+		}
+		err := syscall.Kill(-pid, syscall.SIGTERM)
+		if err != nil && err != syscall.ESRCH {
+			j.mu.Unlock()
+			return err
+		}
+		delete(j.groups, id)
+		j.mu.Unlock()
+		defer j.setRunning(id, false)
+		deadline := time.Now().Add(2 * time.Second)
+		for syscall.Kill(-pid, 0) != syscall.ESRCH {
+			if time.Now().After(deadline) {
+				if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+					return err
+				}
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	return os.WriteFile(j.path(id, "rc"), []byte("130\n"), 0o600)
 }
 
 func validJobID(id string) bool {
@@ -248,12 +321,16 @@ func (j *jobs) get(id string) (JobView, bool) {
 		v.State = "done"
 		if v.RC != 0 {
 			v.State = "failed"
+			if v.RC == 130 {
+				v.Log = append(v.Log, "Job cancelled")
+			}
 		}
 		return v, true
 	}
 	v.State = "running"
 	j.mu.Lock()
 	mine := j.running[id]
+	v.Cancellable = v.Unit != "" || j.groups[id] > 0
 	j.mu.Unlock()
 	if !mine && time.Since(time.Unix(v.Started, 0)) > 10*time.Second {
 		alive := false

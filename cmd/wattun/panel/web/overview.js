@@ -1,6 +1,6 @@
 // The Overview: what runs now, where it goes, what needs doing.
 import {h,ico,btn,ib,spin,sum,card,small,head,bar,serverName,part,live,onLeave,tip,tb,spl,bytes,bytesParts,dur,ago,when,pickOne,nowS,nowD,rateStr,rateUnit,speedVal} from './ui.js';
-import {S,entryID,tunnels,tun,statusOf,isUp,exitLabel,cityOf,hereName,latest,newer,reconnecting,loadTests,testsOf,usual,portsOf,running,onJobs,jobTunnel,get} from './store.js';
+import {S,entryID,switchEntry,tunnels,tun,statusOf,isUp,exitLabel,cityOf,hereName,latest,newer,reconnecting,loadTests,testsOf,usual,portsOf,running,onJobs,jobTunnel,get} from './store.js';
 import {runs} from './charts.js';
 import {bars} from './plot.js';
 import {liveCard,spark,latCard,upCard,unit} from './live.js';
@@ -10,6 +10,7 @@ import {mapCard,viaOf,hostRate} from './map.js';
 import {newTunnel,addServer} from './wizard.js';
 import {needCard,needs} from './activity.js';
 import {pairCard,hostBars} from './servers.js';
+import {routeMatrix} from './matrix.js';
 import {allOverview} from './entries.js';
 import {go} from './app.js';
 const names=a=>a.length<3?a.join(' and '):a.slice(0,2).join(', ')+' and '+(a.length-2)+' more';
@@ -43,10 +44,14 @@ function exitCard(cls){const K=S.ov.kharej;if(!K.length)return card(cls,'Exit se
 function hereCard(cls){const o=S.ov.host,L=latest(),bk=h('span.n',null,'–');if(!entryID)get('backups').then(j=>{const b=j&&j.backups&&j.backups[0];bk.textContent=b?when(b.t):'never'});const up=h('span.n');live(()=>up.textContent='up '+dur(S.ov.host.uptime_s));
   return card(cls,'This server',up,serverName(S.ov.label,hereName()),hostBars(()=>S.ov.host),h('div.mt',null,h('div.kv',null,h('span',null,'Version'),h('span.n',null,o.version+(L&&newer(L,o.version)?', '+L+' is out':', newest'),bbrTag(o.bbr))),!entryID&&h('div.kv',null,h('span',null,'Last backup'),bk),h('div.kv',null,h('span',null,entryID?'Primary two-step sign-in':'Two-step sign-in'),S.ov.twofa?h('span',null,'on'):btn('Turn on','',()=>go('settings/account')))))}
 export function overviewPage(view){
-  if(S.ov.entries&&S.fleetScope!==false&&view!=='entry')return allOverview();
+  if(S.ov.entries&&S.fleetScope!==false&&view!=='entry'){
+    const page=allOverview(),matrix=routeMatrix(true,switchEntry,newTunnel);
+    if(matrix)page[1].append(matrix);
+    return page
+  }
   if(entryID&&!S.ov.online)return [head('Overview',S.ov.label+' is unreachable. Waiting to reconnect.')];
   const T=tunnels(),kh=S.ov.host.role==='kharej';
-  if(!T.length)return[head('Overview',kh?'This is an exit server. Its tunnels are made from the entry server.':'Nothing runs here yet.',tgPill()),h('div.grid',null,kh?pairCard('c8'):h('div.c8.stack',null,empty()),h('div.c4.stack',null,hereCard(''),needCard('')))];
+  if(!T.length)return[head('Overview',kh?'This is an exit server. Its tunnels are made from the entry server.':'Nothing runs here yet.',tgPill()),h('div.grid',null,!kh&&routeMatrix(false,(_,path)=>go(path),newTunnel),kh?pairCard('c8'):h('div.c8.stack',null,empty()),h('div.c4.stack',null,hereCard(''),needCard('')))];
   const by=c=>T.filter(t=>statusOf(t)[0]===c),dn=by('down'),off=T.filter(t=>!t.active&&!t.enabled),bz=T.filter(t=>S.busy[t.name]),first=dn[0],w=first&&(S.ov.watchdog||[]).find(x=>x.name===first.name);
   const say=dn.length?[h('b.badt',null,names(dn.map(t=>t.name))),dn.length===1?' has no link'+(w&&w.ongoing_since?' for '+dur(nowS()-w.ongoing_since):'')+'.':' have no link.',T.length>dn.length&&' Everything else is working.']:bz.length?names(bz.map(t=>t.name))+(bz.length>1?' are':' is')+' starting.':off.length?names(off.map(t=>t.name))+(off.length>1?' are':' is')+' stopped. Everything else is working.':T.length===1?T[0].name+' is working.':'All '+T.length+' tunnels are working.';
   const ir=T.some(t=>t.role==='Iran'),all=T.map(t=>t.name);
@@ -54,6 +59,7 @@ export function overviewPage(view){
   const n1=(id,key,f)=>part('o-'+id,key,f);
   return[head('Overview',say,tgPill(),dn.length===1&&!S.busy[first.name]&&btn('Restart '+first.name,'pri',()=>unit(first.name,'restart'),'restart')),h('div.grid.ov',null,
     n1('live',all,()=>liveCard(all,ir?'c5':'c8')),ir&&n1('map',[K,up,S.ov.geo,S.ov.label],()=>mapCard('c4')),n1('up',[wd,slow,up],()=>upCard(ir?'c3':'c4')),
+    !kh&&routeMatrix(false,(_,path)=>go(path),newTunnel),
     n1('rows',[st,ir],()=>card(ir?'c9.first':'c12',['Tunnels',small(T.length)],h('div.wb',null,!kh&&btn('New tunnel','',()=>newTunnel(),'plus'),ib('more','All tunnels',e=>bulkMenu(e.currentTarget))),rows())),ir&&n1('test',T.filter(t=>t.role==='Iran').map(t=>t.name),()=>testCard('c3')),
     n1('today',[S.tr&&S.tr.hours,topPorts(),new Date().getHours()],()=>todayCard('c5')),kh?n1('pair',up,()=>pairCard('c4')):n1('exit',[K,S.ov.geo],()=>exitCard('c4')),n1('here',[S.ov.label,o.version,o.bbr,S.ov.latest,S.ov.twofa,S.ov.geo],()=>hereCard('c3')),
     n1('jobs',1,()=>jobsCard('c5')),n1('lat',up,()=>latCard('c4',T)),n1('need',[needs().map(x=>x.slice(0,4)),slow],()=>needCard('c3')))]}

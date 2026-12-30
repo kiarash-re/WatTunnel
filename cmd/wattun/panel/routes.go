@@ -79,6 +79,7 @@ var routes = []route{
 	{"POST", "tunnels/*/tune", tierManage, 0, (*Server).apiTune},
 	{"POST", "tunnels/*/rename", tierManage, 0, (*Server).apiRename},
 	{"POST", "tunnels/*/use", tierManage, 0, (*Server).apiUse},
+	{"POST", "tunnels/*/carrier", tierManage, 0, (*Server).apiCarrier},
 	{"GET", "tunnels/*/paths", tierRead, 0, (*Server).apiPaths},
 	{"GET", "tunnels/*/settings", tierRead, 0, (*Server).apiTunnelSettings},
 	{"GET", "tunnels/*/carriers", tierRead, 0, (*Server).apiCarriers},

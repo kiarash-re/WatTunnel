@@ -450,6 +450,56 @@ func (s *Server) apiUse(c *call) {
 	s.jobReply(c, "switch carrier "+what, t.Name, id, err)
 }
 
+var switchCarriers = func() map[string]bool {
+	m := map[string]bool{
+		"icmp": true, "udp": true, "tcp": true, "tls": true, "ws": true, "wss": true,
+		"h2": true, "h2c": true, "grpc": true, "gre": true, "gre-plain": true, "ipip": true,
+		"gre-tcp": true, "gre-tcp-plain": true, "ipip-tcp": true, "ptcp": true, "spray": true,
+	}
+	for _, n := range wat.RawShapedCarrierNames() {
+		m[n] = true
+	}
+	for _, n := range wat.UDPShapedCarrierNames() {
+		m[n] = true
+	}
+	return m
+}()
+
+// apiCarrier atomically switches a tunnel's carrier on both Exit and Entry, rolling back if the new link does not come up.
+func (s *Server) apiCarrier(c *call) {
+	t, ok := s.tunnel(c.arg[0])
+	if !ok {
+		c.fail(http.StatusNotFound, "no such tunnel")
+		return
+	}
+	if t.Role != "Iran" {
+		c.fail(http.StatusBadRequest, "Carrier switch runs on an entry tunnel.")
+		return
+	}
+	var in struct {
+		Carrier string `json:"carrier"`
+	}
+	if c.json(&in) != nil || !switchCarriers[in.Carrier] {
+		c.fail(http.StatusBadRequest, "Pick a valid non-auto carrier (for example: udp, tcp, tls, ws, wss, h2, h2c, grpc, icmp, gre, ipip).")
+		return
+	}
+	title := "Switch " + t.Name + " to " + in.Carrier
+	var (
+		id  string
+		err error
+	)
+	if sw, ok := s.be.(interface {
+		SwitchCarrier(name, carrier string, say func(string, ...any)) error
+	}); ok {
+		id, err = s.jobs.do("carrier", title, c.sess.User, func(say func(string, ...any)) error {
+			return sw.SwitchCarrier(t.Name, in.Carrier, say)
+		})
+	} else {
+		id, err = s.jobs.run("carrier", title, c.sess.User, s.be.ManagerArgv("switch-carrier", t.Name, in.Carrier, "--yes"))
+	}
+	s.jobReply(c, "switch carrier "+in.Carrier, t.Name, id, err)
+}
+
 // The Settings tab (4.0.1). Every change goes through the console's own checks (mgr.ApplySettings, the preset
 // and diagnose commands); the panel only shows the choices.
 func (s *Server) apiTunnelSettings(c *call) {
@@ -1373,8 +1423,25 @@ func (s *Server) apiJob(c *call) {
 // apiJobCtl: the carrier test's buttons. skip ends the probe of LABEL (the one running now); stop ends the test,
 // and the manager ranks what it measured so far and goes on as if the plan ended there.
 func (s *Server) apiJobCtl(c *call) {
-	var in struct{ Cmd, Label string }
-	if c.json(&in) != nil || (in.Cmd != "skip" && in.Cmd != "stop") || len(in.Label) > 96 || strings.ContainsAny(in.Label, "\r\n") {
+	var in struct {
+		Action string `json:"action"`
+		Cmd    string `json:"cmd"`
+		Label  string `json:"label"`
+	}
+	if c.json(&in) != nil || len(in.Label) > 96 || strings.ContainsAny(in.Label, "\r\n") {
+		c.fail(http.StatusBadRequest, "bad request")
+		return
+	}
+	if in.Action == "cancel" || in.Cmd == "cancel" {
+		if err := s.jobs.ctl(c.arg[0], "cancel"); err != nil {
+			c.fail(http.StatusConflict, err.Error())
+			return
+		}
+		s.audit(c, "job cancel", c.arg[0], "ok")
+		c.ok(map[string]bool{"ok": true})
+		return
+	}
+	if in.Cmd != "skip" && in.Cmd != "stop" {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
 	}

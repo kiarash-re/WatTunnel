@@ -1,5 +1,5 @@
 // Tunnels: cards that do everything, the page of one tunnel, and every action on a tunnel or its ports.
-import {h,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,bytes,dur,when,ago,toast,modal,nowS,rate,rateVal,rateStr,speedStr,rateUnit,speedVal} from './ui.js';
+import {h,sv,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,bytes,dur,when,ago,toast,modal,nowS,rate,rateVal,rateStr,speedStr,rateUnit,speedVal} from './ui.js';
 import {S,khOf,entryID,switchEntry,fleetRows,exitLabel,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs} from './store.js';
 import {liveCard,mini,ribbonOf,unit,bootView,wdOf} from './live.js';
 import {runSpeed,runTune,askTest,tool,jobsCard,tokenBox,useCarrier,lastResults} from './jobs.js';
@@ -7,6 +7,8 @@ import {sourcePicker} from './ipv6.js';
 import {newTunnel} from './wizard.js';
 import {carLabel} from './carriers.js';
 import {go,redraw} from './app.js';
+import {openCmdk} from './cmdk.js';
+void openCmdk;
 const P=n=>'tunnels/'+enc(n);
 export const pill=t=>{const [c,w]=statusOf(t);return pillOf(c,w)};
 export const carName=t=>(t.carrier||'–').replace(/\+/g,' + ')+(t.reverse?', reverse':'');
@@ -71,10 +73,242 @@ const blocked=(p,t)=>{const b=blockedOf(t.name).split(',').map(x=>x.trim());retu
 const chip=(p,t)=>tip(h('button.pc.m'+(blocked(p,t)?'.bad':''),{type:'button',onclick:()=>go('tunnels/'+t.name)},p.here+(p.exit!==p.here?' → '+p.exit:'')+(p.udp?' udp':'')),()=>portTip(portsOf(tun(t.name)||t).find(x=>x.raw===p.raw)||p,t));
 export const quota=(p,t)=>{const u=p.u,x=Math.min(100,u.quota_used/u.quota_limit*100);return tip(h('div.qb',null,h('span.mut',null,'Quota of '+p.here),h('div.trk'+(x>=90?'.hot':''),null,h('i',{css:{width:x+'%'}})),h('span.n',null,bytes(u.quota_used)+' of '+bytes(u.quota_limit))),()=>tb('Port '+p.here,x.toFixed(0)+' %',[],(u.exceeded?'Used up: the port is closed. ':'')+(u.resets_at?'Starts again '+when(u.resets_at)+'.':'')))};
 function route(t){const v=h('em.n'),r=h('div.rt',null,h('span',null,iran(t)?hereName():placeOf(t)),h('div.pk',null,h('i'),h('i'),h('i'),v),h('span',null,iran(t)?placeOf(t):hereName()));live(()=>{const l=S.live[t.name]||{},s=statusOf(t);v.textContent=isUp(t)?(l.rtt?l.rtt.toFixed(0)+' ms':'up'):s[1].toLowerCase()});return r}
-function tcard(t){const n=t.name,big=h('div.big.n'),up=h('span.n'),us=h('b.n'),lo=h('b.n'),td=h('b.n'),ps=portsOf(t),q=ps.filter(p=>p.u&&p.u.quota_limit>0).slice(0,2),ok=isUp(t),open=()=>go('tunnels/'+n),st=statusOf(t),cls=S.busy[n]?'busy':st[0]==='down'?'down':st[0]==='off'?'off':'up';
-  live(()=>{const l=S.live[n]||{};odo(big,rateVal(l.down||0),rateVal(l.down||0)<9.95?2:1);up.textContent='↑ '+rateStr(l.up);us.textContent=ok?l.conns||0:'–';lo.textContent=ok?(l.loss||0).toFixed(1)+' %':'–';td.textContent=todayOf(n)?bytes(todayOf(n)):'–'});ps.sort((a,b)=>(blocked(b,t)?1:0)-(blocked(a,t)?1:0));
-  return h('section.card.tcard.st-'+cls,{css:{'--c':colOf(n)},'data-n':(n+' '+t.carrier+' '+placeOf(t)+' '+ps.map(p=>p.here).join(' ')).toLowerCase()},h('div.tch',null,h('button.tn',{type:'button',onclick:open},n),h('span.cc',null,carName(t)),pill(t),ib('more','More for '+n,e=>tmenu(e.currentTarget,t,true))),route(t),
-   h('div.tnum',null,h('div',null,big,up),h('div.st',null,h('div',null,h('span',null,'Conns'),us),h('div',null,h('span',null,'Loss'),lo),h('div',null,h('span',null,'Today'),td))),['down','off'].includes(statusOf(t)[0])&&(S.live[n]||!t.active)?noLink(t):mini(n,96),h('div.tcu',null,ribbonOf(n,{})),
+/* ================= live 60s sparklines & quick filters ================= */
+const SPARK_N=60,sparkRing=new Map();
+const TUN_CSS_ID='wt-tun-ui-css';
+const TUN_CSS=`
+.wt-fbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:-4px 0 14px}
+.wt-fchips{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.wt-fchip{height:30px;padding:0 11px;border:1px solid var(--line2);border-radius:999px;background:var(--card);color:var(--mut);font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;gap:6px;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+.wt-fchip:hover{background:var(--hover);color:var(--fg)}
+.wt-fchip[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.wt-fchip .wt-fc{font-size:11.5px;opacity:.72}
+.wt-fchip[aria-pressed=false].bad .wt-fc{color:var(--redT);opacity:1}
+.wt-fchip[aria-pressed=false].warn .wt-fc{color:var(--orangeT);opacity:1}
+.wt-fsearch{position:relative;display:flex;align-items:center;flex:0 1 250px;min-width:170px}
+.wt-fsearch .in{height:32px;border-radius:999px;background:var(--card);border:1px solid var(--line2);padding:0 28px 0 12px;font-size:13px}
+.wt-fsearch .in:focus{border-color:var(--dim)}
+.wt-fclr{position:absolute;right:5px;width:22px;height:22px;border:0;border-radius:50%;background:none;color:var(--dim);display:grid;place-items:center;padding:0}
+.wt-fclr:hover{background:var(--hover);color:var(--fg)}
+.wt-fclr .i{width:12px;height:12px}
+.wt-fempty{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 18px;margin-bottom:14px;font-size:13.5px;color:var(--mut)}
+.wt-sparkw{display:inline-flex;align-items:center;flex:none;width:64px;height:18px;vertical-align:middle}
+.wt-spark{display:block;width:64px;height:18px;overflow:visible}
+@media(max-width:860px){.wt-fsearch{flex:1 1 100%;min-width:0}}
+`;
+let tunSheetDone=false;
+function ensureTunStyle(){
+  if(typeof document==='undefined')return;
+  if(!document.getElementById?.(TUN_CSS_ID)){
+    const st=document.createElement('style');
+    st.id=TUN_CSS_ID;st.textContent=TUN_CSS;
+    const host=document.head||document.body;
+    if(host&&typeof host.append==='function')host.append(st);
+  }
+  if(!tunSheetDone&&typeof CSSStyleSheet==='function'&&'adoptedStyleSheets' in document){
+    tunSheetDone=true;
+    try{const sh=new CSSStyleSheet();sh.replaceSync(TUN_CSS);document.adoptedStyleSheets=[...document.adoptedStyleSheets,sh]}catch(e){}
+  }
+}
+function sparkEntry(eid,name){
+  const k=(eid||'')+':'+name;
+  let b=sparkRing.get(k);
+  if(!b){
+    b={d:new Float64Array(SPARK_N),u:new Float64Array(SPARK_N),head:0,len:0,lastT:-1};
+    if((eid||'')===(entryID||'')&&S.hist[name]?.length){
+      const src=S.hist[name].slice(-SPARK_N);
+      for(const x of src){
+        b.d[b.head]=Math.max(0,x.d||0);b.u[b.head]=Math.max(0,x.u||0);
+        b.head=(b.head+1)%SPARK_N;if(b.len<SPARK_N)b.len++;b.lastT=x.t||-1;
+      }
+    }
+    sparkRing.set(k,b);
+  }
+  return b;
+}
+function pushSpark(eid,name,down,up,ts){
+  const b=sparkEntry(eid,name),dv=Math.max(0,down||0),uv=Math.max(0,up||0);
+  if(ts&&b.lastT===ts&&b.len>0){
+    const prev=(b.head-1+SPARK_N)%SPARK_N;
+    b.d[prev]=dv;b.u[prev]=uv;return b;
+  }
+  b.d[b.head]=dv;b.u[b.head]=uv;
+  b.head=(b.head+1)%SPARK_N;if(b.len<SPARK_N)b.len++;
+  if(ts)b.lastT=ts;
+  return b;
+}
+function readSpark(b){
+  const n=b.len,d=new Array(n),u=new Array(n),start=(b.head-n+SPARK_N)%SPARK_N;
+  for(let i=0;i<n;i++){const idx=(start+i)%SPARK_N;d[i]=b.d[idx];u[i]=b.u[idx]}
+  return{d,u,n};
+}
+function syncFleetSparks(){
+  const ts=S.t||0;if(!ts)return;
+  const fl=S.fleetLive||{};
+  for(const eid in fl){
+    for(const r of fl[eid]||[]){
+      if(r&&r.name){const ok=!r.metrics||r.alive;pushSpark(eid,r.name,ok?r.down:0,ok?r.up:0,ts)}
+    }
+  }
+}
+function miniSpark(eid,name){
+  ensureTunStyle();
+  const W=64,H=18,padT=2,padB=2,plotH=H-padT-padB;
+  const base=sv('line',{x1:'0',y1:String(H-1),x2:String(W),y2:String(H-1),stroke:'var(--line2)','stroke-width':'0.75',opacity:'0.65'});
+  const area=sv('path',{fill:'var(--green)','fill-opacity':'0.14',stroke:'none',d:''});
+  const upLine=sv('path',{fill:'none',stroke:'var(--violet)','stroke-width':'1.1','stroke-linecap':'round','stroke-linejoin':'round',opacity:'0.8',d:''});
+  const dnLine=sv('path',{fill:'none',stroke:'var(--green)','stroke-width':'1.5','stroke-linecap':'round','stroke-linejoin':'round',d:''});
+  const dot=sv('circle',{r:'1.6',fill:'var(--green)',cx:'-10',cy:'-10',opacity:'0'});
+  const svg=sv('svg',{viewBox:`0 0 ${W} ${H}`,width:String(W),height:String(H),class:'wt-spark','aria-hidden':'true'},base,area,upLine,dnLine,dot);
+  const wrap=h('span.wt-sparkw',{css:{display:'inline-flex','align-items':'center',flex:'none',width:W+'px',height:H+'px'}},svg);
+  tip(wrap,()=>{
+    const{d,u,n}=readSpark(sparkEntry(eid,name));
+    if(!n)return null;
+    const dMax=Math.max(...d),uMax=Math.max(...u),dAvg=d.reduce((a,x)=>a+x,0)/n;
+    return tb(name+' · last '+n+' s',rateStr(d[n-1]),[
+      {c:'var(--green)',l:'Down peak',v:rateStr(dMax)},
+      {c:'var(--green)',l:'Down avg',v:rateStr(dAvg)},
+      {c:'var(--violet)',l:'Up peak',v:rateStr(uMax)}
+    ]);
+  });
+  const update=(down,up,alive)=>{
+    const b=pushSpark(eid,name,alive?down:0,alive?up:0,S.t||0);
+    const{d,u,n}=readSpark(b);
+    if(n<2){
+      if(n===1&&alive){
+        const y=(H-padB-(d[0]>0?plotH*0.5:0)).toFixed(1);
+        dnLine.setAttribute('d',`M1.5,${y}L${W-1.5},${y}`);upLine.setAttribute('d','');area.setAttribute('d','');
+        dot.setAttribute('cx',String(W-1.5));dot.setAttribute('cy',y);dot.setAttribute('opacity','1');
+      }else{
+        dnLine.setAttribute('d','');upLine.setAttribute('d','');area.setAttribute('d','');dot.setAttribute('opacity','0');
+      }
+      return;
+    }
+    let peak=1024;
+    for(let i=0;i<n;i++){if(d[i]>peak)peak=d[i];if(u[i]>peak)peak=u[i]}
+    const step=(W-3)/(n-1),yOf=v=>(H-padB-Math.min(1,v/peak)*plotH).toFixed(1);
+    let dp='',upP='',lastX='1.5',lastY=String(H-padB);
+    for(let i=0;i<n;i++){
+      const x=(1.5+i*step).toFixed(1),yd=yOf(d[i]),yu=yOf(u[i]);
+      dp+=(i?'L':'M')+x+','+yd;upP+=(i?'L':'M')+x+','+yu;
+      if(i===n-1){lastX=x;lastY=yd}
+    }
+    dnLine.setAttribute('d',dp);upLine.setAttribute('d',upP);
+    area.setAttribute('d',dp+`L${lastX},${H-padB}L1.5,${H-padB}Z`);
+    if(alive){dot.setAttribute('cx',lastX);dot.setAttribute('cy',lastY);dot.setAttribute('opacity','1')}
+    else dot.setAttribute('opacity','0');
+  };
+  return{el:wrap,update};
+}
+function isTunnelV6(t,kh){
+  if(t.ipv6===true)return true;
+  if(t.ipv6===false)return false;
+  const raw=(t.peer||(kh&&kh.host)||'').trim();
+  if(!raw)return false;
+  return raw.split(',').some(seg=>{
+    const s=seg.trim().replace(/^\[([^\]]+)\](?::\d+)?$/,'$1');
+    return /^[0-9a-fA-F:.]+$/.test(s)&&(s.match(/:/g)||[]).length>=2;
+  });
+}
+const CHIPS=[['all','All'],['down','Down'],['loss','High loss'],['ipv6','IPv6'],['ipv4','IPv4']];
+let find='',chipFilter='all';
+function matchChip(c,m){
+  if(c==='all')return true;
+  if(c==='down')return m.down;
+  if(c==='loss')return m.loss>1;
+  if(c==='ipv6')return m.v6;
+  if(c==='ipv4')return !m.v6;
+  return true;
+}
+function tunnelHay(t,extra){
+  const ps=(t.ports||[]).map(p=>String(p).trim()).join(' ');
+  return(t.name+' '+(t.carrier||'')+' '+carName(t)+' '+(t.peer||'')+' '+ps+' '+(extra||'')).toLowerCase();
+}
+function localMeta(t){
+  const st=statusOf(t)[0],l=S.live[t.name],kh=khOf(t);
+  return{down:st==='down'||!t.active,loss:l&&(!l.metrics||l.alive)?(l.loss||0):0,v6:isTunnelV6(t,kh),hay:tunnelHay(t,(kh?.host||'')+' '+placeOf(t))};
+}
+function fleetMeta(e,t){
+  const l=e.online?fleetRows(e).find(x=>x.name===t.name):null,st=entryStatusOf(e,t,l)[0],kh=entryKhOf(e,t);
+  return{down:!e.online||st==='down'||!t.active,loss:e.online&&l&&(!l.metrics||l.alive)?(l.loss||0):0,v6:isTunnelV6(t,kh),hay:tunnelHay(t,(e.label||'')+' '+(kh?.host||'')+' '+entryPlaceOf(e,t))};
+}
+let curFilterApply=null;
+function filterBar(fleet){
+  ensureTunStyle();
+  const counts={},btns={};
+  const chipRow=h('div.wt-fchips',{role:'group','aria-label':'Quick filters',css:{display:'flex','align-items':'center',gap:'6px','flex-wrap':'wrap'}});
+  for(const [k,label] of CHIPS){
+    const cnt=h('span.n.wt-fc');
+    counts[k]=cnt;
+    const b=h('button.wt-fchip'+(k==='down'?'.bad':k==='loss'?'.warn':''),{
+      type:'button',
+      'aria-pressed':chipFilter===k,
+      onclick:()=>{chipFilter=k;syncBtns();apply()}
+    },label,cnt);
+    btns[k]=b;
+    chipRow.append(b);
+  }
+  const clr=h('button.wt-fclr',{type:'button','aria-label':'Clear search',hidden:!find,onclick:()=>{find='';inp.value='';clr.hidden=true;apply();inp.focus()}},ico('x'));
+  const inp=h('input.in',{
+    type:'search',
+    value:find,
+    placeholder:'Search name, port, carrier, peer IP…',
+    'aria-label':'Filter tunnels by name, port, carrier, or peer IP',
+    oninput:e=>{find=e.target.value.toLowerCase().trim();clr.hidden=!find;apply()}
+  });
+  const searchBox=h('div.wt-fsearch',{css:{position:'relative',display:'flex','align-items':'center'}},inp,clr);
+  const emptyNote=h('div.wt-fempty',{hidden:true},
+    h('span',null,'No tunnels match the current filter.'),
+    btn('Reset filters','',()=>{chipFilter='all';find='';inp.value='';clr.hidden=true;syncBtns();apply()})
+  );
+  const syncBtns=()=>{for(const [k] of CHIPS)btns[k].setAttribute('aria-pressed',String(chipFilter===k))};
+  const apply=()=>{
+    const active=chipFilter!=='all'||!!find;
+    let total=0,shown=0,cDown=0,cLoss=0,cV6=0,cV4=0;
+    if(fleet){
+      const E=S.ov?.entries||[],map=new Map();
+      for(const e of E){
+        for(const t of e.tunnels||[]){
+          const m=fleetMeta(e,t);
+          total++;if(m.down)cDown++;if(m.loss>1)cLoss++;if(m.v6)cV6++;else cV4++;
+          const ok=matchChip(chipFilter,m)&&(!find||m.hay.includes(find));
+          if(ok)shown++;
+          map.set((e.id||'')+':'+t.name,ok);
+        }
+      }
+      $$('[data-et]').forEach(r=>{const ok=map.get(r.dataset.et);if(ok!==undefined)r.hidden=!ok});
+      $$('[data-ec]').forEach(c=>{
+        const rows=[...c.querySelectorAll('[data-et]')];
+        if(!active){c.hidden=false;return}
+        c.hidden=!rows.some(r=>!r.hidden);
+      });
+    }else{
+      const T=tunnels(),map=new Map();
+      for(const t of T){
+        const m=localMeta(t);
+        total++;if(m.down)cDown++;if(m.loss>1)cLoss++;if(m.v6)cV6++;else cV4++;
+        const ok=matchChip(chipFilter,m)&&(!find||m.hay.includes(find));
+        if(ok)shown++;
+        map.set(t.name,ok);
+      }
+      $$('.tcard[data-tn]').forEach(c=>{const ok=map.get(c.dataset.tn);if(ok!==undefined)c.hidden=!ok});
+    }
+    counts.all.textContent=String(total);
+    counts.down.textContent=cDown?String(cDown):'';
+    counts.loss.textContent=cLoss?String(cLoss):'';
+    counts.ipv6.textContent=cV6?String(cV6):'';
+    counts.ipv4.textContent=cV4?String(cV4):'';
+    emptyNote.hidden=!(active&&total>0&&shown===0);
+  };
+  curFilterApply=apply;
+  live(()=>{syncFleetSparks();apply()});
+  requestAnimationFrame(apply);
+  return h('div',null,h('div.wt-fbar',{css:{display:'flex','align-items':'center','justify-content':'space-between',gap:'10px','flex-wrap':'wrap',margin:'-4px 0 14px'}},chipRow,searchBox),emptyNote);
+}
+function tcard(t){const n=t.name,big=h('div.big.n'),up=h('span.n'),us=h('b.n'),lo=h('b.n'),td=h('b.n'),sp=miniSpark(entryID||'',n),ps=portsOf(t),q=ps.filter(p=>p.u&&p.u.quota_limit>0).slice(0,2),ok=isUp(t),open=()=>go('tunnels/'+n),st=statusOf(t),cls=S.busy[n]?'busy':st[0]==='down'?'down':st[0]==='off'?'off':'up';
+  live(()=>{const l=S.live[n]||{},alive=isUp(t)&&(!l.metrics||l.alive);odo(big,rateVal(l.down||0),rateVal(l.down||0)<9.95?2:1);up.textContent='↑ '+rateStr(l.up);sp.update(l.down||0,l.up||0,alive);us.textContent=ok?l.conns||0:'–';lo.textContent=ok?(l.loss||0).toFixed(1)+' %':'–';td.textContent=todayOf(n)?bytes(todayOf(n)):'–'});ps.sort((a,b)=>(blocked(b,t)?1:0)-(blocked(a,t)?1:0));
+  return h('section.card.tcard.st-'+cls,{css:{'--c':colOf(n)},'data-tn':n,'data-n':tunnelHay(t,((khOf(t)||{}).host||'')+' '+placeOf(t))},h('div.tch',null,h('button.tn',{type:'button',onclick:open},n),h('span.cc',null,carName(t)),pill(t),ib('more','More for '+n,e=>tmenu(e.currentTarget,t,true))),route(t),
+   h('div.tnum',null,h('div',null,big,h('div',{css:{display:'flex','align-items':'center',gap:'8px','flex-wrap':'wrap'}},up,sp.el)),h('div.st',null,h('div',null,h('span',null,'Conns'),us),h('div',null,h('span',null,'Loss'),lo),h('div',null,h('span',null,'Today'),td))),['down','off'].includes(statusOf(t)[0])&&(S.live[n]||!t.active)?noLink(t):mini(n,96),h('div.tcu',null,ribbonOf(n,{})),
    h('div.pcs',null,ps.slice(0,3).map(p=>chip(p,t)),ps.length>3&&tip(h('button.pc.m',{type:'button',onclick:open},'+'+(ps.length-3)),()=>tb('More ports',null,ps.slice(3,11).map(p=>({l:p.here+(p.exit!==p.here?' → '+p.exit:''),v:p.u?bytes(p.u.down+p.u.up):''})),ps.length>11?'and '+(ps.length-11)+' more':'')),h('button.pc.ad',{type:'button','aria-label':'Add a port to '+n,onclick:()=>addPort(t)},ico('plus'),'Port')),
    q.map(p=>quota(p,t)),blockedOf(n)&&h('div.note.warn',null,ico('warn'),h('p',null,'The exit server refuses port '+blockedOf(n)+'.'),btn('Allow','',()=>allowPorts(t))),h('div.sp1'),iran(t)&&three(t),
    h('div.tcf',null,t.active||S.busy[n]?[btn('Restart','',()=>unit(n,'restart'),'restart'),btn('Stop','',()=>unit(n,'stop'),'stop')]:btn('Start','pri',()=>unit(n,'start'),'play'),btn('Details','',open)),bootView(n))}
@@ -104,27 +338,30 @@ function entryTunnelsCard(e){
     const rows=h('div.rows',null,h('div.tr.hd',null,h('span',null,'Name'),h('span',null,'Status'),h('span.o1',null,'Exit'),h('span.r',null,'Download'),h('span.r.hs',null,'Upload'),h('span.r.hs',null,'Conns'),h('span.r.hs',null,'Latency'),h('span.r.hs.o1',null,'Loss'),h('span')));
     T.forEach((t,i)=>{
       const n=t.name,ps=t.ports||[],openT=()=>switchEntry(e.id,'tunnels/'+n);
-      const st=h('span'),d=h('span.r.n'),u=h('span.r.n.mut.hs'),cn=h('span.r.n.hs'),la=h('span.r.n.hs'),lo=h('span.r.n.hs.o1');
+      const st=h('span'),dVal=h('span'),sp=miniSpark(e.id||'',n),d=h('span.r.n',{css:{display:'inline-flex','flex-direction':'column','align-items':'flex-end',gap:'2px','line-height':'1.2'}},dVal,sp.el),u=h('span.r.n.mut.hs'),cn=h('span.r.n.hs'),la=h('span.r.n.hs'),lo=h('span.r.n.hs.o1');
       live(()=>{
         const l=e.online?fleetRows(e).find(x=>x.name===n):null,[cls,txt]=entryStatusOf(e,t,l),sk=cls+':'+txt;
         if(st.dataset.s!==sk){st.dataset.s=sk;st.replaceChildren(pillOf(cls,txt))}
-        const ok=!!(l&&l.metrics&&l.alive);
-        d.textContent=ok?rateStr(l.down):'–';u.textContent=ok?rateStr(l.up):'–';
+        const ok=!!(e.online&&l&&(!l.metrics||l.alive)&&t.active);
+        dVal.textContent=ok?rateStr(l.down):'–';sp.update(ok?l.down:0,ok?l.up:0,ok);u.textContent=ok?rateStr(l.up):'–';
         cn.textContent=ok?l.conns:'–';la.textContent=ok&&l.rtt?l.rtt.toFixed(0)+' ms':'–';
         lo.textContent=ok?(l.loss||0).toFixed(1)+' %':'–'});
-      rows.append(h('div.tr',{css:{'--w':i,cursor:'pointer'},onclick:ev=>{if(!ev.target.closest('button'))openT()}},
+      rows.append(h('div.tr',{'data-et':(e.id||'')+':'+n,css:{'--w':i,cursor:'pointer'},onclick:ev=>{if(!ev.target.closest('button'))openT()}},
         h('button.nm',{type:'button',onclick:openT},h('b',null,n),h('span',null,carName(t)+' · '+ps.length+(ps.length===1?' port':' ports'))),
         st,h('span.o1.mut',null,entryPlaceOf(e,t)),d,u,cn,la,lo,h('div.ra',null,btn('Open','',openT))))});
     body=rows}
   const sub=e.id?(e.host&&e.host.ip)||'Entry':'Primary'+(e.host&&e.host.ip?' · '+e.host.ip:'');
   const right=h('div.lrt',null,(T.length||!e.online)&&speed,e.online&&T.length>0&&btn('New tunnel','',()=>newTunnel({entry:e.id}),'plus'),h('button.lk',{type:'button',onclick:openEntry},'Open entry'));
-  return card('c12',[e.label,pillOf(e.online?'up':'down',e.online?'Online':'Unreachable'),small(sub)],right,body)}
+  const c=card('c12',[e.label,pillOf(e.online?'up':'down',e.online?'Online':'Unreachable'),small(sub)],right,body);
+  c.dataset.ec=e.id||'_';
+  return c}
 function allTunnelsPage(){
   const E=S.ov.entries||[],total=E.reduce((s,e)=>s+(e.tunnels||[]).length,0);
   const ekey=e=>[e.online,e.label,e.host&&e.host.ip,e.online?0:e.seen,(e.tunnels||[]).map(t=>[t.name,t.active,t.enabled,t.carrier,t.reverse,t.peer,(t.ports||[]).length,entryPlaceOf(e,t),entryBlockedOf(e,t.name)])];
   const hdr=part('ft-head',[E.length,total,E.map(e=>e.online)],()=>{
     const sumEl=h('span');
     live(()=>{
+      syncFleetSparks();
       let up=0;
       for(const e of S.ov&&S.ov.entries||[]){
         if(!e.online)continue;
@@ -132,15 +369,15 @@ function allTunnelsPage(){
         for(const t of e.tunnels||[]){const r=m.get(t.name);if(t.active&&r&&(!r.metrics||r.alive))up++}}
       sumEl.textContent='Total '+total+(total===1?' tunnel':' tunnels')+' across '+E.length+(E.length===1?' entry':' entries')+' · '+up+' up'});
     return head('Tunnels',sumEl,btn('New tunnel','pri',()=>newTunnel(),'plus'))});
-  return[hdr,h('div.grid',null,E.map(e=>part('ft-'+(e.id||'_'),ekey(e),()=>entryTunnelsCard(e))))]}
+  if(total>=2)requestAnimationFrame(()=>curFilterApply&&curFilterApply());
+  return[hdr,total>=2&&part('ft-fbar',['fleet'],()=>filterBar(true)),h('div.grid',null,E.map(e=>part('ft-'+(e.id||'_'),ekey(e),()=>entryTunnelsCard(e))))]}
 /* ================= the list ================= */
-let find='';
 /* what a tunnel's card is made of; everything else on it moves in place */
 const wkey=n=>{const w=wdOf(n)||{};return[w.outages,w.ongoing_since]},tkey=t=>[statusOf(t),blockedOf(t.name),t.active,t.carrier,t.reverse,t.peer,t.ports,t.paired,t.uptime?1:0,placeOf(t),hereName(),wkey(t.name),portsOf(t).filter(p=>p.u&&p.u.quota_limit).map(p=>[p.here,Math.round(p.u.quota_used/p.u.quota_limit*50),p.u.exceeded])];
 export function tunnelsPage(a,b){if(entryID&&!S.ov.online)return[head('Tunnels',S.ov.label+' is unreachable. Waiting to reconnect.')];const t=a&&tun(a);if(t)return tunnelPage(t,b);if(!a&&S.ov.entries&&S.fleetScope!==false&&!entryID)return allTunnelsPage();const T=tunnels(),up=T.filter(isUp).length,down=T.filter(x=>statusOf(x)[0]==='down').length,off=T.filter(x=>statusOf(x)[1]==='Stopped').length,wait=T.some(x=>statusOf(x)[1]==='Checking'),slow=Math.floor(Date.now()/300000);
-  const flt=()=>$$('.tcard').forEach(c=>{c.hidden=!!find&&!c.dataset.n.includes(find)}),f=h('input.in.find',{type:'search',value:find,placeholder:'Find a tunnel or port','aria-label':'Find a tunnel or port',oninput:e=>{find=e.target.value.toLowerCase().trim();flt()}});requestAnimationFrame(flt);
+  if(T.length>=2)requestAnimationFrame(()=>curFilterApply&&curFilterApply());
   if(!T.length)return[head('Tunnels','None on this server yet.'),empty()];
-  return[head('Tunnels',wait?'Asking the tunnels how they are':up+' of '+T.length+' up'+(down?', '+down+' down':'')+(off?', '+off+' stopped':''),T.length>3&&f,btn('New tunnel','pri',()=>newTunnel(),'plus'),ib('more','All tunnels',e=>bulkMenu(e.currentTarget))),h('div.tg',null,T.map(t=>part('t-'+t.name,[tkey(t),slow],()=>tcard(t))),part('t:jobs',1,()=>jobsCard('tgj',null,7)))]}
+  return[head('Tunnels',wait?'Asking the tunnels how they are':up+' of '+T.length+' up'+(down?', '+down+' down':'')+(off?', '+off+' stopped':''),btn('New tunnel','pri',()=>newTunnel(),'plus'),ib('more','All tunnels',e=>bulkMenu(e.currentTarget))),T.length>=2&&part('t-fbar',[entryID,'local'],()=>filterBar(false)),h('div.tg',null,T.map(t=>part('t-'+t.name,[tkey(t),slow],()=>tcard(t))),part('t:jobs',1,()=>jobsCard('tgj',null,7)))]}
 export const empty=()=>h('section.card.hero0',null,h('div.route0',{'aria-hidden':'true'},h('i'),h('span'),h('i')),h('h2',null,'No tunnel yet'),h('p.mut',null,'A tunnel carries your ports from this server to an exit server. Pick the exit server and the ports; the fastest carrier is found for you.'),h('div.wb',null,btn('New tunnel','pri',()=>newTunnel(),'plus')),h('ol.pstep',null,[['Add the exit server','Its token is on its own screen: run '+S.me.cli+' there and press t'],['Choose the ports','The ones your users connect to'],['Let it test','The fastest way through is found and used']].map(([x,y])=>h('li',null,h('div',null,h('b',null,x),h('p.mut',null,y))))));
 /* ================= one tunnel ================= */
 function thead(t,tab){const n=t.name,l=S.live[n]||{};return h('div.head',null,h('div.thd',null,ib('back','All tunnels',()=>go('tunnels')),h('div',null,h('h1',null,n,' ',pill(t)),h('p',null,(iran(t)?hereName()+' to '+placeOf(t):placeOf(t)+' to '+hereName())+' over '+carName(t)+(isUp(t)&&t.uptime?', up '+t.uptime:'')))),h('div.acts',null,seg([['live','Tunnel'],['settings','Settings']],tab,k=>go('tunnels/'+n+(k==='settings'?'/settings':'')),'View'),t.active||S.busy[n]?[btn('Restart','on-bg',()=>unit(n,'restart'),'restart'),btn('Stop','on-bg',()=>unit(n,'stop'),'stop')]:btn('Start','pri',()=>unit(n,'start'),'play'),ib('more','More for '+n,e=>tmenu(e.currentTarget,t))))}

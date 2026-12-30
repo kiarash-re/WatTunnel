@@ -458,3 +458,13 @@ dialog.sheet{margin:auto auto 0;width:100vw;max-width:none;border-radius:26px 26
 .esw button[aria-pressed=false]{padding-right:32px}.sheet .esw :is(summary,button){min-height:44px;font-size:15px}
 .srv-sec{grid-column:1/-1;display:flex;align-items:center;gap:10px;margin:12px 0 2px;font-size:15px;font-weight:550;letter-spacing:-.01em}
 .srv-sec :is(.cnt,.n,small){color:var(--mut);font-size:12px;font-weight:400}.srv-sec::after{content:"";flex:1;height:1px;background:var(--bd,var(--line2))}
+
+h2 small,.fl small,.set b small{margin-inline-start:.5em;color:var(--mut);font-weight:500}
+.active-job{display:inline-flex;align-items:center;max-width:min(100%,19rem);min-width:0;border:1px solid var(--line2);border-radius:999px;background:var(--well);color:var(--fg);overflow:hidden}
+.active-job button{display:flex;align-items:center;gap:8px;min-width:0;height:32px;padding:0 12px;font-size:13px;font-weight:550}
+.active-job button:hover,.active-job button:focus-visible{background:var(--hover)}
+.active-job button:focus-visible{outline-offset:-3px}
+.active-job span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.active-job button+button{flex:none;border-inline-start:1px solid var(--line2);font-size:19px;color:var(--mut);padding:0 10px}
+.active-job button+button:hover{color:var(--red)}
+.main>.active-job{margin-bottom:12px}

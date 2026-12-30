@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -185,6 +187,53 @@ func hostRes(h *panel.Host) {
 	h.CPUs, h.Uptime, h.Load1, h.DiskPct = m.CPUs, m.Uptime, m.Load1, m.DiskPct
 	h.MemPct, h.MemMB, h.SwapPct, h.SwapMB, h.NetRx, h.NetTx = m.MemPct, m.MemMB, m.SwapPct, m.SwapMB, m.NetRx, m.NetTx
 	h.BBR = m.BBR
+	readKernelLimits(h)
+}
+
+func readProcInt(path string) (int, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	if v > math.MaxInt {
+		v = math.MaxInt
+	}
+	return int(v), true
+}
+
+func readKernelLimits(h *panel.Host) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	if maxCT, ok := readProcInt("/proc/sys/net/netfilter/nf_conntrack_max"); ok && maxCT > 0 {
+		if usedCT, ok2 := readProcInt("/proc/sys/net/netfilter/nf_conntrack_count"); ok2 {
+			h.ConntrackUsed = usedCT
+			h.ConntrackMax = maxCT
+		}
+	}
+	if b, err := os.ReadFile("/proc/sys/fs/file-nr"); err == nil {
+		if f := strings.Fields(string(b)); len(f) >= 3 {
+			used, err1 := strconv.ParseInt(f[0], 10, 64)
+			maxFD, err2 := strconv.ParseInt(f[2], 10, 64)
+			if err1 == nil && err2 == nil && used >= 0 && maxFD > 0 {
+				if used > math.MaxInt {
+					used = math.MaxInt
+				}
+				if maxFD > math.MaxInt {
+					maxFD = math.MaxInt
+				}
+				h.FDUsed = int(used)
+				h.FDMax = int(maxFD)
+			}
+		}
+	}
+	if b, err := os.ReadFile("/proc/sys/net/core/default_qdisc"); err == nil {
+		h.Qdisc = strings.TrimSpace(string(b))
+	}
 }
 
 // hostProcs is the answer of host.procs and of the panel's own process list.
@@ -234,6 +283,17 @@ func buildScepterHostInfo(tun string) map[string]any {
 	}
 	if h.BBR != "" {
 		info["bbr"] = h.BBR
+	}
+	if h.ConntrackMax > 0 {
+		info["conntrack_used"] = h.ConntrackUsed
+		info["conntrack_max"] = h.ConntrackMax
+	}
+	if h.FDMax > 0 {
+		info["fd_used"] = h.FDUsed
+		info["fd_max"] = h.FDMax
+	}
+	if h.Qdisc != "" {
+		info["qdisc"] = h.Qdisc
 	}
 	if cpu >= 0 {
 		info["cpu_pct"] = cpu
@@ -658,8 +718,11 @@ func askKharej(k *panel.Kharej, via string) error {
 		ip, _ := m["ip"].(string)
 		ip6, _ := m["ip6"].(string)
 		bbr, _ := m["bbr"].(string)
+		qdisc, _ := m["qdisc"].(string)
 		k.Res = &panel.Host{
 			IP: ip, IP6: ip6, BBR: bbr,
+			ConntrackUsed: int(f("conntrack_used")), ConntrackMax: int(f("conntrack_max")),
+			FDUsed: int(f("fd_used")), FDMax: int(f("fd_max")), Qdisc: qdisc,
 			MemMB: f("mem_mb"), SwapPct: opt("swap_pct"), SwapMB: f("swap_mb"), NetRx: opt("net_rx"), NetTx: opt("net_tx"),
 			Load1: f("load1"), CPUs: int(f("cpus")), MemPct: f("mem_pct"), DiskPct: f("disk_pct"), Uptime: int64(f("uptime_s")),
 			CPUPct: cpuPct, WatCPUPct: f("wat_cpu_pct"), WatMemMB: f("wat_mem_mb"), WatProcs: int(f("wat_procs")),
@@ -897,5 +960,10 @@ func (mgrBackend) PairRotate(via []string) error {
 }
 func (mgrBackend) PairForget(name string) error  { return mgr.PairForget(name) }
 func (mgrBackend) PanelFirewall(open, close int) { mgr.PanelFirewall(open, close) }
+
+func (mgrBackend) SwitchCarrier(name, carrier string, say func(string, ...any)) error {
+	defer dropTunnels()
+	return mgr.SwitchCarrier(name, carrier, say)
+}
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
