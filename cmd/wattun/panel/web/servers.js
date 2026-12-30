@@ -1,7 +1,7 @@
 // Servers: this one and the exit servers it is paired with, their switches, versions and backups. An exit server's own
 // panel shows its pairing token instead.
 import {h,ico,btn,ib,seg,toggle,card,small,head,kv,row,flaps,pillOf,part,live,tip,tb,menu,info,ask,toast,rate,bytes,dur,when,sum} from './ui.js';
-import {allServers,entryActions} from './entries.js';
+import {allServers,entryActions,addEntry} from './entries.js';
 import {S,entryID,api,act,get,enc,tunnels,isUp,colOf,cityOf,hereName,reconnecting,newer,latest,behind,may,loadOverview,toastErr} from './store.js';
 import {askTest,download,tokenBox} from './jobs.js';
 import {unit} from './live.js';
@@ -95,7 +95,7 @@ export function serversPage(view,host){
     S.ov.online&&h('div.grid',null,S.ov.kharej.map(k=>part('peer-'+k.host,[k,S.hosts[24]],()=>exitSrv(k,'c12',true))))];
   const X=S.ov.kharej,o=S.ov.host,kh=o.role==='kharej',B=behind(),L=latest(),up=tunnels().map(t=>[t.name,isUp(t)]),swK=[o.engine_mode,o.daemon_stale,kh];
   const kK=k=>[k.host,k.online,reconnecting(k),k.version,L,k.caps,k.online?0:[k.error,k.seen],k.via,k.link,k.res&&[k.res.engine_mode,!k.res.mem_mb],(k.tunnels||[]).map(t=>[t.name,t.carrier,t.state,t.health,t.ports]),up,S.ov.geo,hasHist(k.host)],Z=X.filter(k=>k.online&&k.version&&newer(L,k.version)&&!may(k,'full')).map(city);
-  return[head(kh?'Server':'Servers',!S.ov.latest?null:B.length?'Version '+L+' is out. '+(B.length>2?B.length+' servers are':B.map((x,i)=>i?x:x[0].toUpperCase()+x.slice(1)).join(' and ')+(B.length>1?' are':' is'))+' behind.':Z.length?Z.join(' and ')+' can go to '+L+' from its own console; this panel may not update it.':(X.length?'Every server runs ':'It runs ')+L+', the newest version.',B.length?btn(B.length>1?'Update all':'Update','pri',B.length===1&&B[0]==='this server'?updateHere:updateAll,'down'):btn('Check for updates','on-bg',check,'restart'),!kh&&btn('Add an exit server',B.length?'on-bg':'pri',addServer,'plus')),
+  return[head(kh?'Server':'Servers',!S.ov.latest?null:B.length?'Version '+L+' is out. '+(B.length>2?B.length+' servers are':B.map((x,i)=>i?x:x[0].toUpperCase()+x.slice(1)).join(' and ')+(B.length>1?' are':' is'))+' behind.':Z.length?Z.join(' and ')+' can go to '+L+' from its own console; this panel may not update it.':(X.length?'Every server runs ':'It runs ')+L+', the newest version.',B.length?btn(B.length>1?'Update all':'Update','pri',B.length===1&&B[0]==='this server'?updateHere:updateAll,'down'):btn('Check for updates','on-bg',check,'restart'),!kh&&btn('Add an entry server','on-bg',addEntry,'plus'),!kh&&btn('Add an exit server',B.length?'on-bg':'pri',addServer,'plus')),
     h('div.grid',null,part('s-here',[o.version,L,o.engine_mode,o.clock_synced,o.ip,up,S.ov.geo],hereSrv),
       kh?part('s-pair',up,()=>pairCard('c12')):X.length?X.map((k,i)=>{const w=i===X.length-1&&X.length%2===1;return part('s-'+k.host,[w,kK(k)],()=>exitSrv(k,w?'c12':'c6',w))}):part('s-none',1,()=>h('section.card.c12.srv.addk',null,h('div.route0',{'aria-hidden':'true'},h('i'),h('span'),h('i')),h('h2',null,'No exit server yet'),h('p.mut',null,'Pair one with its token. This panel then makes the tunnels on both servers, updates them and backs them up.'),h('div.wb',null,btn('Add an exit server','pri',addServer,'plus')))),
       part('s-sw',swK,()=>switches('c6')),part('s-bk',1,()=>backups('c6')))]}

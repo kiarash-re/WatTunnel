@@ -31,10 +31,10 @@ async function invite(){
   const t=h('textarea.in',{rows:4,readonly:true,value:r.token,'aria-label':'Entry pairing token'});
   info('Entry pairing token',h('div.tokb',null,h('div',null,t,btn('Copy the token','pri',()=>copy(r.token),'copy'),
     h('p.hint',null,'Keep this token private. It works once for 10 minutes. On the primary, open Servers, then More for this server and Add an entry server.'))))}
-async function addEntry(){
+export async function addEntry(){
   const r=await act('entries/add',{title:'Add an entry server',full:true,ok:'Pair entry',
     fields:[{k:'label',label:'Entry name',ph:'Tehran-2',hint:'Use letters, numbers, - or _.'},
-      {k:'token',area:true,rows:4,label:'Entry pairing token',ph:'wate1:',hint:'On the other entry, open Servers, then More for this server and Make an entry token.'}]});
+      {k:'token',area:true,rows:4,label:'Entry pairing token',ph:'wate1:',hint:'On the other entry, run wattun panel entry-token (or open Servers → More → Make an entry token).'}]});
   if(r){toast('Entry paired');await loadOverview()}}
 const revoke=()=>act('entries/revoke',{title:'Revoke entry access?',full:true,danger:true,ok:'Revoke',
   confirm:'The primary loses access to this entry. Unused invitations expire now. Tunnels keep running.'}).then(r=>r&&toast('Access revoked'));

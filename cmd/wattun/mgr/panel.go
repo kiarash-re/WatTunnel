@@ -53,8 +53,10 @@ func panelCmd(args []string) int {
 		return b2i(panel2FAEnroll())
 	case "2fa-reset":
 		return b2i(panel2FAReset())
+	case "entry-token":
+		return b2i(panelEntryToken(args[1:]))
 	default:
-		fmt.Fprintln(Stderr, "usage: wattun panel on [--domain NAME] | off [--forget] | url | status | reset | 2fa | 2fa-reset")
+		fmt.Fprintln(Stderr, "usage: wattun panel on [--domain NAME] | off [--forget] | url | status | reset | 2fa | 2fa-reset | entry-token [--addr IP:PORT]")
 		return 2
 	}
 }
@@ -425,6 +427,7 @@ func panelMenu() {
 		if panelOn() {
 			items = append(items,
 				Item{Key: "u", Label: "Show address", Desc: "address, username, certificate, QR code"},
+				Item{Key: "e", Label: "Entry pairing token", Desc: "pair this entry server into another primary panel"},
 				Item{Key: "2", Label: "Two-factor", Desc: "set up 2FA with a QR code"},
 				Item{Key: "r", Label: "New password", Desc: "signs every browser out"},
 				Item{Key: "x", Label: "Turn 2FA off", Desc: "if the phone is lost"},
@@ -450,6 +453,8 @@ func panelMenu() {
 			panelEnable("")
 		case "u":
 			panelShow(true)
+		case "e":
+			panelEntryToken(nil)
 		case "2":
 			panel2FAEnroll()
 		case "r":
@@ -466,6 +471,74 @@ func panelMenu() {
 
 // PanelUnit is the panel's systemd unit name (the panel restarts itself after a certificate change).
 func PanelUnit() string { return panelUnit() }
+
+// panelEntryToken prints a one-use 10-minute wate1: entry pairing token from
+// the terminal so secondary Entry servers can be paired into a primary panel
+// without opening their browser UI.
+func panelEntryToken(args []string) bool {
+	addr := ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--addr":
+			if i+1 >= len(args) {
+				Err("usage: wattun panel entry-token [--addr IP:PORT]")
+				return false
+			}
+			i++
+			addr = strings.TrimSpace(args[i])
+		default:
+			if strings.HasPrefix(args[i], "--addr=") {
+				addr = strings.TrimSpace(strings.TrimPrefix(args[i], "--addr="))
+			} else if !strings.HasPrefix(args[i], "-") && addr == "" {
+				addr = strings.TrimSpace(args[i])
+			} else {
+				Err("usage: wattun panel entry-token [--addr IP:PORT]")
+				return false
+			}
+		}
+	}
+	cfg, err := panel.LoadConfig(panelConf())
+	if err != nil {
+		Err("The web panel is not enabled on this server yet.")
+		Hint("Run 'wattun panel on' first, then 'wattun panel entry-token'.")
+		return false
+	}
+	if !panelOn() {
+		Warn("The web panel service (" + panelUnit() + ") is currently stopped; start it with 'wattun panel on' before pairing.")
+	}
+	if addr == "" {
+		ip := PublicIPCached()
+		if ip == "" {
+			if addrs, err := net.InterfaceAddrs(); err == nil {
+				for _, a := range addrs {
+					if ipn, ok := a.(*net.IPNet); ok && ipn.IP.IsGlobalUnicast() && ipn.IP.To4() != nil {
+						ip = ipn.IP.String()
+						break
+					}
+				}
+			}
+		}
+		if ip == "" {
+			Err("Could not detect this server's IP address.")
+			Hint("Pass it explicitly: wattun panel entry-token --addr <IP>:" + strconv.Itoa(cfg.Port))
+			return false
+		}
+		addr = net.JoinHostPort(ip, strconv.Itoa(cfg.Port))
+	} else if _, _, err := net.SplitHostPort(addr); err != nil {
+		addr = net.JoinHostPort(strings.Trim(addr, "[]"), strconv.Itoa(cfg.Port))
+	}
+	tok, err := panel.MakeEntryToken(panelDataDir(), addr)
+	if err != nil {
+		Err("Could not create entry pairing token: " + err.Error())
+		return false
+	}
+	Ok("Entry pairing token (valid 10 min, single-use, address " + addr + "):")
+	Say("")
+	Say("  " + BOLD + tok + RST)
+	Say("")
+	Hint("On your primary panel, open Servers → Add an entry server and paste this token.")
+	return true
+}
 
 // panelDomainOK: a host name whose address is this server's public IP (when that is known), so Let's Encrypt can
 // check it. It prints why not.
