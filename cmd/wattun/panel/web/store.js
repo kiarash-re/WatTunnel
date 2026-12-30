@@ -1,6 +1,6 @@
 // Everything the pages read: the API, the live stream, the job list, and what a tunnel's state means.
 import {$,sum,toast,ask,tickLive,store,syncClock} from './ui.js';
-export const S={me:null,rawOv:null,ov:null,ovSeq:0,fleetLive:{},live:{},hist:{},t:0,on:false,es:null,busy:{},jobs:[],job:{},jobsAt:0,lastTest:null,hosts:{}};
+export const S={me:null,rawOv:null,ov:null,ovSeq:0,fleetScope:false,fleetLive:{},live:{},hist:{},t:0,on:false,es:null,busy:{},jobs:[],job:{},jobsAt:0,lastTest:null,hosts:{}};
 export const enc=encodeURIComponent;
 // An absent parameter follows the fleet as peers join or leave. An explicit
 // primary stays local, including when a second Entry is paired later.
@@ -16,7 +16,7 @@ function clearEntry(){
     jobs:[],job:{},jobsAt:0,fresh:null,hist:{},busy:{},live:{}})}
 export function switchEntry(id,page){
   autoScope=id==='all';
-  fleetScope=autoScope&&S.rawOv?.entries?.length>1;
+  fleetScope=S.fleetScope=autoScope&&S.rawOv?.entries?.length>1;
   entryID=autoScope?'':id;
   S.ov=selectOverview(S.rawOv,entryID);
   if(S.rawOv&&!S.ov)return switchEntry('','servers');
@@ -91,7 +91,7 @@ export async function loadOverview(){if(ovBusy){ovAgain=true;return}ovBusy=true;
     const session=S.me,j=await get('overview');if(!j||session&&!S.me)return;
     const wasFleet=fleetScope,first=!S.rawOv;
     S.rawOv=j;S.ovSeq=j.seq||0;
-    fleetScope=autoScope&&j.entries?.length>1;
+    fleetScope=S.fleetScope=autoScope&&j.entries?.length>1;
     S.ov=selectOverview(j,entryID);
     if(!S.ov)return switchEntry('','servers');
     if(!first&&wasFleet!==fleetScope)return switchEntry('all');
@@ -184,7 +184,7 @@ export const jobTunnel=j=>j.tunnel||(tunnels().find(t=>(' '+j.title+' ').include
 /* the running job of a tunnel, of one kind or of any */
 export const jobOf=(n,k)=>running().find(j=>jobTunnel(j)===n&&(!k||j.kind===k));
 export const lastJob=(n,k)=>S.jobs.find(j=>j.state!=='running'&&j.kind===k&&jobTunnel(j)===n);
-export function stopStore(){closeLive();clearEntry();S.me=null;S.rawOv=null;S.ov=null;fleetScope=false;S.network=[];S.total=null;S.fleetLive={}}
+export function stopStore(){closeLive();clearEntry();S.me=null;S.rawOv=null;S.ov=null;fleetScope=S.fleetScope=false;S.network=[];S.total=null;S.fleetLive={}}
 /* ---- speed tests kept by the server, newest first ---- */
 export async function loadTests(){const j=await get('speedtests');if(j)S.tests=j.rows||[];return S.tests||[]}
 export const testsOf=n=>(S.tests||[]).filter(r=>(!n||r.name===n)&&(r.down||r.up));
