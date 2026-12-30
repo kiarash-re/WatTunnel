@@ -2934,7 +2934,7 @@ const (
 	// successful update until a wat-side follow-up teaches it the phase (then the flip is one line).
 	updatePhaseStaged    = "staged"
 	scepterUpdateMax     = 64 << 20 // staged binary download cap (release binaries are ~10-15 MB)
-	scepterRepo          = "JohnWatsoon/WatTunnel"
+	scepterRepo          = "kiarash-re/WatTunnel"
 	scepterUpdateUnitPfx = "wattun-update-" // transient unit name prefix
 )
 

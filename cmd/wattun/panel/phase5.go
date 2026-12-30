@@ -568,22 +568,39 @@ func (s *Server) syncUpdateAlerts(now time.Time) {
 	s.al.keep("update:", kseen, now)
 }
 
-// newer reports a > b for dotted versions ("3.6.10" > "3.6.9").
+// newer reports a > b for dotted versions ("3.6.10" > "3.6.9", "5.0.2-custom.4" > "5.0.2-custom.3" > "5.0.2").
 func newer(a, b string) bool {
-	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	parse := func(v string) ([]int, int) {
+		v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+		base, suf, has := strings.Cut(v, "-")
+		ps := strings.Split(base, ".")
+		nums := make([]int, len(ps))
+		for i, p := range ps {
+			nums[i], _ = strconv.Atoi(p)
+		}
+		rev := 0
+		if has {
+			if _, n, ok := strings.Cut(suf, "."); ok {
+				rev, _ = strconv.Atoi(n)
+			}
+		}
+		return nums, rev
+	}
+	pa, ra := parse(a)
+	pb, rb := parse(b)
 	for i := 0; i < max(len(pa), len(pb)); i++ {
 		var x, y int
 		if i < len(pa) {
-			x, _ = strconv.Atoi(pa[i])
+			x = pa[i]
 		}
 		if i < len(pb) {
-			y, _ = strconv.Atoi(pb[i])
+			y = pb[i]
 		}
 		if x != y {
 			return x > y
 		}
 	}
-	return false
+	return ra > rb
 }
 
 // slowChecks runs once a minute from the scheduler: quota use per port, and (every 6 h) the release check.

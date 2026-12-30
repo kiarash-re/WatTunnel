@@ -2306,7 +2306,8 @@ const scepterMinScepterVer = "3.5.0"
 // ("3.6.0", "v3.6.0"). The ops re-validate (the ops never trust their caller) and normalize to the tag.
 func ValidScepterTag(s string) bool {
 	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
-	parts := strings.Split(s, ".")
+	base, suffix, hasSuffix := strings.Cut(s, "-")
+	parts := strings.Split(base, ".")
 	if len(parts) != 3 {
 		return false
 	}
@@ -2316,6 +2317,23 @@ func ValidScepterTag(s string) bool {
 		}
 		for i := 0; i < len(p); i++ {
 			if p[i] < '0' || p[i] > '9' {
+				return false
+			}
+		}
+	}
+	if hasSuffix {
+		name, num, ok := strings.Cut(suffix, ".")
+		if !ok || name == "" || len(name) > 12 || num == "" || len(num) > 3 {
+			return false
+		}
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+				return false
+			}
+		}
+		for i := 0; i < len(num); i++ {
+			if num[i] < '0' || num[i] > '9' {
 				return false
 			}
 		}

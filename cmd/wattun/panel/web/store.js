@@ -77,9 +77,9 @@ export function statusOf(t){const l=S.live[t.name];if(S.busy[t.name])return['slo
 export const isUp=t=>['up','slow'].includes(statusOf(t)[0])&&!S.busy[t.name]&&t.active;
 /* the management channel lost its hello: it retries by itself and the tunnels keep forwarding */
 export const reconnecting=k=>!k.online&&/pairing hello/.test(k.error||'');
-export function newer(a,b){const x=String(a||'').split('.').map(Number),y=String(b||'').split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++)if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0);return false}
+export function newer(a,b){const p=v=>{const [base,suf]=String(v||'').trim().replace(/^v/,'').split('-');const n=base.split('.').map(x=>+x||0),r=suf&&suf.includes('.')?(+suf.split('.')[1]||0):0;return[n,r]};const [x,rx]=p(a),[y,ry]=p(b);for(let i=0;i<Math.max(x.length,y.length);i++)if((x[i]||0)!==(y[i]||0))return (x[i]||0)>(y[i]||0);return rx>ry}
 // Shared Exits already have one version and one eligible route per machine.
-const version=v=>/^v?\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v?.trim())?v.trim().replace(/^v/,''):'';
+const version=v=>/^v?\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[a-z0-9]{1,12}\.\d{1,3})?$/.test(v?.trim())?v.trim().replace(/^v/,''):'';
 export function fleetVersions(o=S.ov){
   const entries=o.entries.filter(e=>e.online),exits=(o.exits||[]).filter(k=>k.online);
   const versions=[...entries.flatMap(e=>[e.latest,e.host.version]),...exits.map(k=>k.version)];
