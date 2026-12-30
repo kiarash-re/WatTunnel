@@ -1,7 +1,7 @@
 // Servers: this one and the exit servers it is paired with, their switches, versions and backups. An exit server's own
 // panel shows its pairing token instead.
 import {h,ico,btn,ib,seg,toggle,card,small,head,kv,row,flaps,pillOf,part,live,tip,tb,menu,info,ask,toast,rate,bytes,dur,when,sum} from './ui.js';
-import {allServers,entryActions,addEntry} from './entries.js';
+import {allServers,entryActions,addEntry,checkFleet,updateFleet} from './entries.js';
 import {S,entryID,api,act,get,enc,tunnels,isUp,colOf,cityOf,hereName,reconnecting,newer,latest,behind,may,loadOverview,toastErr} from './store.js';
 import {askTest,download,tokenBox} from './jobs.js';
 import {unit} from './live.js';
@@ -15,10 +15,10 @@ const why=(l,r)=>l==='CPU'?tb('CPU',cpuOf(r).toFixed(0)+' %',[{l:'Load, 1 min',v
 /* three bars that follow the overview's numbers in place */
 export function hostBars(get){const b=h('div.hb');parts.forEach(([l,f])=>{const i=h('i'),t=h('div.trk',null,i),v=h('span.n');b.append(tip(h('span',null,l),()=>get()&&why(l,get())),t,v);live(()=>{const r=get();if(!r)return;const p=f(r)||0;i.style.width=p+'%';t.classList.toggle('hot',p>=90);v.textContent=p.toFixed(0)+' %'})});return b}
 /* ---- versions ---- */
-export const updateAll=()=>act('update-all',{title:'Update every server?',ok:'Update all',confirm:'Each exit server that runs an older version updates itself (its tunnels restart, and it rolls back by itself if the new version fails). Then this server updates and this page reconnects.'});
+export const updateAll=()=>S.ov.entries?updateFleet():act('update-all',{title:'Update every server?',ok:'Update all',confirm:'Each exit server that runs an older version updates itself (its tunnels restart, and it rolls back by itself if the new version fails). Then this server updates and this page reconnects.'});
 const updateHere=()=>act('update',{title:'Update this server?',ok:'Update',confirm:'Downloads the latest release, checks its signature, swaps the program and restarts the tunnels and this panel. Open connections drop for a few seconds.'});
 const updateK=k=>act(K(k)+'/update',{title:'Update '+city(k)+'?',ok:'Update',confirm:'The exit server downloads the latest release, checks its signature and restarts its tunnels. It rolls back by itself if the new version fails.'}).then(r=>r&&toast(r.note||'Update started on '+city(k)));
-const check=()=>act('update-check').then(r=>{if(!r)return;toast(newer(r.latest,r.here)?'Version '+r.latest+' is out':'Version '+r.latest+' is the newest, nothing to do');loadOverview()});
+const check=()=>S.ov.entries?checkFleet():act('update-check').then(r=>{if(!r)return;toast(newer(r.latest,r.here)?'Version '+r.latest+' is out':'Version '+r.latest+' is the newest, nothing to do');loadOverview()});
 /* ---- backups ---- */
 const askDown=(title,path,what)=>ask(title,{text:what+' Add a passphrase to encrypt the file (10 characters or more); without one it downloads as it is.',fields:[{k:'passphrase',label:'Passphrase, optional',type:'password',hint:'You need it again to restore the file. It is not stored anywhere.'}],ok:'Download'}).then(v=>v&&download(path,v));
 async function restore(f){if(f.size>8*1024*1024)return toastErr('That file is too big for a settings backup.');const buf=new Uint8Array(await f.arrayBuffer());let bin='';for(let i=0;i<buf.length;i+=32768)bin+=String.fromCharCode.apply(null,buf.subarray(i,i+32768));const data=btoa(bin);let pass='';

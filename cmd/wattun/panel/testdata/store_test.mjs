@@ -54,9 +54,26 @@ assert.equal(selectOverview(all, 'north').host.name, 'north');
 assert.equal(selectOverview(all, 'north').twofa, true);
 for (const path of ['jobs/123','tunnels/same/stop','new','kharej/host/delete','traffic.csv','bulk'])
   assert.deepEqual(entryHeaders(path, 'north'), { 'X-Entry': 'north' });
-for (const path of ['me','overview','login','logout','settings/2fa/setup','entries/token'])
+for (const path of ['me','overview','login','logout','settings/2fa/setup','entries/token','entries/update-all','entries/update-check'])
   assert.deepEqual(entryHeaders(path, 'north'), {});
 assert.deepEqual(entryHeaders('tunnels/same/delete',''), {});
+const { fleetVersions, latest, behind } = await import('./store.js');
+const fleet = { ...all, entries: [
+  { ...local, host: { version: 'v5.0.8' }, latest: '5.0.9' },
+  { ...peer, host: { version: '5.0.9' }, latest: 'v5.0.10' },
+  { ...offline, host: { version: '5.0.1' }, latest: '6.0.0' }
+], exits: [
+  { ...all.exits[0], version: '5.0.7', can_update: true },
+  { host: 'restricted', routes: [], online: true, version: '5.0.4', can_update: false },
+  { host: 'offline', routes: [], online: false, version: '7.0.0' }
+] };
+S.ov = fleet;
+assert.equal(latest(), '5.0.10');
+assert.deepEqual(behind(), ['Primary', 'North', '203.0.113.1']);
+assert.deepEqual(fleetVersions().manual, ['restricted']);
+assert.equal(fleetVersions({ ...fleet, exits: [{online:true, version:'5.1.0'}] }).latest, '5.1.0');
+S.ov = { ...single, latest: '5.0.1', host: { version: '5.0.0' } };
+assert.deepEqual(behind(), ['this server']);
 const row = { name: 'same', alive: true, metrics: true, down: 15, up: 3, conns: 2 };
 const live = { '': [row], north: [{ ...row, down: 20 }], south: [{ ...row, down: 55 }] };
 assert.deepEqual(fleetTotals(all.entries, live), { down: 35, up: 6, conns: 4, count: 3, upCount: 2 });
@@ -81,10 +98,31 @@ globalThis.ResizeObserver = class { observe() {} };
 document.querySelector = el;
 globalThis.fetch = () => new Promise(() => {});
 const views = await import('./entries.js');
+let destination;
+location.assign = path => { destination = path };
+globalThis.fetch = async path => {
+  assert.equal(path, 'api/entries/update-all');
+  return { ok:true, status:200, headers:new Headers(), json:async()=>({job:'fleet-id'}) };
+};
+await scoped.act('entries/update-all');
+assert.equal(destination, '/panel/#jobs/fleet-id');
+globalThis.fetch = () => new Promise(() => {});
 S.ov = single;
 assert.equal(views.entryBar('tunnels'), null);
 S.ov = all;
 assert.ok(views.entryBar('tunnels'));
 assert.equal(views.allServers().length, 2);
 assert.equal(views.allOverview().length, 2);
+const labels = [];
+document.createElement = tag => {
+  const e = el();
+  if (tag !== 'span') return e;
+  return new Proxy(e, { get: (target, key) => key === 'append' ? x => labels.push(x) : target[key] });
+};
+views.allServers();
+assert.ok(labels.includes('Check for updates'));
+assert.ok(!labels.includes('Update all'));
+S.ov = fleet;
+views.allServers();
+assert.ok(labels.includes('Update all'));
 process.exit(0);

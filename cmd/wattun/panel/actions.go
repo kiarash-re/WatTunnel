@@ -1237,6 +1237,21 @@ func (s *Server) apiUpdateAll(c *call) {
 // target version with a finished mailbox phase (applied or no mailbox) — or a terminal failed/rolled_back for
 // this run — or updateWaitMax elapses.
 func (s *Server) waitKharejUpdated(waiting map[string]updateWaitTarget, say func(string, ...any)) {
+	waitExitUpdates(waiting, say, func(h string) map[string]any {
+		via, _, _ := s.viaOf(h)
+		if via == "" {
+			return nil
+		}
+		p, refused, err := s.be.KharejCall(via, "update.status", nil)
+		if err != nil || refused != "" {
+			return nil
+		}
+		return p
+	})
+	s.refreshKharej()
+}
+
+func waitExitUpdates(waiting map[string]updateWaitTarget, say func(string, ...any), status func(string) map[string]any) (failed int) {
 	deadline := time.Now().Add(updateWaitMax)
 	if updateWaitInitial > 0 {
 		time.Sleep(updateWaitInitial)
@@ -1249,12 +1264,8 @@ func (s *Server) waitKharejUpdated(waiting map[string]updateWaitTarget, say func
 		sort.Strings(hosts)
 		for _, h := range hosts {
 			want := waiting[h]
-			via, _, _ := s.viaOf(h)
-			if via == "" {
-				continue
-			}
-			p, refused, err := s.be.KharejCall(via, "update.status", nil)
-			if err != nil || refused != "" {
+			p := status(h)
+			if p == nil {
 				continue
 			}
 			ver := strings.TrimPrefix(fmt.Sprint(orAny(p["ver"], "")), "v")
@@ -1270,6 +1281,7 @@ func (s *Server) waitKharejUpdated(waiting map[string]updateWaitTarget, say func
 					detail = "see update status"
 				}
 				say("%s: update %s (%s). Continuing.", h, phase, detail)
+				failed++
 				delete(waiting, h)
 				continue
 			}
@@ -1291,7 +1303,7 @@ func (s *Server) waitKharejUpdated(waiting map[string]updateWaitTarget, say func
 		sort.Strings(rem)
 		say("Still waiting on %s after %s — proceeding with this server's update.", strings.Join(rem, ", "), updateWaitMax.Round(time.Second))
 	}
-	s.refreshKharej()
+	return failed + len(waiting)
 }
 
 func orAny(v any, def string) any {

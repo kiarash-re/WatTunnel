@@ -45,6 +45,12 @@ func TestEntrySingleCompatibility(t *testing.T) {
 			t.Fatal(path, v.Code)
 		}
 	}
+	if w := do(s, "POST", api+"entries/update-all", `{"password":"correct horse battery"}`, xr, ck); w.Code != 409 {
+		t.Fatalf("fleet update without peers: %d", w.Code)
+	}
+	if w := do(s, "POST", api+"update-all", "{}", xr, ck); w.Code != 200 || !strings.Contains(w.Body.String(), `"job"`) {
+		t.Fatalf("legacy update without reauthentication: %d %s", w.Code, w.Body)
+	}
 	if w := do(s, "GET", api+"tunnels/t1/logs", "", map[string]string{"X-Entry": "missing"}, ck); w.Code != 404 {
 		t.Fatal("fell back to local tunnel")
 	}
@@ -439,5 +445,117 @@ func TestMakeEntryTokenAndHotReload(t *testing.T) {
 	e.mu.Unlock()
 	if id != inv.ID || !hasCert || !claimed || claim == "" {
 		t.Fatalf("hot reload failed: id=%q want=%q cert=%v claimed=%v", id, inv.ID, hasCert, claimed)
+	}
+}
+
+func TestEntryUpdateRoutes(t *testing.T) {
+	for _, path := range []string{"update", "update-check"} {
+		if !entryRoute(path) {
+			t.Errorf("missing delegated %s", path)
+		}
+	}
+	for _, path := range []string{"update-all", "entries/update-all", "entries/update-check", "rollback"} {
+		if entryRoute(path) {
+			t.Errorf("unexpected delegation of %s", path)
+		}
+	}
+}
+
+type fleetBE struct {
+	fakeBE
+	name, version string
+	log           *entryBE
+}
+
+func (b fleetBE) Host() Host { return Host{Name: b.name, Version: b.version} }
+func (b fleetBE) ManagerArgv(args ...string) []string {
+	b.log.record(b.name + " " + strings.Join(args, " "))
+	return []string{os.Args[0], "-test.run=TestHelperNothing"}
+}
+func (b fleetBE) KharejCall(via, cmd string, _ map[string]any) (map[string]any, string, error) {
+	b.log.record(b.name + " " + via + " " + cmd)
+	if cmd == "update.status" {
+		return map[string]any{"ver": "10.0.0", "update": map[string]any{"phase": "applied", "run": "new"}}, "", nil
+	}
+	return map[string]any{"to": "latest", "run": "new"}, "", nil
+}
+
+func TestFleetUpdateOrder(t *testing.T) {
+	oldInit, oldPoll, oldMax := updateWaitInitial, updateWaitPoll, updateWaitMax
+	updateWaitInitial, updateWaitPoll, updateWaitMax = 0, time.Millisecond, time.Second
+	defer func() { updateWaitInitial, updateWaitPoll, updateWaitMax = oldInit, oldPoll, oldMax }()
+	log := &entryBE{}
+	s, _ := newTestServer(t, "")
+	peer, _ := newTestServer(t, "")
+	s.be = fleetBE{name: "primary", version: "v9.9.9", log: log}
+	peer.be = fleetBE{name: "peer", version: "9.9.8", log: log}
+	exit := func(host, id, link, version, caps string) Kharej {
+		return Kharej{Host: host, Identity: id, Online: true, Link: link, Via: []string{link}, Version: version, Caps: caps}
+	}
+	s.kh = []Kharej{
+		exit("a.example.org", "shared", "a", "9.0.1", "full"),
+		exit("b.example.org", "other", "b", "9.9.1", "manage"),
+		exit("c.example.org", "current", "c", "10.0.0", "full"),
+		exit("d.example.org", "limited", "d", "9.9.1", "manage"),
+	}
+	peer.kh = []Kharej{
+		exit("alias.example.org", "shared", "alias", "9.0.1", "full"),
+		exit("other.example.org", "other", "remote", "9.9.1", "full"),
+		exit("stale.example.org", "current", "stale", "8.0.0", "full"),
+	}
+	// Real pinned HTTPS and Scepter proof, mocked update commands.
+	claim := wat.PairingConfig{Ver: 1}
+	claim.Caps, _ = wat.CapFromName("full")
+	peer.entries.config = entryConfig{ID: RandToken(24), Incoming: claim.Line()}
+	ts := httptest.NewTLSServer(peer)
+	defer ts.Close()
+	p := entryPeer{entryAddress: entryAddress{ID: peer.entries.config.ID, Address: strings.TrimPrefix(ts.URL, "https://"), Pin: entryPin(ts.Certificate())}, Label: "North", Claim: claim.Line()}
+	s.entries.config.Peers = []entryPeer{p, {entryAddress: entryAddress{ID: "offline"}, Label: "Offline"}}
+	s.entries.cache["offline"] = entryCache{snapshot: entrySnapshot{Host: Host{Version: "1.0.0"}, Latest: "11.0.0"}}
+	s.refreshEntry(p, true)
+	if !s.entries.cache[p.ID].online {
+		t.Fatal("could not read peer snapshot")
+	}
+	ck := signIn(t, s, "")
+	if w := do(s, "POST", api+"entries/update-check", "{}", xr, ck); w.Code != 200 || !strings.Contains(w.Body.String(), `"latest":"10.0.0"`) {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := do(s, "POST", api+"entries/update-all", "{}", xr, ck); w.Code != 403 {
+		t.Fatal("fleet update without reauthentication", w.Code)
+	}
+	w := do(s, "POST", api+"entries/update-all", `{"password":"correct horse battery"}`, xr, ck)
+	var res struct{ Job string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &res) != nil || res.Job == "" {
+		t.Fatal(w.Code, w.Body)
+	}
+	for end := time.Now().Add(5 * time.Second); s.jobs.isRunning(res.Job) && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	job, _ := s.jobs.get(res.Job)
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	want := []string{"primary a update.run", "peer remote update.run", "primary a update.status", "peer remote update.status", "peer update", "primary update"}
+	if job.State != "done" || !slices.Equal(log.calls, want) || strings.Contains(strings.Join(job.Log, " "), "Offline") {
+		t.Fatalf("got %v, want %v, job %+v", log.calls, want, job)
+	}
+}
+
+func TestFleetSkipsCurrentEntries(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.be = fleetBE{name: "primary", version: "10.0.0", log: &entryBE{}}
+	views := []entryView{
+		{Label: "Primary", Online: true, entrySnapshot: entrySnapshot{Host: Host{Version: "10.0.0"}}},
+		{ID: "peer", Label: "Peer", Online: true, entrySnapshot: entrySnapshot{Host: Host{Version: "v10.0.0"}}},
+		{ID: "away", Label: "Away", entrySnapshot: entrySnapshot{Host: Host{Version: "9.0.0"}}},
+	}
+	var lines []string
+	err := s.updateFleet(views, "owner", func(f string, args ...any) { lines = append(lines, fmt.Sprintf(f, args...)) })
+	if err != nil || len(s.jobs.list()) != 0 {
+		t.Fatalf("unexpected update: %v %v", err, lines)
+	}
+	// A pairing removed during the Exit phase must not become a silent success.
+	views[1].Host.Version = "9.0.0"
+	if err := s.updateFleet(views, "owner", func(string, ...any) {}); err == nil {
+		t.Fatal("missing peer reported a successful update")
 	}
 }

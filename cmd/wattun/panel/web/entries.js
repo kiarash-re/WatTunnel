@@ -1,7 +1,7 @@
 // Network views share the native cards, live chart, ribbons and dialogs.
 // Actions on a tunnel always open the owning Entry, even for namesakes.
 import {h,btn,ib,menu,head,card,small,live,part,pillOf,pickOne,info,toast,rate,mb,when,copy} from './ui.js';
-import {S,act,entryID,switchEntry,loadOverview,fleetRows} from './store.js';
+import {S,act,entryID,switchEntry,loadOverview,fleetRows,fleetVersions} from './store.js';
 import {ribbons} from './charts.js';
 import {plot} from './plot.js';
 import {hostBars} from './servers.js';
@@ -34,7 +34,7 @@ async function invite(){
 export async function addEntry(){
   const r=await act('entries/add',{title:'Add an entry server',full:true,ok:'Pair entry',
     fields:[{k:'label',label:'Entry name',ph:'Tehran-2',hint:'Use letters, numbers, - or _.'},
-      {k:'token',area:true,rows:4,label:'Entry pairing token',ph:'wate1:',hint:'On the other entry, run wattun panel entry-token (or open Servers → More → Make an entry token).'}]});
+      {k:'token',area:true,rows:4,label:'Entry pairing token',ph:'wate1:',hint:'On the other entry, run '+S.me.cli+' panel entry-token (or open Servers → More → Make an entry token).'}]});
   if(r){toast('Entry paired');await loadOverview()}}
 const revoke=()=>act('entries/revoke',{title:'Revoke entry access?',full:true,danger:true,ok:'Revoke',
   confirm:'The primary loses access to this entry. Unused invitations expire now. Tunnels keep running.'}).then(r=>r&&toast('Access revoked'));
@@ -72,14 +72,26 @@ function exitCard(k){
       for(const t of fleetRows(entry(r.entry)))if(names.has(t.name))sum+=t.down}
     speed.textContent=k.online?rate(sum)+' MB/s':'–'});
   return card('c6.srv.ex',['Exit server',small(k.host)],status(k.online),
+    k.version&&h('div.kv',null,'Version',h('span.n',null,k.version)),
     k.res&&hostBars(()=>k.res),h('div.kv',null,'Download',speed),
     k.routes.map(r=>{const e=entry(r.entry);return h('div.kv',null,
       h('span',null,link(e.label,()=>open(e,'servers/entry/'+r.host)),!r.online&&' · unreachable'),list(e,r.tunnels))}),
     h('div.wb.end',null,k.routes.filter(r=>r.online).map(r=>btn('Manage via '+entry(r.entry).label,'',()=>switchEntry(r.entry,'servers/entry/'+r.host)))))}
+export async function checkFleet(){
+  const r=await act('entries/update-check');
+  if(!r)return;
+  await loadOverview();
+  toast('Latest known fleet version is '+r.latest+'.')}
+export const updateFleet=()=>act('entries/update-all',{title:'Update all servers?',ok:'Update all',full:true,
+  confirm:'Only outdated servers update. Shared exits update once each, then online peer entries start their updates. The primary entry updates last. Tunnels restart and open connections may drop. This page reconnects automatically.'});
 export function allServers(){
-  const X=S.ov.exits||[];
-  return [head('Servers',entries().length+' entry servers · '+X.length+' exit servers',
-    btn('Add an entry server','pri',addEntry,'plus'),ib('more','Entry pairing',ev=>menu(ev.currentTarget,entryActions().slice(1)))),
+  const X=S.ov.exits||[],{latest,behind,manual}=fleetVersions(),n=behind.length;
+  const summary=entries().length+' entry servers · '+X.length+' exit servers'+
+    (latest?' · Latest version '+latest:'')+(n?' · '+n+' behind':'')+
+    (manual.length?' · Update '+manual.join(', ')+' from the exit console.':'');
+  return [head('Servers',summary,
+    n>0&&btn('Update all','pri',updateFleet,'down'),btn('Check for updates','on-bg',checkFleet,'restart'),
+    btn('Add an entry server',n?'on-bg':'pri',addEntry,'plus'),ib('more','Entry pairing',ev=>menu(ev.currentTarget,entryActions().slice(1)))),
     h('div.grid',null,entries().map(e=>part('entry-'+e.id,[e.online,e.host,e.tunnels,e.label,e.online?0:e.seen],()=>entryCard(e))),X.map((k,i)=>part('exit-'+i,[k,entries().map(e=>[e.id,e.label,e.tunnels])],()=>exitCard(k))))]}
 
 function networkChart(){
