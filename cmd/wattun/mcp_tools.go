@@ -1,0 +1,732 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/mgr"
+	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
+)
+
+// mcpOutage represents one outage record from the panel watchdog's outages.jsonl.
+type mcpOutage struct {
+	Tunnel string `json:"tunnel"`
+	Start  int64  `json:"start"`
+	End    int64  `json:"end"`
+	Open   bool   `json:"open,omitempty"`
+}
+
+// mcpDataSource is the read-only data seam used by MCP tools so they can run against
+// live WatTunnel state in production and deterministic fixtures in unit tests.
+type mcpDataSource interface {
+	Host() panel.Host
+	Tunnels() []panel.Tunnel
+	Stats(name string) (*mgr.Stats, error)
+	BondPaths(name string) (string, []mgr.PathInfo)
+	Doctor(name string) string
+	Outages(days int) []mcpOutage
+	Logs(name string, lines int) ([]string, error)
+	DaemonLogs(lines int) ([]string, error)
+	Exits() []panel.Kharej
+	DaemonInfo() mgr.DaemonInfo
+}
+
+// liveMCPData reads live WatTunnel state via mgr and mgrBackend without mutating anything.
+type liveMCPData struct {
+	be mgrBackend
+}
+
+func (d liveMCPData) Host() panel.Host { return d.be.Host() }
+
+func (d liveMCPData) Tunnels() []panel.Tunnel {
+	dropTunnels()
+	return d.be.Tunnels()
+}
+
+func (d liveMCPData) Stats(name string) (*mgr.Stats, error) {
+	addrs := activeMetricsAddrs(name)
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("no active metrics endpoint for tunnel")
+	}
+	var primary *mgr.Stats
+	for _, a := range addrs {
+		st, err := mgr.FetchStats(a)
+		if err != nil {
+			continue
+		}
+		if primary == nil || (st.Alive && !primary.Alive) {
+			primary = st
+		}
+	}
+	if primary == nil {
+		return nil, fmt.Errorf("metrics endpoint unreachable")
+	}
+	return primary, nil
+}
+
+func (d liveMCPData) BondPaths(name string) (string, []mgr.PathInfo) {
+	return mgr.BondPaths(name)
+}
+
+func (d liveMCPData) Doctor(name string) string {
+	mgr.InitColor(false, 0)
+	var buf bytes.Buffer
+	// SpeedTest is intentionally nil: MCP doctor is strictly read-only and never generates
+	// bulk test traffic.
+	mgr.Doctor(name, &mgr.DoctorIO{Out: &buf})
+	return strings.TrimSpace(buf.String())
+}
+
+func (d liveMCPData) Outages(days int) []mcpOutage {
+	path := filepath.Join("/var/lib", mgr.P.Prefix, "panel", "outages.jsonl")
+	return readOutagesFile(path, days, time.Now())
+}
+
+// readOutagesFile parses outages.jsonl read-only, filtering to the last `days` days (newest first).
+func readOutagesFile(path string, days int, now time.Time) []mcpOutage {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	cut := now.AddDate(0, 0, -days).Unix()
+	var out []mcpOutage
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		var o mcpOutage
+		if json.Unmarshal(sc.Bytes(), &o) == nil && o.End >= cut {
+			out = append(out, o)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Start > out[j].Start })
+	return out
+}
+
+func (d liveMCPData) Logs(name string, lines int) ([]string, error) {
+	return runJournalLines(mgr.Unit(name), lines)
+}
+
+func (d liveMCPData) DaemonLogs(lines int) ([]string, error) {
+	unit := mgr.P.DaemonUnit
+	if unit == "" {
+		unit = "wattund.service"
+	}
+	return runJournalLines(unit, lines)
+}
+
+func runJournalLines(unit string, lines int) ([]string, error) {
+	out, err := exec.Command("journalctl", "-u", unit, "-n", strconv.Itoa(lines), "--no-pager", "-o", "short-iso").Output()
+	if err != nil {
+		return nil, fmt.Errorf("journalctl failed for %s: %w", unit, err)
+	}
+	s := strings.TrimRight(string(out), "\n")
+	if s == "" {
+		return []string{}, nil
+	}
+	return strings.Split(s, "\n"), nil
+}
+
+func (d liveMCPData) Exits() []panel.Kharej { return d.be.Kharej() }
+
+func (d liveMCPData) DaemonInfo() mgr.DaemonInfo { return mgr.DaemonStatusInfo() }
+
+// ---- MCP Tool Definitions ----
+
+type mcpToolDef struct {
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	InputSchema map[string]any     `json:"inputSchema"`
+	Annotations *mcpToolAnnotation `json:"annotations,omitempty"`
+}
+
+type mcpToolAnnotation struct {
+	ReadOnlyHint    bool `json:"readOnlyHint"`
+	DestructiveHint bool `json:"destructiveHint"`
+	IdempotentHint  bool `json:"idempotentHint"`
+	OpenWorldHint   bool `json:"openWorldHint"`
+}
+
+func readOnlyAnn() *mcpToolAnnotation {
+	return &mcpToolAnnotation{
+		ReadOnlyHint:    true,
+		DestructiveHint: false,
+		IdempotentHint:  true,
+		OpenWorldHint:   false,
+	}
+}
+
+func mcpToolsList() []mcpToolDef {
+	return []mcpToolDef{
+		{
+			Name:        "status",
+			Description: "Read-only overview of the WatTunnel host and all configured tunnels (running/stopped state, role, carrier, ports, uptime, peer summary).",
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{},
+				"additionalProperties": false,
+			},
+			Annotations: readOnlyAnn(),
+		},
+		{
+			Name:        "stats",
+			Description: "Read-only live tunnel telemetry: throughput rate, RTT/min RTT, packet loss, retransmits, streams, connections, and bonded carrier path breakdown.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tunnel": map[string]any{
+						"type":        "string",
+						"description": "Optional tunnel name (or masked alias like tunnel-1). Omit to fetch stats for all active tunnels.",
+					},
+				},
+				"additionalProperties": false,
+			},
+			Annotations: readOnlyAnn(),
+		},
+		{
+			Name:        "doctor",
+			Description: "Read-only diagnostics, single-daemon status, tunnel health checks, and recent outage watchdog history.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tunnel": map[string]any{
+						"type":        "string",
+						"description": "Optional tunnel name (or masked alias like tunnel-1). Omit to inspect all tunnels.",
+					},
+					"outage_days": map[string]any{
+						"type":        "integer",
+						"description": "Number of days of outage watchdog history to include (1-90, default 7).",
+						"minimum":     1,
+						"maximum":     90,
+					},
+				},
+				"additionalProperties": false,
+			},
+			Annotations: readOnlyAnn(),
+		},
+		{
+			Name:        "logs",
+			Description: "Read-only recent journal logs for a tunnel or the WatTunnel daemon supervisor (line count safely capped at 200).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tunnel": map[string]any{
+						"type":        "string",
+						"description": "Optional tunnel name (or masked alias like tunnel-1). Omit to read daemon supervisor logs.",
+					},
+					"lines": map[string]any{
+						"type":        "integer",
+						"description": "Number of recent log lines to return (1-200, default 50).",
+						"minimum":     1,
+						"maximum":     200,
+					},
+				},
+				"additionalProperties": false,
+			},
+			Annotations: readOnlyAnn(),
+		},
+		{
+			Name:        "exits",
+			Description: "Read-only status of paired exit (Kharej) servers, their remote tunnels, and host metrics via Scepter pairing.",
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{},
+				"additionalProperties": false,
+			},
+			Annotations: readOnlyAnn(),
+		},
+	}
+}
+
+// seedTunnels ensures deterministic tunnel-1..N ordering before running any tool.
+func (s *mcpServer) seedTunnels() []panel.Tunnel {
+	tunnels := s.data.Tunnels()
+	names := make([]string, 0, len(tunnels))
+	for _, t := range tunnels {
+		names = append(names, t.Name)
+	}
+	s.mask.RegisterTunnels(names)
+	return tunnels
+}
+
+func (s *mcpServer) toolStatus() (any, error) {
+	tunnels := s.seedTunnels()
+	h := s.data.Host()
+
+	type tunnelOut struct {
+		Name     string   `json:"name"`
+		Role     string   `json:"role"`
+		Carrier  string   `json:"carrier"`
+		Reverse  bool     `json:"reverse"`
+		Active   bool     `json:"active"`
+		Enabled  bool     `json:"enabled"`
+		Paired   bool     `json:"paired"`
+		Auto     bool     `json:"auto"`
+		Uptime   string   `json:"uptime,omitempty"`
+		Restarts int      `json:"restarts"`
+		Peer     string   `json:"peer,omitempty"`
+		Ports    []string `json:"ports,omitempty"`
+	}
+
+	var list []tunnelOut
+	activeCount, pairedCount := 0, 0
+	for _, t := range tunnels {
+		if t.Active {
+			activeCount++
+		}
+		if t.Paired {
+			pairedCount++
+		}
+		list = append(list, tunnelOut{
+			Name:     s.mask.MaskTunnel(t.Name),
+			Role:     t.Role,
+			Carrier:  t.Carrier,
+			Reverse:  t.Reverse,
+			Active:   t.Active,
+			Enabled:  t.Enabled,
+			Paired:   t.Paired,
+			Auto:     t.Auto,
+			Uptime:   t.Uptime,
+			Restarts: t.Restarts,
+			Peer:     s.mask.MaskAddr(t.Peer),
+			Ports:    t.Ports,
+		})
+	}
+	if list == nil {
+		list = []tunnelOut{}
+	}
+
+	return map[string]any{
+		"masked": s.mask.enabled,
+		"host": map[string]any{
+			"name":           s.mask.MaskHost(h.Name),
+			"version":        h.Version,
+			"role":           h.Role,
+			"ip":             s.mask.MaskAddr(h.IP),
+			"ip6":            s.mask.MaskAddr(h.IP6),
+			"engine_mode":    h.EngineMode,
+			"daemon_running": h.DaemonRunning,
+			"daemon_tunnels": h.DaemonTunnels,
+			"daemon_stale":   h.DaemonStale,
+			"cpus":           h.CPUs,
+			"cpu_pct":        h.CPUPct,
+			"wat_cpu_pct":    h.WatCPUPct,
+			"mem_pct":        h.MemPct,
+			"wat_mem_mb":     h.WatMemMB,
+			"disk_pct":       h.DiskPct,
+			"load1":          h.Load1,
+			"uptime_s":       h.Uptime,
+			"clock_ntp":      h.ClockNTP,
+		},
+		"summary": map[string]any{
+			"total":   len(tunnels),
+			"active":  activeCount,
+			"stopped": len(tunnels) - activeCount,
+			"paired":  pairedCount,
+		},
+		"tunnels": list,
+	}, nil
+}
+
+func (s *mcpServer) toolStats(rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Tunnel string `json:"tunnel"`
+	}
+	if len(rawArgs) > 0 && string(rawArgs) != "null" {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+
+	tunnels := s.seedTunnels()
+	var selected []panel.Tunnel
+	if args.Tunnel != "" {
+		real := s.mask.ResolveTunnel(args.Tunnel)
+		found := false
+		for _, t := range tunnels {
+			if t.Name == real {
+				selected = append(selected, t)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("tunnel not found: %s", args.Tunnel)
+		}
+	} else {
+		selected = tunnels
+	}
+
+	type carrierOut struct {
+		Name   string  `json:"name"`
+		Alive  bool    `json:"alive"`
+		Muted  bool    `json:"muted"`
+		SRTTms float64 `json:"srtt_ms"`
+		Share  float64 `json:"share"`
+		Sent   int64   `json:"sent"`
+		Acked  int64   `json:"acked"`
+		Lost   int64   `json:"lost"`
+	}
+	type statsOut struct {
+		Name          string         `json:"name"`
+		Active        bool           `json:"active"`
+		Alive         bool           `json:"alive"`
+		Carrier       string         `json:"carrier"`
+		Version       string         `json:"version,omitempty"`
+		RTTms         float64        `json:"rtt_ms"`
+		MinRTTms      float64        `json:"min_rtt_ms"`
+		LossPct       float64        `json:"loss_pct"`
+		RateBps       float64        `json:"rate_bps"`
+		CeilingBps    float64        `json:"ceiling_bps,omitempty"`
+		BytesIn       string         `json:"bytes_in,omitempty"`
+		BytesOut      string         `json:"bytes_out,omitempty"`
+		PktsIn        int64          `json:"pkts_in"`
+		PktsOut       int64          `json:"pkts_out"`
+		Retrans       int64          `json:"retrans"`
+		Inflight      int64          `json:"inflight"`
+		Streams       int64          `json:"streams"`
+		Sessions      int64          `json:"sessions"`
+		SessionsUp    int64          `json:"sessions_up"`
+		ConnsActive   int64          `json:"conns_active"`
+		LastRxAgeMs   float64        `json:"last_rx_age_ms"`
+		FecState      string         `json:"fec_state,omitempty"`
+		FilterProfile string         `json:"filter_profile,omitempty"`
+		KernFwd       string         `json:"kernel_forward,omitempty"`
+		KernFwdWhy    string         `json:"kernel_forward_why,omitempty"`
+		BondMode      string         `json:"bond_mode,omitempty"`
+		BondPaths     []mgr.PathInfo `json:"bond_paths,omitempty"`
+		Carriers      []carrierOut   `json:"carriers,omitempty"`
+		Error         string         `json:"error,omitempty"`
+	}
+
+	out := make([]statsOut, 0, len(selected))
+	for _, t := range selected {
+		item := statsOut{
+			Name:    s.mask.MaskTunnel(t.Name),
+			Active:  t.Active,
+			Carrier: t.Carrier,
+		}
+		if !t.Active {
+			item.Error = "tunnel is stopped"
+			out = append(out, item)
+			continue
+		}
+		st, err := s.data.Stats(t.Name)
+		if err != nil {
+			item.Error = s.mask.MaskText(err.Error())
+			out = append(out, item)
+			continue
+		}
+		item.Alive = st.Alive
+		item.Version = st.Version
+		item.RTTms = st.RTTms
+		item.MinRTTms = st.MinRTT
+		item.LossPct = st.LossPct
+		item.RateBps = st.RateBps
+		item.CeilingBps = st.CeilingBps
+		item.BytesIn = st.BytesIn
+		item.BytesOut = st.BytesOut
+		item.PktsIn = st.PktsIn
+		item.PktsOut = st.PktsOut
+		item.Retrans = st.Retrans
+		item.Inflight = st.Inflight
+		item.Streams = st.Streams
+		item.Sessions = st.Sessions
+		item.SessionsUp = st.SessionsUp
+		item.ConnsActive = st.ConnsActive
+		item.LastRxAgeMs = st.LastRxAgeMs
+		item.FecState = st.FecState
+		item.FilterProfile = st.FilterProfile
+		item.KernFwd = st.KernFwd
+		item.KernFwdWhy = s.mask.MaskText(st.KernFwdWhy)
+		for _, c := range st.Carriers {
+			item.Carriers = append(item.Carriers, carrierOut{
+				Name:   c.Name,
+				Alive:  c.Alive,
+				Muted:  c.Muted,
+				SRTTms: c.SRTTms,
+				Share:  c.Share,
+				Sent:   c.Sent,
+				Acked:  c.Acked,
+				Lost:   c.Lost,
+			})
+		}
+		if strings.Contains(t.Carrier, "+") {
+			mode, paths := s.data.BondPaths(t.Name)
+			item.BondMode = mode
+			item.BondPaths = paths
+		}
+		out = append(out, item)
+	}
+
+	return map[string]any{
+		"masked":  s.mask.enabled,
+		"tunnels": out,
+	}, nil
+}
+
+func (s *mcpServer) toolDoctor(rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Tunnel     string `json:"tunnel"`
+		OutageDays int    `json:"outage_days"`
+	}
+	if len(rawArgs) > 0 && string(rawArgs) != "null" {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	days := args.OutageDays
+	if days <= 0 {
+		days = 7
+	}
+	if days > 90 {
+		days = 90
+	}
+
+	tunnels := s.seedTunnels()
+	var selected []panel.Tunnel
+	var filterReal string
+	if args.Tunnel != "" {
+		filterReal = s.mask.ResolveTunnel(args.Tunnel)
+		found := false
+		for _, t := range tunnels {
+			if t.Name == filterReal {
+				selected = append(selected, t)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("tunnel not found: %s", args.Tunnel)
+		}
+	} else {
+		selected = tunnels
+	}
+
+	type checkOut struct {
+		Tunnel  string `json:"tunnel"`
+		Active  bool   `json:"active"`
+		Role    string `json:"role"`
+		Carrier string `json:"carrier"`
+		Report  string `json:"report"`
+	}
+	checks := make([]checkOut, 0, len(selected))
+	for _, t := range selected {
+		rep := s.data.Doctor(t.Name)
+		checks = append(checks, checkOut{
+			Tunnel:  s.mask.MaskTunnel(t.Name),
+			Active:  t.Active,
+			Role:    t.Role,
+			Carrier: t.Carrier,
+			Report:  s.mask.MaskText(rep),
+		})
+	}
+
+	type outageOut struct {
+		Tunnel    string `json:"tunnel"`
+		Start     int64  `json:"start"`
+		End       int64  `json:"end"`
+		DurationS int64  `json:"duration_s"`
+		Open      bool   `json:"open,omitempty"`
+	}
+	rawOutages := s.data.Outages(days)
+	outages := make([]outageOut, 0, len(rawOutages))
+	for _, o := range rawOutages {
+		if filterReal != "" && o.Tunnel != filterReal {
+			continue
+		}
+		dur := o.End - o.Start
+		if dur < 0 {
+			dur = 0
+		}
+		outages = append(outages, outageOut{
+			Tunnel:    s.mask.MaskTunnel(o.Tunnel),
+			Start:     o.Start,
+			End:       o.End,
+			DurationS: dur,
+			Open:      o.Open,
+		})
+	}
+
+	di := s.data.DaemonInfo()
+	return map[string]any{
+		"masked":      s.mask.enabled,
+		"outage_days": days,
+		"daemon": map[string]any{
+			"active":   di.Active,
+			"stale":    di.Stale,
+			"pid":      di.PID,
+			"version":  di.Version,
+			"uptime_s": di.Uptime,
+			"running":  di.Running,
+			"tunnels":  di.Tunnels,
+		},
+		"checks":  checks,
+		"outages": outages,
+	}, nil
+}
+
+const (
+	mcpDefaultLogLines = 50
+	mcpMaxLogLines     = 200
+)
+
+func (s *mcpServer) toolLogs(rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Tunnel string `json:"tunnel"`
+		Lines  int    `json:"lines"`
+	}
+	if len(rawArgs) > 0 && string(rawArgs) != "null" {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	lines := args.Lines
+	if lines <= 0 {
+		lines = mcpDefaultLogLines
+	}
+	if lines > mcpMaxLogLines {
+		lines = mcpMaxLogLines
+	}
+
+	tunnels := s.seedTunnels()
+	var (
+		rawLines []string
+		err      error
+		source   string
+	)
+	if args.Tunnel != "" {
+		real := s.mask.ResolveTunnel(args.Tunnel)
+		found := false
+		for _, t := range tunnels {
+			if t.Name == real {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("tunnel not found: %s", args.Tunnel)
+		}
+		source = "tunnel:" + s.mask.MaskTunnel(real)
+		rawLines, err = s.data.Logs(real, lines)
+	} else {
+		source = "daemon"
+		rawLines, err = s.data.DaemonLogs(lines)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s", s.mask.MaskText(err.Error()))
+	}
+
+	if len(rawLines) > mcpMaxLogLines {
+		rawLines = rawLines[len(rawLines)-mcpMaxLogLines:]
+	}
+	masked := make([]string, len(rawLines))
+	for i, l := range rawLines {
+		masked[i] = s.mask.MaskText(l)
+	}
+
+	return map[string]any{
+		"masked":          s.mask.enabled,
+		"source":          source,
+		"lines_requested": lines,
+		"lines_returned":  len(masked),
+		"lines":           masked,
+	}, nil
+}
+
+func (s *mcpServer) toolExits() (any, error) {
+	s.seedTunnels()
+	exits := s.data.Exits()
+
+	type remoteTunOut struct {
+		Name    string `json:"name"`
+		Carrier string `json:"carrier"`
+		Ports   string `json:"ports,omitempty"`
+		State   string `json:"state"`
+		Health  string `json:"health,omitempty"`
+	}
+	type exitOut struct {
+		Host        string            `json:"host"`
+		Online      bool              `json:"online"`
+		Version     string            `json:"version,omitempty"`
+		Caps        string            `json:"caps,omitempty"`
+		Link        string            `json:"link,omitempty"`
+		Via         []string          `json:"via,omitempty"`
+		Seen        int64             `json:"seen,omitempty"`
+		Error       string            `json:"error,omitempty"`
+		HostMetrics map[string]any    `json:"host_metrics,omitempty"`
+		Tunnels     []remoteTunOut    `json:"tunnels"`
+		Twins       map[string]string `json:"twins,omitempty"`
+		Blocked     map[string]string `json:"blocked,omitempty"`
+	}
+
+	out := make([]exitOut, 0, len(exits))
+	for _, k := range exits {
+		e := exitOut{
+			Host:    s.mask.MaskAddr(k.Host),
+			Online:  k.Online,
+			Version: k.Version,
+			Caps:    k.Caps,
+			Link:    s.mask.MaskTunnel(k.Link),
+			Seen:    k.Seen,
+			Error:   s.mask.MaskText(k.Err),
+			Tunnels: make([]remoteTunOut, 0, len(k.Tunnels)),
+		}
+		for _, v := range k.Via {
+			e.Via = append(e.Via, s.mask.MaskTunnel(v))
+		}
+		if k.Res != nil {
+			e.HostMetrics = map[string]any{
+				"ip6":         s.mask.MaskAddr(k.Res.IP6),
+				"cpus":        k.Res.CPUs,
+				"cpu_pct":     k.Res.CPUPct,
+				"wat_cpu_pct": k.Res.WatCPUPct,
+				"wat_mem_mb":  k.Res.WatMemMB,
+				"wat_procs":   k.Res.WatProcs,
+				"mem_pct":     k.Res.MemPct,
+				"mem_mb":      k.Res.MemMB,
+				"swap_pct":    k.Res.SwapPct,
+				"disk_pct":    k.Res.DiskPct,
+				"load1":       k.Res.Load1,
+				"uptime_s":    k.Res.Uptime,
+				"engine_mode": k.Res.EngineMode,
+			}
+		}
+		for _, rt := range k.Tunnels {
+			e.Tunnels = append(e.Tunnels, remoteTunOut{
+				Name:    s.mask.MaskTunnel(rt.Name),
+				Carrier: rt.Carrier,
+				Ports:   rt.Ports,
+				State:   rt.State,
+				Health:  rt.Health,
+			})
+		}
+		if len(k.Twins) > 0 {
+			e.Twins = make(map[string]string, len(k.Twins))
+			for local, remote := range k.Twins {
+				e.Twins[s.mask.MaskTunnel(local)] = s.mask.MaskTunnel(remote)
+			}
+		}
+		if len(k.Blocked) > 0 {
+			e.Blocked = make(map[string]string, len(k.Blocked))
+			for local, ports := range k.Blocked {
+				e.Blocked[s.mask.MaskTunnel(local)] = ports
+			}
+		}
+		out = append(out, e)
+	}
+
+	return map[string]any{
+		"masked": s.mask.enabled,
+		"exits":  out,
+	}, nil
+}

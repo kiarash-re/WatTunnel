@@ -80,6 +80,7 @@ Usage: $SELF [command]
   heal                  restart the entry tunnels whose link is down (used by the timer)
   daemon [status|enable|disable|reload|migrate]
                         manage single-daemon multi-tunnel mode (wattund.service + daemon.sock)
+  mcp [--unmasked]      read-only Model Context Protocol (MCP) server over stdio (privacy-masked by default)
   bundle [amd64|arm64] [OUT.tar.gz]  build a signed offline install/update bundle (e.g. on the exit server for the entry server)
   update [--from PATH]  install the latest release (or offline from a verified bundle .tar.gz / directory)
   rollback              go back one version
