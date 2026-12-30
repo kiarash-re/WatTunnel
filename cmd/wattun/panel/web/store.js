@@ -1,15 +1,40 @@
 // Everything the pages read: the API, the live stream, the job list, and what a tunnel's state means.
 import {$,sum,toast,ask,tickLive,store,syncClock} from './ui.js';
-export const S={me:null,ov:null,ovSeq:0,live:{},hist:{},t:0,on:false,es:null,busy:{},jobs:[],job:{},jobsAt:0,lastTest:null,hosts:{}};
+export const S={me:null,rawOv:null,ov:null,ovSeq:0,fleetLive:{},live:{},hist:{},t:0,on:false,es:null,busy:{},jobs:[],job:{},jobsAt:0,lastTest:null,hosts:{}};
 export const enc=encodeURIComponent;
-// A change of Entry starts a fresh document. Identical tunnel names, job
-// ids, cached charts and even pending dialogs stay on their own Entry.
-export const entryID=new URLSearchParams(globalThis.location?.search||'').get('entry')||'';
+// An absent parameter follows the fleet as peers join or leave. An explicit
+// primary stays local, including when a second Entry is paired later.
+const urlEntry=()=>new URLSearchParams(globalThis.location?.search||'').get('entry');
+const initial=urlEntry();
+export let entryID=initial==='primary'?'':initial||'';
+export let fleetScope=false;
+let autoScope=initial===null,scopeSeq=0;
 export const entryHeaders=(path,id=entryID)=>id&&!/^(?:login|2fa|logout|logout-all|me|overview|entries|settings)(?:$|[/?])/.test(path)?{'X-Entry':id}:{};
-export function switchEntry(id,page='tunnels'){
-  location.assign(location.pathname+(id?'?entry='+enc(id):'')+'#'+page.split('/').map(enc).join('/'))}
+function clearEntry(){
+  scopeSeq++;clearTimeout(jt);at={};
+  Object.assign(S,{ports:{},tr:null,trDays:0,tp:{},uptime:null,tests:null,lastTest:null,hosts:{},
+    jobs:[],job:{},jobsAt:0,fresh:null,hist:{},busy:{},live:{}})}
+export function switchEntry(id,page){
+  autoScope=id==='all';
+  fleetScope=autoScope&&S.rawOv?.entries?.length>1;
+  entryID=autoScope?'':id;
+  S.ov=selectOverview(S.rawOv,entryID);
+  if(S.rawOv&&!S.ov)return switchEntry('','servers');
+  const q=new URLSearchParams(location.search);
+  if(autoScope)q.delete('entry');else q.set('entry',entryID||'primary');
+  const hash=page?'#'+page.split('/').map(enc).join('/'):location.hash;
+  history.replaceState(null,'',location.pathname+(q.size?'?'+q:'')+hash);
+  clearEntry();
+  for(const row of S.fleetLive[entryID]||[])S.live[row.name]=row;
+  hooks.scopeChanged?.(page)}
+// Back and Forward can reach a hash saved before the last scope change.
+addEventListener('popstate',()=>{
+  if(!S.rawOv)return;
+  const id=urlEntry();
+  if(id!==(autoScope?null:entryID||'primary'))switchEntry(id===null?'all':id==='primary'?'':id)});
+
 export function selectOverview(j,id){
-  if(!id)return j;
+  if(!id||!j)return j;
   const v=(j.entries||[]).find(e=>e.id===id);
   if(!v)return null;
   return {...j,...v,tunnels:v.tunnels||[],kharej:v.kharej||[],watchdog:v.watchdog||[],alerts:v.alerts||[],twofa:j.twofa}}
@@ -37,15 +62,19 @@ export async function api(path,o={}){
   if(r.status===401&&!o.auth){hooks.signedOut();throw new Error('signed out')}
   return {ok:r.ok,status:r.status,j}}
 /* get returns the answer's body, or null when the server refused or did not answer */
-export const get=p=>api(p).then(r=>r.ok?r.j:null,()=>null);
+// A slow response from an earlier scope must never populate a namesake's cache.
+export function get(p){
+  const seq=scopeSeq;
+  return api(p).then(r=>r.ok&&(seq===scopeSeq||p==='overview'||p==='me')?r.j:null,()=>null)}
 const twofa=()=>!!(S.ov&&S.ov.twofa);
 export const askMe=(t,o={})=>ask(t,{...o,twofa:twofa()});
 /* one call with every answer the server can give: a confirm, a last-link warning, a password check, a job, an error.
    opts: {full, title, confirm (text), danger, fields, body, method, ok, quiet (do not open the job)} */
 export async function act(path,o={}){
-  const body={...(o.body||{})};
+  const seq=scopeSeq,body={...(o.body||{})};
   if(o.confirm||o.full||o.fields){const v=await askMe(o.title||'Are you sure?',{text:o.confirm,fields:o.fields,full:o.full,danger:o.danger,ok:o.ok});if(!v)return null;Object.assign(body,v)}
-  for(let i=0;i<4;i++){let r;try{r=await api(path,{method:o.method||'POST',body})}catch(e){toast('No answer from the server.',true);return null}
+  for(let i=0;i<4&&seq===scopeSeq;i++){let r;try{r=await api(path,{method:o.method||'POST',body})}catch(e){toast('No answer from the server.',true);return null}
+    if(seq!==scopeSeq)return null;
     if(r.ok){if(r.j.job){
       // A fleet job belongs to the primary even on a peer-scoped Servers page.
       if(entryID&&path.startsWith('entries/')){switchEntry('','jobs/'+r.j.job);return r.j}
@@ -58,7 +87,16 @@ export function saveBlob(b,name){const a=document.createElement('a');a.href=URL.
 /* ---- overview: polled, and pushed by the stream when something changes ---- */
 let ovBusy=false,ovAgain=false;
 export async function loadOverview(){if(ovBusy){ovAgain=true;return}ovBusy=true;
-  try{const j=await get('overview');if(j){S.ov=selectOverview(j,entryID);if(!S.ov){switchEntry('','servers');return}S.ovSeq=j.seq||0;hooks.overview()}}finally{ovBusy=false;if(ovAgain){ovAgain=false;loadOverview()}}}
+  try{
+    const session=S.me,j=await get('overview');if(!j||session&&!S.me)return;
+    const wasFleet=fleetScope,first=!S.rawOv;
+    S.rawOv=j;S.ovSeq=j.seq||0;
+    fleetScope=autoScope&&j.entries?.length>1;
+    S.ov=selectOverview(j,entryID);
+    if(!S.ov)return switchEntry('','servers');
+    if(!first&&wasFleet!==fleetScope)return switchEntry('all');
+    hooks.overview()
+  }finally{ovBusy=false;if(ovAgain){ovAgain=false;loadOverview()}}}
 export const tunnels=()=>S.ov?S.ov.tunnels:[];
 export const tun=n=>tunnels().find(t=>t.name===n);
 /* a tunnel's colour is its place in the list; one that only lives in the history takes the next free colour */
@@ -90,7 +128,7 @@ export function fleetVersions(o=S.ov){
   const manual=[];
   for(const k of exits)if(old(k.version))(k.can_update?behind:manual).push(k.label||k.host);
   return {latest,behind,manual}}
-export const latest=()=>S.ov?.entries?fleetVersions().latest:S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(k=>k.version)].filter(Boolean).reduce((a,b)=>newer(b,a)?b:a);
+export const latest=()=>S.ov?.entries?fleetVersions().latest:S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(k=>k.version)].filter(Boolean).reduce((a,b)=>newer(b,a)?b:a,'');
 /* what the pairing lets this panel do on an exit server; one that does not say is not held back */
 const CAPS=['tunnel','create','manage','full'];export const may=(k,need)=>!CAPS.includes(k.caps)||CAPS.indexOf(k.caps)>=CAPS.indexOf(need);
 /* the servers with an older version that this panel can update */
@@ -105,14 +143,13 @@ export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hi
     out.push({t:d[i].t,d:dn,u:up,r:d[i].srtt_ms||0,l:0})}
   const first=a.length?a[0].t:Infinity;a.unshift(...out.filter(x=>x.t<first))}
 export function sample(d){
+  S.fleetLive={...d.entries,'':d.tunnels};
   if(S.ov?.entries){
-    S.fleetLive={...d.entries,'':d.tunnels};
     S.total=fleetTotals(S.ov.entries,S.fleetLive);
     const a=S.network||(S.network=[]);
     if(a.length&&a.at(-1).t===d.t)a.pop();
     a.push({t:d.t,...S.total});while(a.length>300)a.shift()}
-  if(entryID)d={...d,tunnels:d.entries?.[entryID]||[]};
-  S.t=d.t;S.live={};d.tunnels.forEach(t=>{S.live[t.name]=t;const a=S.hist[t.name]=S.hist[t.name]||[];a.push({t:d.t,d:t.down,u:t.up,r:t.rtt,l:t.loss,c:t.conns});while(a.length>KEEP||a.length&&a[0].t<d.t-KEEP)a.shift()});
+  S.t=d.t;S.live={};(S.fleetLive[entryID]||[]).forEach(t=>{S.live[t.name]=t;const a=S.hist[t.name]=S.hist[t.name]||[];a.push({t:d.t,d:t.down,u:t.up,r:t.rtt,l:t.loss,c:t.conns});while(a.length>KEEP||a.length&&a[0].t<d.t-KEEP)a.shift()});
   for(const n in S.hist)if(!S.live[n])delete S.hist[n]}
 /* series(names, key, n, step): n buckets of step seconds ending now; the gaps between samples are filled in */
 export function series(names,key,n,step){const out=new Array(n).fill(0),now=Math.floor((S.t||0)/step);
@@ -127,19 +164,19 @@ addEventListener('pagehide',()=>{if(S.es)S.es.close()});addEventListener('pagesh
 /* ---- jobs: the list, and the full log of the ones that run ---- */
 const subs=new Set();export const onJobs=f=>{subs.add(f);return()=>subs.delete(f)};
 const emit=()=>{subs.forEach(f=>f());hooks.jobs()};
-let jt=0,polling=false;
+let jt=0,polling=null;
 export const running=()=>S.jobs.filter(j=>j.state==='running');
 /* the list can say that a job is over before its last log was read: it is read once more, or its view would run for ever */
 const unread=()=>S.jobs.filter(j=>j.state==='running'||(S.job[j.id]||{}).state==='running');
 export function jobStarted(id){if(!S.jobs.some(j=>j.id===id))S.fresh=id;pollJobs()}
-export async function pollJobs(){clearTimeout(jt);if(polling){jt=setTimeout(pollJobs,150);return}polling=true;
+export async function pollJobs(){clearTimeout(jt);if(polling===scopeSeq){jt=setTimeout(pollJobs,150);return}const seq=scopeSeq;polling=seq;
   try{const now=Date.now(),run=unread();
-    if(!S.jobsAt||now-S.jobsAt>(run.length?3000:15000)||S.fresh){S.fresh=null;const j=await get('jobs');if(j){S.jobs=j.jobs||[];S.jobsAt=now}}
+    if(!S.jobsAt||now-S.jobsAt>(run.length?3000:15000)||S.fresh){S.fresh=null;const j=await get('jobs');if(seq!==scopeSeq)return;if(j){S.jobs=j.jobs||[];S.jobsAt=now}}
     await Promise.all(unread().map(async j=>{const v=await get('jobs/'+j.id);if(!v){j.miss=(j.miss||0)+1;return}j.miss=0;const was=S.job[j.id];S.job[j.id]=v;Object.assign(j,{state:v.state,ended:v.ended,rc:v.rc});if(v.state!=='running'){S.jobsAt=0;ended(v,was)}}));
-    emit()}catch(e){}finally{polling=false}
-  if(!S.me)return;const r=unread();clearTimeout(jt);jt=setTimeout(pollJobs,!S.jobsAt?200:r.some(j=>j.kind==='speedtest')?300:r.length?900:4000)}
+    if(seq===scopeSeq)emit()}catch(e){}finally{if(seq===scopeSeq)polling=null}
+  if(!S.me||seq!==scopeSeq)return;const r=unread();clearTimeout(jt);jt=setTimeout(pollJobs,!S.jobsAt?200:r.some(j=>j.kind==='speedtest')?300:r.length?900:4000)}
 /* the Jobs page opens with its list and its first result in place */
-export async function firstJob(){if(!S.jobs.length){const j=await get('jobs');if(j){S.jobs=j.jobs||[];S.jobsAt=Date.now()}}const j=S.jobs[0];if(j&&!S.job[j.id]){const v=await get('jobs/'+j.id);if(v)S.job[j.id]=v}return false}
+export async function firstJob(){if(!S.jobs.length){const j=await get('jobs');if(!j)return false;S.jobs=j.jobs||[];S.jobsAt=Date.now()}const j=S.jobs[0];if(j&&!S.job[j.id]){const v=await get('jobs/'+j.id);if(v)S.job[j.id]=v}return false}
 export const jobsKnown=()=>S.jobsAt>0||S.jobs.length>0;
 function ended(v){loadOverview();const watched=document.querySelector('[data-job="'+v.id+'"]');if(!watched)toast(v.title+(v.state==='done'?' is done':' failed'),v.state!=='done',()=>hooks.openJob(v.id))}
 export async function jobDetail(id){if(S.job[id]&&S.job[id].state!=='running')return S.job[id];const v=await get('jobs/'+id);if(v)S.job[id]=v;return v}
@@ -147,7 +184,7 @@ export const jobTunnel=j=>j.tunnel||(tunnels().find(t=>(' '+j.title+' ').include
 /* the running job of a tunnel, of one kind or of any */
 export const jobOf=(n,k)=>running().find(j=>jobTunnel(j)===n&&(!k||j.kind===k));
 export const lastJob=(n,k)=>S.jobs.find(j=>j.state!=='running'&&j.kind===k&&jobTunnel(j)===n);
-export function stopStore(){closeLive();clearTimeout(jt);S.me=null;S.ov=null;S.jobs=[];S.job={};S.jobsAt=0;S.hist={};S.network=[];S.total=null;S.fleetLive={}}
+export function stopStore(){closeLive();clearEntry();S.me=null;S.rawOv=null;S.ov=null;fleetScope=false;S.network=[];S.total=null;S.fleetLive={}}
 /* ---- speed tests kept by the server, newest first ---- */
 export async function loadTests(){const j=await get('speedtests');if(j)S.tests=j.rows||[];return S.tests||[]}
 export const testsOf=n=>(S.tests||[]).filter(r=>(!n||r.name===n)&&(r.down||r.up));
@@ -155,7 +192,7 @@ export const testsOf=n=>(S.tests||[]).filter(r=>(!n||r.name===n)&&(r.down||r.up)
 export function usual(n,k='down',before=Infinity){const a=testsOf(n).filter(r=>r.t<before&&r[k]>0).slice(0,10).map(r=>r[k]).sort((x,y)=>x-y);return a.length>1?a[Math.floor(a.length/2)]:0}
 export const toastErr=m=>toast(m,true);
 /* ---- slower data shared by the pages: per-port use, traffic totals, the chart's longer ranges ---- */
-S.ports={};S.tr=null;S.tp={};S.uptime=null;const at={};
+S.ports={};S.tr=null;S.tp={};S.uptime=null;let at={};
 const every=(k,ms,f)=>{const n=Date.now();if(at[k]&&n-at[k]<ms)return Promise.resolve(false);at[k]=n;return f().then(()=>true)};
 export const stale=k=>{delete at[k]};
 export const loadPorts=(n,ms=15000)=>every('p:'+n,ms,async()=>{const j=await get('tunnels/'+enc(n)+'/ports');if(j)S.ports[n]=j.ports||[]});

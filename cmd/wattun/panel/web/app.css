@@ -442,3 +442,16 @@ dialog.sheet{margin:auto auto 0;width:100vw;max-width:none;border-radius:26px 26
 .tpg .jls,.tgj .jls{align-content:start}
 .kc small{white-space:nowrap}
 .nol{height:96px;flex:none;display:flex;align-items:center;gap:12px;background:var(--well);border-radius:16px;padding:0 16px;font-size:13.5px}.nol>div{flex:1;min-width:0}.nol b{display:block;font-weight:500}
+
+/* Entry scope in the sidebar and phone sheet */
+.esw{flex:none;min-width:0;margin-top:12px;padding:3px;background:var(--well);border:1px solid var(--bd,var(--line));border-radius:var(--r,14px)}
+.esw summary,.esw button{display:flex;align-items:center;gap:9px;width:100%;min-height:34px;padding:0 9px;border:0;border-radius:10px;background:none;color:var(--mut);font-size:13px;text-align:left;cursor:pointer}
+.esw summary{list-style:none;color:var(--fg);font-weight:500}.esw summary::-webkit-details-marker{display:none}
+.esw summary:hover,.esw button:hover{background:var(--hover);color:var(--fg)}.esw button[aria-pressed=true]{background:var(--card);color:var(--fg)}
+.esw .d{margin:0 4px;color:var(--red)}.esw .d.ok{color:var(--green)}.esw .i{width:14px;height:14px;flex:none}
+.esw .i-chev{color:var(--mut);transition:transform .3s var(--spring)}.esw[open] .i-chev{transform:rotate(180deg)}
+.esw-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.esw .n{margin-left:auto;color:var(--mut);font-size:12px}
+.esw-list{max-height:min(32vh,260px);overflow-y:auto;scrollbar-width:thin;padding-top:3px;border-top:1px solid var(--bd,var(--line2))}
+.esw button[aria-pressed=false]{padding-right:32px}.sheet .esw :is(summary,button){min-height:44px;font-size:15px}
+.srv-sec{grid-column:1/-1;display:flex;align-items:center;gap:10px;margin:12px 0 2px;font-size:15px;font-weight:550;letter-spacing:-.01em}
+.srv-sec :is(.cnt,.n,small){color:var(--mut);font-size:12px;font-weight:400}.srv-sec::after{content:"";flex:1;height:1px;background:var(--bd,var(--line2))}

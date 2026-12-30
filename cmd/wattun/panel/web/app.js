@@ -1,7 +1,7 @@
 // The shell: sign-in, router, sidebar, phone bar, theme.
 import {RM,$,$$,h,ico,ib,btn,tip,tb,spin,menu,modal,closeAll,dlg,leave,renew,place as put,live,tickLive,tipOff,store,NS,nowD} from './ui.js';
 import {entryBar} from './entries.js';
-import {S,entryID,api,get,hooks,tunnels,statusOf,isUp,loadOverview,openLive,stopStore,pollJobs,running,reconnecting,behind,localBehind,latest,loadAllPorts,loadTraffic,loadTests,loadUptime,loadRange,loadHosts,cityOf,hereName,firstJob,jobsKnown} from './store.js';
+import {S,entryID,fleetScope,switchEntry,api,get,hooks,tunnels,statusOf,isUp,loadOverview,openLive,stopStore,pollJobs,running,reconnecting,behind,localBehind,latest,loadAllPorts,loadTraffic,loadTests,loadUptime,loadRange,loadHosts,cityOf,hereName,firstJob,jobsKnown} from './store.js';
 import {startGlobe,stopGlobe} from './map.js';
 import {openJob,jobsPage,pct} from './jobs.js';
 import {overviewPage} from './overview.js';
@@ -14,17 +14,25 @@ import {settingsPage} from './settings.js';
 const activityKey=()=>JSON.stringify([(S.ov.alerts||[]).map(a=>a.key),(S.ov.watchdog||[]).map(w=>[w.outages,w.ongoing_since]),S.ov.twofa]);
 /* page: [build, key, loads]. A page made of parts has no key: it is built again with every overview, and only the parts
    whose data changed are swapped. loads is what it reads besides the overview. */
-const PG={overview:[overviewPage,null,()=>S.ov.entries&&parts[0]!=='entry'?[]:[loadAllPorts(),loadTraffic(30),loadTests()]],tunnels:[tunnelsPage,null,()=>[loadAllPorts(),loadTraffic(30)]],servers:[serversPage,null,()=>S.ov.entries&&parts[0]!=='entry'?[]:[loadHosts()]],traffic:[trafficPage,null,()=>[loadTraffic(30),loadUptime(),loadAllPorts(),loadTests(),loadRange(24)]],
-  jobs:[jobsPage,()=>''+jobsKnown(),()=>[firstJob()]],activity:[activityPage,activityKey,()=>[loadUptime()]],settings:[settingsPage,()=>JSON.stringify([S.me&&S.me.twofa]),()=>[]]},ORDER=Object.keys(PG);
-let page='',parts=[],shownAt='',key='',late=false,turn=0,endT=0;
+const localLoads=f=>()=>fleetScope||entryID&&!S.ov.online?[]:f();
+const PG={
+  overview:[()=>overviewPage(fleetScope?undefined:'entry'),null,localLoads(()=>[loadAllPorts(),loadTraffic(30),loadTests()])],
+  tunnels:[tunnelsPage,null,localLoads(()=>[loadAllPorts(),loadTraffic(30)])],
+  servers:[(view,host)=>serversPage(fleetScope?undefined:'entry',view==='entry'?host:undefined),null,localLoads(()=>[loadHosts()])],
+  traffic:[trafficPage,null,()=>[loadTraffic(30),loadUptime(),loadAllPorts(),loadTests(),loadRange(24)]],
+  jobs:[jobsPage,()=>''+jobsKnown(),()=>[firstJob()]],activity:[activityPage,activityKey,()=>[loadUptime()]],settings:[settingsPage,()=>JSON.stringify([S.me&&S.me.twofa,!!S.rawOv?.entries]),()=>[]]},ORDER=Object.keys(PG);
+let page='',parts=[],shownAt='',key='',switching=false,late=false,turn=0,endT=0;
 export const go=p=>{closeAll();const x='#'+p.split('/').map(encodeURIComponent).join('/');if(location.hash===x)route();else location.hash=x};
 const parse=()=>{let a;try{a=location.hash.slice(1).split('/').map(decodeURIComponent)}catch(e){a=[]}const p={kharej:'servers',system:'servers'}[a[0]]||a[0];return[PG[p]?p:'overview',PG[p]?a.slice(1).filter(Boolean):[]]};
 /* a page opens with its data in place: it waits for its first load, but never longer than a blink */
 async function route(){if(!S.ov)return;const was=page,at=location.hash,same0=shownAt===at,me=++turn;[page,parts]=parse();const same=was===page&&same0;shownAt=at;const back=ORDER.indexOf(page)<ORDER.indexOf(was);side();
+  // The new scope already has an overview and live rows. Drop all old page
+  // subscriptions now, even when both Entries have an identical route.
+  if(switching){switching=false;render('in');scrollTo(0,0);reload();return}
   await Promise.race([Promise.allSettled(PG[page][2]()),new Promise(r=>setTimeout(r,450))]);if(me!==turn||!S.ov)return;render(same?'':back?'up':'in');if(!same)scrollTo(0,0);side();reload()}
 const reload=()=>{const me=turn,p=PG[page];p[2]().forEach(x=>x.then(ok=>ok&&me===turn&&!p[1]&&redraw()))};
 function render(enter){late=false;const y=scrollY,m=$('#main'),p=PG[page];clearTimeout(rt);rt=0;if(enter||p[1])leave();else renew();if(enter){edits.n=0;m.className='main enter'+(enter==='up'?' upw':'');clearTimeout(endT);endT=setTimeout(()=>m.className='main',1800)}key=p[1]?p[1]():'';
-  const lost=put(m,[entryBar(page,parts[0]),...p[0](...parts)].flat(9).filter(x=>x!=null&&x!==false&&x!==''));m.querySelectorAll('.card,.tool').forEach((c,i)=>c.style.setProperty('--k',Math.min(i,14)));if(!enter){if(scrollY!==y)scrollTo(0,y);if(lost||p[1])rehover()}}
+  const lost=put(m,[page==='settings'&&S.rawOv?.entries&&entryBar(page,parts[0]),...p[0](...parts)].flat(9).filter(x=>x!=null&&x!==false&&x!==''));m.querySelectorAll('.card,.tool').forEach((c,i)=>c.style.setProperty('--k',Math.min(i,14)));if(!enter){if(scrollY!==y)scrollTo(0,y);if(lost||p[1])rehover()}}
 /* a rebuild swaps the element under a resting pointer: tell the new one, so an open hover card stays open */
 let ptr=null;addEventListener('pointermove',e=>{if(e.isTrusted)ptr=e.pointerType==='mouse'?[e.clientX,e.clientY]:null},{passive:true});document.addEventListener('pointerleave',()=>ptr=null);
 function rehover(){if(!ptr)return;const at=document.elementFromPoint(...ptr);if(!at||!$('#main').contains(at))return;const o={clientX:ptr[0],clientY:ptr[1],pointerType:'mouse'};for(let e=at;e&&e.id!=='main';e=e.parentElement)e.dispatchEvent(new PointerEvent('pointerenter',o));at.dispatchEvent(new PointerEvent('pointermove',{...o,bubbles:true}))}
@@ -38,11 +46,37 @@ addEventListener('dialogclosed',()=>setTimeout(()=>late&&redraw(),60));document.
 const NAV=[['Network'],['overview','grid','Overview'],['tunnels','route','Tunnels'],['servers','server','Servers'],['traffic','bars','Traffic'],['This server'],['jobs','list','Jobs'],['activity','pulse','Activity'],['settings','gear','Settings']];
 const MARK=[1,0,0,1,0,1,1,0,0,1,1,0,1,0,0,1],mark=()=>h('span.mk',{'aria-hidden':'true'},MARK.map((x,i)=>h('i'+(x?'.on':''),{css:{'--w':i}})));
 let SB=null;
+function scopeSwitcher(){
+  const entries=S.rawOv?.entries;
+  if(!(entries?.length>1))return null;
+  const current=fleetScope?'all':entryID;
+  const rows=[{id:'all',label:'All servers',count:entries.reduce((n,e)=>n+(e.tunnels?.length||0),0)},
+    ...entries.map(e=>({id:e.id,label:e.label,online:e.online,count:e.tunnels?.length||0}))];
+  const row=e=>[e.id==='all'?ico('stack'):h('i.d'+(e.online?'.ok':''),{title:e.online?'Online':'Unreachable'}),
+    h('span.esw-name',null,e.label),h('span.n',null,e.count)];
+  const label=e=>e.label+(e.id==='all'?'':e.online?', online':', unreachable')+', '+e.count+(e.count===1?' tunnel':' tunnels');
+  const active=rows.find(e=>e.id===current);
+  const summary=h('summary',{'aria-label':'Server scope, '+label(active),title:label(active)},row(active),ico('chev'));
+  const box=h('details.esw',{onkeydown:e=>{if(e.key==='Escape'){box.open=false;summary.focus()}}},summary,
+    h('div.esw-list',null,rows.map(e=>h('button',{type:'button','aria-pressed':e===active,'aria-label':label(e),title:label(e),
+      onclick:()=>{box.open=false;summary.focus();if(e!==active)switchEntry(e.id,page)}},row(e),e===active&&ico('check')))));
+  return box}
+function syncScope(){
+  const entries=S.rawOv?.entries;
+  const key=entries?.length>1?JSON.stringify([fleetScope,entryID,entries.map(e=>[e.id,e.label,e.online,e.tunnels?.length])]):'';
+  if(SB.scopeKey===key)return;
+  SB.scopeKey=key;
+  const box=scopeSwitcher();
+  if(box){
+    box.open=!!SB.scope?.open;SB.nav.before(box);
+    if(SB.scope?.contains(document.activeElement))box.querySelector('summary').focus({preventScroll:true})}
+  SB.scope?.remove();SB.scope=box}
+
 function sideBuild(){const ind=h('i.ind'),nav=h('nav.nav',{'aria-label':'Pages'},ind),b={};NAV.forEach(([k,i,l])=>{if(!i)return nav.append(h('div.ng',null,k));const c=h('span.cnt.n');b[k]={c,b:h('button',{type:'button',onclick:e=>{const s=e.currentTarget.firstChild;s.classList.remove('hit');void s.getBoundingClientRect();s.classList.add('hit');go(k)}},ico(i),h('span',null,l),c)};nav.append(b[k].b)});
   const al=h('div.sal'),jt=h('b'),jn=h('span.n'),jb=h('button.sjb',{type:'button',hidden:true,onclick:()=>running()[0]&&openJob(running()[0].id)},spin(),h('span',null,jt,jn),h('i')),uv=h('b'),us=h('p'),up=h('div.sup',{hidden:true},h('div',null,h('i.d'),h('span',null,'Version ',uv,' is out')),us,btn('Update','pri',()=>updateAll(),'down')),hn=h('b'),hm2=h('span'),lv=h('span.live',null,h('i'),h('span')),th=tip(h('button.ib.thb',{type:'button',onclick:flip}),()=>themeNow()==='light'?'Dark theme':'Light theme'),gh=h('a.ib',{target:'_blank',rel:'noreferrer noopener',hidden:true},ico('git'));tip(gh,()=>'Project page');
-  $('#side').replaceChildren(h('button.brand',{type:'button',onclick:()=>go('overview')},mark(),(S.me&&S.me.product)||S.ov.host.name),nav,h('button.quick',{type:'button',onclick:quick},ico('bolt'),'Quick actions'),h('div.sfoot',null,jb,al,up,h('div.shost',null,hn,hm2),h('div.srow',null,lv,th,gh,ib('out','Sign out',logout))));SB={b,ind,al,jb,jt,jn,up,uv,us,hn,hm2,lv,th,gh};themeIcon()}
-function side(){if(!S.ov||!S.me)return;if(!SB)sideBuild();const o=S.ov,T=tunnels(),dn=T.filter(t=>statusOf(t)[0]==='down').length,off=o.kharej.filter(k=>!k.online&&!reconnecting(k)).length,r=running(),nd=needs(),B=behind();
-  const set=(k,v,bad)=>{const c=SB.b[k].c;v=String(v||'');if(c.textContent!==v){c.textContent=v;c.classList.remove('pop');void c.offsetWidth;c.classList.add('pop')}c.classList.toggle('bad',!!bad)};set('tunnels',dn?dn+' down':T.length,dn);set('servers',o.entries?(o.exits||[]).length+o.entries.length:off?off+' away':o.kharej.length,o.entries?o.entries.some(e=>!e.online):off);set('jobs',r.length?r.length+' running':'');set('activity',nd.length,nd.some(x=>x[0]==='bad'));
+  $('#side').replaceChildren(h('button.brand',{type:'button',onclick:()=>go('overview')},mark(),(S.me&&S.me.product)||S.ov.host.name),nav,h('button.quick',{type:'button',onclick:quick},ico('bolt'),'Quick actions'),h('div.sfoot',null,jb,al,up,h('div.shost',null,hn,hm2),h('div.srow',null,lv,th,gh,ib('out','Sign out',logout))));SB={nav,b,ind,al,jb,jt,jn,up,uv,us,hn,hm2,lv,th,gh};themeIcon()}
+function side(){if(!S.ov||!S.me)return;if(!SB)sideBuild();syncScope();const o=S.ov,T=tunnels(),dn=T.filter(t=>statusOf(t)[0]==='down').length,off=o.kharej.filter(k=>!k.online&&!reconnecting(k)).length,r=running(),nd=needs(),B=behind();
+  const set=(k,v,bad)=>{const c=SB.b[k].c;v=String(v||'');if(c.textContent!==v){c.textContent=v;c.classList.remove('pop');void c.offsetWidth;c.classList.add('pop')}c.classList.toggle('bad',!!bad)};set('tunnels',fleetScope?o.entries.reduce((n,e)=>n+(e.tunnels?.length||0),0):dn?dn+' down':T.length,!fleetScope&&dn);set('servers',fleetScope?(o.exits||[]).length+o.entries.length:off?off+' away':o.kharej.length,fleetScope?o.entries.some(e=>!e.online):off);set('jobs',r.length?r.length+' running':'');set('activity',nd.length,nd.some(x=>x[0]==='bad'));
   const j=r[0];SB.jb.hidden=!j;if(j){const p=pct(j);SB.jt.textContent=j.title;SB.jn.textContent=p==null?'':Math.round(p)+' %';SB.jb.classList.toggle('ind0',p==null);SB.jb.style.setProperty('--p',(p||0)+'%')}
   SB.up.hidden=!B.length||r.some(x=>/^update/.test(x.kind));SB.uv.textContent=latest();SB.us.textContent=B.length>1?B.length+' servers run an older one':localBehind()?(o.label||'This server')+' runs '+o.host.version:(B[0]||'')+' runs an older one';SB.up.lastChild.lastChild.textContent=B.length>1?'Update all':'Update';
   const role={iran:'Entry server',kharej:'Exit server',mixed:'Entry and exit server'}[o.host.role]||(T.some(t=>t.role==='Iran')?'Entry server':T.length?'Exit server':'');SB.hn.textContent=o.host.name||'server';SB.hm2.textContent=(role?role+' · ':'')+o.host.version;SB.lv.classList.toggle('off',!S.on);SB.lv.lastChild.textContent=S.on?'live':'reconnecting';if(S.me.repo){SB.gh.href=S.me.repo;SB.gh.setAttribute('aria-label',(S.me.product||'Project')+' on GitHub');SB.gh.hidden=false}
@@ -52,7 +86,7 @@ const place=()=>{const c=SB&&SB.b[page];if(c&&c.b.offsetHeight){SB.ind.style.tra
 /* ================= phone bar ================= */
 function bot(){const b=$('#bot'),N=[['overview','grid','Overview'],['tunnels','route','Tunnels'],['plus','bolt',''],['servers','server','Servers'],['more','more','More']];if(!b.childElementCount)b.replaceChildren(h('i.bi'),...N.map(([k,i,l])=>h('button'+(k==='plus'?'.plus':''),{type:'button','data-k':k,'aria-label':k==='plus'?'Quick actions':l,onclick:()=>k==='plus'?quick():k==='more'?more():go(k)},ico(i),l&&h('span',null,l),h('em'))));
   const cur=['overview','tunnels','servers'].includes(page)?page:'more';b.querySelectorAll('button').forEach(x=>{const on=x.dataset.k===cur;on?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current');if(on&&x.offsetWidth){b.firstChild.style.transform='translateX('+x.offsetLeft+'px)';b.firstChild.style.width=x.offsetWidth+'px'}});const bad=tunnels().some(t=>statusOf(t)[0]==='down');b.querySelector('[data-k=tunnels]').classList.toggle('al',bad);b.querySelector('[data-k=more]').classList.toggle('al',needs().some(x=>x[0]==='bad'))}
-function more(){const nd=needs().length,r=running().length;const d=dlg('sheet',h('h2',null,'More'),h('div.mlist',null,[['traffic','bars','Traffic'],['jobs','list','Jobs',r?r+' running':''],['activity','pulse','Activity',nd||''],['settings','gear','Settings']].map(([k,i,l,c],w)=>h('button',{type:'button',css:{'--w':w},onclick:()=>{d.close();go(k)}},ico(i),h('span',null,l),h('span.cnt.n',null,c)))),h('div.wb.mt',null,behind().length>0&&btn('Update','pri',()=>{d.close();updateAll()},'down'),btn('Theme','',e=>flip(e),'sun'),btn('Sign out','',()=>{d.close();logout()},'out')))}
+function more(){const nd=needs().length,r=running().length;const d=dlg('sheet',h('h2',null,'More'),scopeSwitcher(),h('div.mlist',null,[['traffic','bars','Traffic'],['jobs','list','Jobs',r?r+' running':''],['activity','pulse','Activity',nd||''],['settings','gear','Settings']].map(([k,i,l,c],w)=>h('button',{type:'button',css:{'--w':w},onclick:()=>{d.close();go(k)}},ico(i),h('span',null,l),h('span.cnt.n',null,c)))),h('div.wb.mt',null,behind().length>0&&btn('Update','pri',()=>{d.close();updateAll()},'down'),btn('Theme','',e=>flip(e),'sun'),btn('Sign out','',()=>{d.close();logout()},'out')))}
 /* ================= quick actions ================= */
 /* one row of chips says for what, and the eight tiles are what that kind of thing can do. They change in place. */
 function quick(){if(entryID&&!S.ov.online)return go('servers');const X=S.ov.kharej,T=tunnels(),L=[['here',hereName(),'violet',quickHere],...X.map(k=>['x:'+k.host,cityOf(k.host)||k.host,k.online?'green':'red',()=>quickExit(S.ov.kharej.find(x=>x.host===k.host)||k)]),...T.slice(0,12).map(t=>['t:'+t.name,t.name,isUp(t)?'green':t.active?'red':'dim',()=>quickTunnel(tunnels().find(x=>x.name===t.name)||t)])];let cur=L.findIndex(x=>x[0]===(page==='tunnels'&&parts[0]?'t:'+parts[0]:'here'));if(cur<0)cur=0;
@@ -80,6 +114,10 @@ let sending=false;f2.addEventListener('submit',async e=>{e.preventDefault();cons
 const seen=new Set();let primed=false;
 function notify(){const a=S.ov.alerts||[];if(primed&&store.get('notify')==='1'&&window.Notification&&Notification.permission==='granted')a.forEach(x=>{if(!seen.has(x.key))try{new Notification(document.title,{body:x.text,tag:x.key})}catch(e){}});a.forEach(x=>seen.add(x.key));primed=true}
 hooks.signedOut=()=>{if($('#login').hidden)showLogin()};hooks.openJob=openJob;hooks.jobs=()=>S.ov&&side();
+hooks.scopeChanged=p=>{
+  switching=true;seen.clear();primed=false;notify();$('#toast').replaceChildren();
+  if(p)go(p);else{closeAll();route()}
+  pollJobs()};
 hooks.overview=()=>{if(!S.me)return;notify();if(!page)return route();side();check();reload()};
 hooks.live=ch=>{if(!page||!S.ov)return;if(ch){side();check()}};
 async function enter(m){m=m||await get('me');if(!m)return showLogin();S.me=m;stopGlobe();clearInterval(ck);document.documentElement.dataset.theme=themeNow();if(m.product)document.title=m.product;$('#login').hidden=true;$('#app').hidden=false;await loadOverview();openLive();pollJobs();clearInterval(ov);ov=setInterval(()=>!document.hidden&&loadOverview(),10000);if(!S.ov)$('#main').replaceChildren(h('p.mut.hollow',null,'No answer from the server. Trying again.'))}
