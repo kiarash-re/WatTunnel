@@ -773,10 +773,6 @@ func (s *Server) apiTunnelTool(c *call) {
 			return
 		}
 		if in.Op == "addrev" {
-			if t.Reverse {
-				c.fail(http.StatusBadRequest, t.Name+" is already a reverse tunnel.")
-				return
-			}
 			for _, l := range strings.Split(t.Carrier, "+") {
 				lb := strings.TrimSuffix(l, "-rev")
 				if i := strings.LastIndexByte(lb, ':'); i > 0 {
@@ -788,13 +784,17 @@ func (s *Server) apiTunnelTool(c *call) {
 				}
 			}
 		}
-		cmd, title := "bond-add-rev", "Add the reverse leg "+base+"-rev to "
-		if in.Op == "delrev" {
-			cmd, title = "bond-del-rev", "Remove the reverse leg "+base+"-rev from "
+		cmd, title, arg := "bond-add-rev", "Add the reverse leg "+base+"-rev to ", base
+		if t.Reverse {
+			title = "Add the leg " + base + " to "
 		}
-		arg := base
 		if in.Op == "delrev" {
-			arg = base + "-rev"
+			cmd = "bond-del-rev"
+			if t.Reverse {
+				title, arg = "Remove the leg "+base+" from ", base
+			} else {
+				title, arg = "Remove the reverse leg "+base+"-rev from ", base+"-rev"
+			}
 		}
 		id, err := s.jobs.run("tool", title+t.Name, c.sess.User, s.be.ManagerArgv(cmd, t.Name, arg, "--yes"))
 		s.jobReply(c, cmd, t.Name+" "+arg, id, err)

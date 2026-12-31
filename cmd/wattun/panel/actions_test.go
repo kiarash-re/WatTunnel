@@ -871,3 +871,67 @@ func TestCancelUpdateAllBeforeLocalUpdate(t *testing.T) {
 		t.Fatalf("unexpected actions after cancellation: %v", fakeCalls)
 	}
 }
+
+type toolReverseBE struct{ actionTestBackend }
+
+func (toolReverseBE) Tunnels() []Tunnel {
+	return []Tunnel{
+		{Name: "r1", Role: "Iran", Carrier: "grpc", Reverse: true, Active: true, Paired: true},
+		{Name: "r2", Role: "Iran", Carrier: "grpc+tls", Reverse: true, Active: true, Paired: true},
+		{Name: "d1", Role: "Iran", Carrier: "grpc+tls-rev", Reverse: false, Active: true, Paired: true},
+	}
+}
+
+func TestToolFullReverseAddDelRev(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.be = toolReverseBE{}
+	ck := signIn(t, s, "")
+
+	runTool := func(tunnel, body string) (int, string, JobView) {
+		t.Helper()
+		fakeCalls = nil
+		w := do(s, "POST", api+"tunnels/"+tunnel+"/tool", body, xr, ck)
+		if w.Code != 200 {
+			return w.Code, w.Body.String(), JobView{}
+		}
+		var res struct{ Job string }
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Job == "" {
+			t.Fatalf("%s %s: bad response %s", tunnel, body, w.Body)
+		}
+		v := waitJobView(t, s.jobs, res.Job, func(v JobView) bool { return v.State != "running" })
+		return w.Code, w.Body.String(), v
+	}
+
+	code, body, v := runTool("r1", `{"op":"addrev","carrier":"tls"}`)
+	if code != 200 {
+		t.Fatalf("full-reverse addrev = %d %s, want 200", code, body)
+	}
+	if !slices.Contains(fakeCalls, "mgr bond-add-rev r1 tls --yes") {
+		t.Fatalf("full-reverse addrev calls = %v, want bond-add-rev r1 tls --yes", fakeCalls)
+	}
+	if v.Title != "Add the leg tls to r1" {
+		t.Fatalf("full-reverse addrev title = %q, want %q", v.Title, "Add the leg tls to r1")
+	}
+
+	code, body, v = runTool("r2", `{"op":"delrev","carrier":"tls"}`)
+	if code != 200 {
+		t.Fatalf("full-reverse delrev = %d %s, want 200", code, body)
+	}
+	if !slices.Contains(fakeCalls, "mgr bond-del-rev r2 tls --yes") {
+		t.Fatalf("full-reverse delrev calls = %v, want bond-del-rev r2 tls --yes", fakeCalls)
+	}
+	if v.Title != "Remove the leg tls from r2" {
+		t.Fatalf("full-reverse delrev title = %q, want %q", v.Title, "Remove the leg tls from r2")
+	}
+
+	code, body, v = runTool("d1", `{"op":"delrev","carrier":"tls"}`)
+	if code != 200 {
+		t.Fatalf("direct delrev = %d %s, want 200", code, body)
+	}
+	if !slices.Contains(fakeCalls, "mgr bond-del-rev d1 tls-rev --yes") {
+		t.Fatalf("direct delrev calls = %v, want bond-del-rev d1 tls-rev --yes", fakeCalls)
+	}
+	if v.Title != "Remove the reverse leg tls-rev from d1" {
+		t.Fatalf("direct delrev title = %q, want %q", v.Title, "Remove the reverse leg tls-rev from d1")
+	}
+}

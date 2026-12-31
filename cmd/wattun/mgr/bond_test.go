@@ -1,8 +1,11 @@
 package mgr
 
 import (
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestBondPure(t *testing.T) {
@@ -67,5 +70,150 @@ func TestBondAddReverseSrcPool(t *testing.T) {
 				t.Fatalf("undo: %v", undo)
 			}
 		})
+	}
+}
+
+func TestBondAddReverseFullReverseTunnel(t *testing.T) {
+	dir, cl, restarts := bondRevSetup(t, "grpc")
+	oldActive, oldStats := p1IsActive, p1Stats
+	t.Cleanup(func() { p1IsActive, p1Stats = oldActive, oldStats })
+	p1IsActive = func(string) bool { return true }
+	p1Stats = func(string) (map[string]any, error) {
+		return map[string]any{
+			"alive": true,
+			"carriers": []any{
+				map[string]any{"name": "grpc", "alive": true},
+				map[string]any{"name": "tls", "alive": true},
+			},
+		}, nil
+	}
+	bondAliveWait = 200 * time.Millisecond
+	p2PublicIP = func() string { t.Fatal("configured pool should not need public IP discovery"); return "" }
+
+	for k, v := range map[string]string{
+		"reverse":       "true",
+		"listen":        `":4443"`,
+		"src-pool":      "2001:db8::4,192.0.2.9",
+		"src-pool-mode": "active-backup",
+	} {
+		if err := SetValue("ir", k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := bondAddReverse("ir", "tls", func(string) {}); err != nil {
+		t.Fatalf("bondAddReverse full-reverse: %v", err)
+	}
+
+	edits := cl.cmds["tunnel.edit"]
+	want := map[string]string{
+		"carrier":   "grpc+tls",
+		"peer-tls":  "192.0.2.9:31777,[2001:db8::4]:31777",
+		"peer-mode": "active-backup",
+	}
+	if len(edits) != 1 || !reflect.DeepEqual(edits[0]["set"], want) {
+		t.Fatalf("exit edits = %v, want 1 edit with set=%v", edits, want)
+	}
+	if got := Cfg("ir", "carrier"); got != "grpc+tls" {
+		t.Errorf("local carrier = %q, want grpc+tls", got)
+	}
+	if got := Cfg("ir", "listen-tls"); got != ":31777" {
+		t.Errorf("local listen-tls = %q, want :31777", got)
+	}
+	if got := Cfg("ir", "listen"); got != ":4443" {
+		t.Errorf("local listen = %q, want :4443", got)
+	}
+	if *restarts != 1 {
+		t.Errorf("restarts = %d, want 1", *restarts)
+	}
+	if y := mustRead(filepath.Join(dir, "ir.yml")); !strings.Contains(y, "listen-tls:") {
+		t.Errorf("missing listen-tls in ir.yml:\n%s", y)
+	}
+}
+
+func TestBondAddReverseFullReverseRollback(t *testing.T) {
+	dir, cl, restarts := bondRevSetup(t, "grpc")
+	oldActive := p1IsActive
+	t.Cleanup(func() { p1IsActive = oldActive })
+	p1IsActive = func(string) bool { return false }
+	bondAliveWait = 50 * time.Millisecond
+	p2PublicIP = func() string { t.Fatal("configured pool should not need public IP discovery"); return "" }
+
+	for k, v := range map[string]string{
+		"reverse":       "true",
+		"listen":        `":4443"`,
+		"src-pool":      "2001:db8::4,192.0.2.9",
+		"src-pool-mode": "active-backup",
+	} {
+		if err := SetValue("ir", k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := bondAddReverse("ir", "tls", func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "Both servers are put back") {
+		t.Fatalf("err = %v, want rollback message", err)
+	}
+
+	edits := cl.cmds["tunnel.edit"]
+	if len(edits) != 2 {
+		t.Fatalf("tunnel.edit calls = %d (%v), want 2 (add then undo)", len(edits), edits)
+	}
+	wantAdd := map[string]string{
+		"carrier":   "grpc+tls",
+		"peer-tls":  "192.0.2.9:31777,[2001:db8::4]:31777",
+		"peer-mode": "active-backup",
+	}
+	if !reflect.DeepEqual(edits[0]["set"], wantAdd) {
+		t.Fatalf("add edit = %v, want %v", edits[0]["set"], wantAdd)
+	}
+	if !reflect.DeepEqual(edits[1]["set"], map[string]string{"carrier": "grpc"}) {
+		t.Fatalf("undo set = %v, want carrier=grpc", edits[1]["set"])
+	}
+	// Full-reverse tunnel still has reverse leg(s), so peer-mode must be kept.
+	if !reflect.DeepEqual(edits[1]["drop"], []string{"peer-tls"}) {
+		t.Fatalf("undo drop = %v, want [peer-tls]", edits[1]["drop"])
+	}
+	y := mustRead(filepath.Join(dir, "ir.yml"))
+	if Cfg("ir", "carrier") != "grpc" || strings.Contains(y, "listen-tls") || Cfg("ir", "listen") != ":4443" {
+		t.Errorf("local config not rolled back cleanly:\n%s", y)
+	}
+	if *restarts != 2 {
+		t.Errorf("restarts = %d, want 2", *restarts)
+	}
+}
+
+func TestBondDelReverseFullReverse(t *testing.T) {
+	dir, cl, restarts := bondRevSetup(t, "grpc+tls")
+	for k, v := range map[string]string{
+		"reverse":    "true",
+		"listen":     `":4443"`,
+		"listen-tls": `":31777"`,
+	} {
+		if err := SetValue("ir", k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := bondDelReverse("ir", "tls"); err != nil {
+		t.Fatalf("bondDelReverse full-reverse: %v", err)
+	}
+
+	edits := cl.cmds["tunnel.edit"]
+	if len(edits) != 1 {
+		t.Fatalf("tunnel.edit calls = %d (%v), want 1", len(edits), edits)
+	}
+	if !reflect.DeepEqual(edits[0]["set"], map[string]string{"carrier": "grpc"}) {
+		t.Fatalf("exit set = %v, want carrier=grpc", edits[0]["set"])
+	}
+	if !reflect.DeepEqual(edits[0]["drop"], []string{"peer-tls"}) {
+		t.Fatalf("exit drop = %v, want [peer-tls]", edits[0]["drop"])
+	}
+	y := mustRead(filepath.Join(dir, "ir.yml"))
+	if Cfg("ir", "carrier") != "grpc" || strings.Contains(y, "listen-tls") || Cfg("ir", "listen") != ":4443" {
+		t.Errorf("local config not updated cleanly:\n%s", y)
+	}
+	if *restarts != 1 {
+		t.Errorf("restarts = %d, want 1", *restarts)
 	}
 }

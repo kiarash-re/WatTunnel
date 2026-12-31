@@ -45,21 +45,23 @@ func bondAddReverse(n, c string, say func(string)) error {
 	if !slices.Contains(revLegBases, c) {
 		return fmt.Errorf("a reverse leg can be %s", strings.Join(revLegBases, ", "))
 	}
-	if Cfg(n, "reverse") == "true" {
-		return fmt.Errorf("%s is a reverse tunnel already: every leg is dialed by the exit server; add a carrier to it instead", n)
-	}
+	fullRev := Cfg(n, "reverse") == "true"
 	if !IsPaired(n) {
 		return fmt.Errorf("%s is not paired with its exit server, so its other end cannot be changed from here; pair it first (Servers, Add an exit server)", n)
 	}
 	leg := c + "-rev"
+	if fullRev {
+		leg = c
+	}
 	cr := Cfg(n, "carrier")
-	for _, existing := range strings.Split(cr, "+") {
+	existingLegs := strings.Split(cr, "+")
+	for _, existing := range existingLegs {
 		base := CarrierLegBase(strings.TrimSuffix(existing, "-rev"))
 		if base != "" && !CanBond(base) {
 			return fmt.Errorf("%s uses %s, which is a direct single-carrier transport and cannot bond or take a reverse leg; switch to a bondable carrier (%s, udp, icmp) first", n, base, strings.Join(revLegBases, ", "))
 		}
 	}
-	if slices.Contains(strings.Split(cr, "+"), leg) {
+	if slices.Contains(existingLegs, leg) {
 		return fmt.Errorf("%s already has the leg %s", n, leg)
 	}
 	ips, mode, err := reverseSources(n)
@@ -72,6 +74,18 @@ func bondAddReverse(n, c string, say func(string)) error {
 			return fmt.Errorf("this server's public address is not known yet (the exit server needs it to dial in); try again in a minute")
 		}
 		ips = []string{ip}
+	} else if srcPoolSpreadEnabled(n) {
+		revIdx := 0
+		for _, existing := range existingLegs {
+			if fullRev {
+				if existing != "" && existing != "icmp" && !strings.HasPrefix(existing, "gre") && !strings.HasPrefix(existing, "ipip") {
+					revIdx++
+				}
+			} else if strings.HasSuffix(existing, "-rev") {
+				revIdx++
+			}
+		}
+		ips = rotateIPs(ips, revIdx)
 	}
 	if v := engineVer(); !verGE(v, "4.1.2") {
 		return fmt.Errorf("this server runs wattun %s; a reverse leg needs 4.1.2 or newer on both servers: update first", v)
@@ -121,7 +135,7 @@ func bondAddReverse(n, c string, say func(string)) error {
 	}
 	undoThere := func() (string, error) {
 		drop := []string{"peer-" + leg}
-		if mode != "" && !legacy && !strings.Contains(kUndo, "-rev") {
+		if mode != "" && !legacy && !fullRev && !strings.Contains(kUndo, "-rev") {
 			drop = append(drop, "peer-mode")
 		}
 		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "set": map[string]string{"carrier": kUndo}, "drop": drop})
@@ -168,7 +182,7 @@ func bondAddReverse(n, c string, say func(string)) error {
 // bondDelReverse takes reverse leg LEG out of paired entry tunnel N, on the exit server first, then here.
 func bondDelReverse(n, leg string) error {
 	legs := strings.Split(Cfg(n, "carrier"), "+")
-	if !strings.HasSuffix(leg, "-rev") || !slices.Contains(legs, leg) || len(legs) < 2 {
+	if (!strings.HasSuffix(leg, "-rev") && !IsReverse(n)) || !slices.Contains(legs, leg) || len(legs) < 2 {
 		return fmt.Errorf("%s has no reverse leg %s to remove next to another leg", n, leg)
 	}
 	doc, err := scepterFetchDocOr(n)
@@ -196,7 +210,9 @@ func bondDelReverse(n, leg string) error {
 func bondRevUndoHere(n, leg, cr, port string) {
 	SetValue(n, "carrier", cr)
 	UnsetValue(n, "listen-"+leg)
-	p2FWClose(port + "/tcp")
+	if port != "" {
+		p2FWClose(port + "/tcp")
+	}
 	_ = bondRestart(n)
 }
 
