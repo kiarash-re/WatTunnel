@@ -67,6 +67,8 @@ type Server struct {
 	geoWake chan struct{}
 	ovSeq   atomic.Int64
 	wd      *watchdog
+	netMu   sync.Mutex
+	netHist []netSample
 
 	pendingTOTP string // guarded by cfgMu until a code confirms enrolment
 
@@ -84,6 +86,15 @@ type Server struct {
 	tick   int
 	ver    versionCache
 	geo    geoCache
+}
+
+type netSample struct {
+	T       int64   `json:"t"`
+	Down    float64 `json:"down"`
+	Up      float64 `json:"up"`
+	Conns   int64   `json:"conns"`
+	Count   int     `json:"count"`
+	UpCount int     `json:"upCount"`
 }
 
 type liveRow struct {
@@ -817,11 +828,63 @@ func (s *Server) sample(now time.Time) {
 	s.publishLive(now, rows)
 }
 
+func (s *Server) recordNetworkSample(at time.Time, rows []*liveRow, peerLive map[string][]*liveRow) {
+	pt := netSample{T: at.Unix()}
+	add := func(list []*liveRow) {
+		for _, r := range list {
+			if r == nil {
+				continue
+			}
+			pt.Count++
+			if r.Alive {
+				pt.UpCount++
+			}
+			if r.Metrics && r.Alive {
+				pt.Down += r.Down
+				pt.Up += r.Up
+				pt.Conns += r.Conns
+			}
+		}
+	}
+	add(rows)
+	for _, list := range peerLive {
+		add(list)
+	}
+	s.netMu.Lock()
+	defer s.netMu.Unlock()
+	if n := len(s.netHist); n > 0 && s.netHist[n-1].T == pt.T {
+		s.netHist[n-1] = pt
+	} else {
+		s.netHist = append(s.netHist, pt)
+	}
+	cut := pt.T - 320
+	drop := 0
+	for drop < len(s.netHist) && (s.netHist[drop].T < cut || len(s.netHist)-drop > 320) {
+		drop++
+	}
+	if drop > 0 {
+		s.netHist = append([]netSample(nil), s.netHist[drop:]...)
+	}
+}
+
+func (s *Server) networkHistory() []netSample {
+	s.netMu.Lock()
+	defer s.netMu.Unlock()
+	if len(s.netHist) == 0 {
+		return nil
+	}
+	out := make([]netSample, len(s.netHist))
+	copy(out, s.netHist)
+	return out
+}
+
 func (s *Server) publishLive(at time.Time, rows []*liveRow) {
+	peerLive := s.entries.live()
+	s.recordNetworkSample(at, rows, peerLive)
 	if s.hub.count() > 0 {
 		frame := map[string]any{"t": at.Unix(), "ov_seq": s.ovSeq.Load(), "tunnels": rows}
-		if live := s.entries.live(); len(live) > 0 {
-			frame["entries"] = live
+		if len(peerLive) > 0 {
+			frame["entries"] = peerLive
 		}
 		b, _ := json.Marshal(frame)
 		s.hub.publish(b)
@@ -946,6 +1009,17 @@ func (s *Server) apiLive(w http.ResponseWriter, r *http.Request) {
 		s.wakeKharej()
 	}
 	bw := bufio.NewWriter(w)
+	if hist := s.networkHistory(); len(hist) > 0 {
+		if b, err := json.Marshal(map[string]any{"network": hist}); err == nil {
+			bw.WriteString("data: ")
+			bw.Write(b)
+			bw.WriteString("\n\n")
+			if bw.Flush() != nil {
+				return
+			}
+			fl.Flush()
+		}
+	}
 	for {
 		select {
 		case <-r.Context().Done():

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -18,11 +19,12 @@ import (
 // the next sample reopens it at the restart time). shortcut: the cause is not recorded yet; phase 3 adds it
 // from the unit's exit status and the heal log.
 type watchdog struct {
-	mu    sync.Mutex
-	file  string
-	open  map[string]int64 // tunnel -> outage start (unix)
-	past  []outage
-	since map[string]int64 // first time this panel saw the tunnel: before that there is no data
+	mu       sync.Mutex
+	file     string
+	seenFile string
+	open     map[string]int64 // tunnel -> outage start (unix)
+	past     []outage
+	since    map[string]int64 // first time this panel saw the tunnel: persisted across restarts
 }
 
 type outage struct {
@@ -39,7 +41,23 @@ const (
 )
 
 func newWatchdog(file string) *watchdog {
-	w := &watchdog{file: file, open: map[string]int64{}, since: map[string]int64{}}
+	seenFile := ""
+	if file != "" {
+		seenFile = filepath.Join(filepath.Dir(file), "watchdog-seen.json")
+	}
+	w := &watchdog{file: file, seenFile: seenFile, open: map[string]int64{}, since: map[string]int64{}}
+	if seenFile != "" {
+		if b, err := os.ReadFile(seenFile); err == nil {
+			var saved map[string]int64
+			if json.Unmarshal(b, &saved) == nil {
+				for k, v := range saved {
+					if k != "" && v > 0 {
+						w.since[k] = v
+					}
+				}
+			}
+		}
+	}
 	dropped := false
 	if f, err := os.Open(file); err == nil {
 		cut := time.Now().Unix() - keepOutages
@@ -110,12 +128,27 @@ func (w *watchdog) prune(now time.Time) {
 	}
 }
 
+func (w *watchdog) saveSeenLocked() {
+	if w.seenFile == "" {
+		return
+	}
+	b, err := json.Marshal(w.since)
+	if err != nil {
+		return
+	}
+	tmp := w.seenFile + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		atomicReplace(tmp, w.seenFile)
+	}
+}
+
 func (w *watchdog) observe(name string, want, up bool, now time.Time) {
 	t := now.Unix()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if _, ok := w.since[name]; !ok {
 		w.since[name] = t
+		w.saveSeenLocked()
 	}
 	start, isOpen := w.open[name]
 	switch {

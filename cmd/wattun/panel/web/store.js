@@ -157,7 +157,7 @@ export function series(names,key,n,step){const out=new Array(n).fill(0),now=Math
 export const liveSum=k=>sum(tunnels(),t=>(S.live[t.name]||{})[k]||0);
 export function openLive(){if(S.es)S.es.close();const es=S.es=new EventSource('api/live');const st=v=>{if(S.on!==v){S.on=v;hooks.live(true)}};let wasDown=false;
   es.onopen=()=>{const off=!S.on;st(true);if(off){if(wasDown)S.jobsAt=0;wasDown=false;loadOverview();pollJobs()}};es.onerror=()=>{wasDown=true;st(false);api('me').catch(()=>{})};
-  es.onmessage=m=>{let d;try{d=JSON.parse(m.data)}catch(e){return}if(d.refresh)return loadOverview();if(d.ov_seq&&S.ov&&d.ov_seq!==S.ovSeq)loadOverview();if(!d.tunnels)return;const had=JSON.stringify(tunnels().map(statusOf));sample(d);hooks.live(had!==JSON.stringify(tunnels().map(statusOf)));if(!document.hidden)tickLive()}}
+  es.onmessage=m=>{let d;try{d=JSON.parse(m.data)}catch(e){return}if(d.refresh)return loadOverview();if(Array.isArray(d.network)&&d.network.length){const cur=S.network||[],first=cur.length?cur[0].t:Infinity,merged=[...d.network.filter(x=>x&&x.t<first),...cur];while(merged.length>300)merged.shift();S.network=merged;if(!S.t&&merged.length)S.t=merged.at(-1).t;hooks.live(false);if(!document.hidden)tickLive();return}if(d.ov_seq&&S.ov&&d.ov_seq!==S.ovSeq)loadOverview();if(!d.tunnels)return;const had=JSON.stringify(tunnels().map(statusOf));sample(d);hooks.live(had!==JSON.stringify(tunnels().map(statusOf)));if(!document.hidden)tickLive()}}
 export function closeLive(){if(S.es)S.es.close();S.es=null;S.on=false}
 /* a page kept for the Back button would hold its connection open, and a browser allows six to one server */
 addEventListener('pagehide',()=>{if(S.es)S.es.close()});addEventListener('pageshow',e=>{if(e.persisted&&S.es)openLive()});
