@@ -20,7 +20,7 @@ func TestDNSRelayGuards(t *testing.T) {
 		short bool
 	}{
 		{"too short", 5, false},
-		{"too long", 513, false},
+		{"too long", maxDNSMsgLen + 1, false},
 		{"truncated", 20, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

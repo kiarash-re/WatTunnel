@@ -101,6 +101,9 @@ type TunnelIPConfig struct {
 	SrcPool       []string `json:"src_pool"`
 	SrcPoolMode   string   `json:"src_pool_mode"`
 	SrcPoolSpread string   `json:"src_pool_spread"`
+	PeerIP        string   `json:"peer_ip,omitempty"`
+	PeerPool      []string `json:"peer_pool"`
+	PeerPoolMode  string   `json:"peer_pool_mode"`
 	PeerV4        string   `json:"peer_v4"`
 	PeerV6        string   `json:"peer_v6"`
 	// Reverse entry tunnels listen locally, so the normal dialer options
@@ -136,6 +139,39 @@ func ValidPoolMode(m string) bool {
 	return m == "" || m == "active-backup" || m == "adaptive" || m == "balanced"
 }
 
+func NormalizePeerPool(ips []string) ([]string, bool) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, raw := range ips {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		host, port, err := net.SplitHostPort(s)
+		if err != nil {
+			host, port = s, ""
+			if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+				host = s[1 : len(s)-1]
+			}
+		} else if n, perr := strconv.ParseUint(port, 10, 16); perr != nil || n == 0 {
+			return nil, false
+		}
+		ip := net.ParseIP(host)
+		if ip == nil {
+			return nil, false
+		}
+		norm := ip.String()
+		if port != "" {
+			norm = net.JoinHostPort(norm, strings.TrimLeft(port, "0"))
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out, true
+}
+
 func (v *TunnelIPConfig) Normalize() error {
 	var ok bool
 	if v.Bind, ok = NormalizeBind(v.Bind); !ok {
@@ -146,6 +182,19 @@ func (v *TunnelIPConfig) Normalize() error {
 	}
 	if !ValidPoolMode(v.SrcPoolMode) {
 		return fmt.Errorf("invalid source pool mode")
+	}
+	if v.PeerIP != "" {
+		ip, valid := sysutil.NormalizeSrcIP(v.PeerIP)
+		if !valid {
+			return fmt.Errorf("invalid peer IP")
+		}
+		v.PeerIP = ip
+	}
+	if v.PeerPool, ok = NormalizePeerPool(v.PeerPool); !ok {
+		return fmt.Errorf("invalid peer pool")
+	}
+	if !ValidPoolMode(v.PeerPoolMode) {
+		return fmt.Errorf("invalid peer pool mode")
 	}
 	switch strings.ToLower(strings.TrimSpace(v.SrcPoolSpread)) {
 	case "", "true":
@@ -204,11 +253,11 @@ func currentTunnelIPs(name string) TunnelIPConfig {
 	if readTunnelIPs != nil {
 		return readTunnelIPs(name)
 	}
-	return TunnelIPConfig{SrcPool: []string{}}
+	return TunnelIPConfig{SrcPool: []string{}, PeerPool: []string{}}
 }
 
 func (v TunnelIPConfig) empty() bool {
-	return v.Bind == "" && len(v.SrcPool) == 0 && v.SrcPoolMode == "" && v.SrcPoolSpread == "" && v.PeerV4 == "" && v.PeerV6 == ""
+	return v.Bind == "" && len(v.SrcPool) == 0 && v.SrcPoolMode == "" && v.SrcPoolSpread == "" && v.PeerIP == "" && len(v.PeerPool) == 0 && v.PeerPoolMode == "" && v.PeerV4 == "" && v.PeerV6 == ""
 }
 
 func (v TunnelIPConfig) apply(name string) error {

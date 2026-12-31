@@ -186,6 +186,20 @@ func mcpControlToolDefs() []mcpToolDef {
 						"type":        "string",
 						"description": "Optional comma-separated listen bind IP addresses.",
 					},
+					"peer_ip": map[string]any{
+						"type":        "string",
+						"description": "Optional single exit/peer IPv4 or IPv6 address (preserves existing tunnel port).",
+					},
+					"peer_pool": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional ordered list of exit/peer IPv4/IPv6 addresses (or ip:port) for exit failover/load-balancing.",
+					},
+					"peer_pool_mode": map[string]any{
+						"type":        "string",
+						"enum":        []string{"", "active-backup", "adaptive", "balanced"},
+						"description": "Optional exit/peer pool selection mode.",
+					},
 					"peer_v4": map[string]any{
 						"type":        "string",
 						"description": "Optional IPv4 peer host or host:port override.",
@@ -681,6 +695,12 @@ type mcpTunnelIPUpdate struct {
 	SrcPoolSpread    bool
 	HasBind          bool
 	Bind             string
+	HasPeerIP        bool
+	PeerIP           string
+	HasPeerPool      bool
+	PeerPool         []string
+	HasPeerPoolMode  bool
+	PeerPoolMode     string
 	HasPeerV4        bool
 	PeerV4           string
 	HasPeerV6        bool
@@ -688,7 +708,7 @@ type mcpTunnelIPUpdate struct {
 }
 
 func (u mcpTunnelIPUpdate) empty() bool {
-	return !u.HasSrcIP && !u.HasSrcPool && !u.HasSrcPoolMode && !u.HasSrcPoolSpread && !u.HasBind && !u.HasPeerV4 && !u.HasPeerV6
+	return !u.HasSrcIP && !u.HasSrcPool && !u.HasSrcPoolMode && !u.HasSrcPoolSpread && !u.HasBind && !u.HasPeerIP && !u.HasPeerPool && !u.HasPeerPoolMode && !u.HasPeerV4 && !u.HasPeerV6
 }
 
 func parseTunnelIPUpdate(args map[string]any) (mcpTunnelIPUpdate, error) {
@@ -747,6 +767,28 @@ func parseTunnelIPUpdate(args map[string]any) (mcpTunnelIPUpdate, error) {
 		u.HasBind, u.Bind = true, norm
 	}
 
+	if raw, exists := args["peer_ip"]; exists {
+		sv, ok := raw.(string)
+		if !ok {
+			return u, fmt.Errorf("peer_ip must be a string")
+		}
+		u.HasPeerIP, u.PeerIP = true, strings.TrimSpace(sv)
+	}
+
+	if pool, exists, err := mcpArgStringSlice(args, "peer_pool"); err != nil {
+		return u, err
+	} else if exists {
+		u.HasPeerPool, u.PeerPool = true, pool
+	}
+
+	if raw, exists := args["peer_pool_mode"]; exists {
+		sv, ok := raw.(string)
+		if !ok {
+			return u, fmt.Errorf("peer_pool_mode must be a string")
+		}
+		u.HasPeerPoolMode, u.PeerPoolMode = true, strings.TrimSpace(sv)
+	}
+
 	if raw, exists := args["peer_v4"]; exists {
 		sv, ok := raw.(string)
 		if !ok {
@@ -769,11 +811,14 @@ func parseTunnelIPUpdate(args map[string]any) (mcpTunnelIPUpdate, error) {
 
 	// Validate peer_v4/peer_v6 and full TunnelIPConfig consistency via panel.TunnelIPConfig.Normalize.
 	cfg := panel.TunnelIPConfig{
-		Bind:        u.Bind,
-		SrcPool:     u.SrcPool,
-		SrcPoolMode: u.SrcPoolMode,
-		PeerV4:      u.PeerV4,
-		PeerV6:      u.PeerV6,
+		Bind:         u.Bind,
+		SrcPool:      u.SrcPool,
+		SrcPoolMode:  u.SrcPoolMode,
+		PeerIP:       u.PeerIP,
+		PeerPool:     u.PeerPool,
+		PeerPoolMode: u.PeerPoolMode,
+		PeerV4:       u.PeerV4,
+		PeerV6:       u.PeerV6,
 	}
 	if err := cfg.Normalize(); err != nil {
 		return u, err
@@ -781,6 +826,9 @@ func parseTunnelIPUpdate(args map[string]any) (mcpTunnelIPUpdate, error) {
 	u.Bind = cfg.Bind
 	u.SrcPool = cfg.SrcPool
 	u.SrcPoolMode = cfg.SrcPoolMode
+	u.PeerIP = cfg.PeerIP
+	u.PeerPool = cfg.PeerPool
+	u.PeerPoolMode = cfg.PeerPoolMode
 	u.PeerV4 = cfg.PeerV4
 	u.PeerV6 = cfg.PeerV6
 	return u, nil
@@ -815,6 +863,15 @@ func (s *mcpServer) ctrlSetTunnelIPs(ctx context.Context, args map[string]any) (
 			} else {
 				setMap["src-pool-spread"] = "false"
 			}
+		}
+		if upd.HasPeerIP {
+			setMap["peer-ip"] = upd.PeerIP
+		}
+		if upd.HasPeerPool {
+			setMap["peer-pool"] = strings.Join(upd.PeerPool, ",")
+		}
+		if upd.HasPeerPoolMode {
+			setMap["peer-pool-mode"] = upd.PeerPoolMode
 		}
 		if upd.HasPeerV4 {
 			setMap["peer-v4"] = upd.PeerV4
@@ -1137,6 +1194,12 @@ func defaultMCPLocalSetTunnelIPs(tunnel string, upd mcpTunnelIPUpdate) error {
 		srcPool = strings.Split(cur, ",")
 	}
 	srcPoolMode := mgr.Cfg(tunnel, "src-pool-mode")
+	var peerPool []string
+	if cur := mgr.Cfg(tunnel, "peer-pool"); cur != "" {
+		peerPool = strings.Split(cur, ",")
+	}
+	peerPoolMode := mgr.Cfg(tunnel, "peer-pool-mode")
+	peerIP := ""
 	peerV4 := mgr.Cfg(tunnel, "peer-v4")
 	peerV6 := mgr.Cfg(tunnel, "peer-v6")
 
@@ -1148,6 +1211,15 @@ func defaultMCPLocalSetTunnelIPs(tunnel string, upd mcpTunnelIPUpdate) error {
 	}
 	if upd.HasSrcPoolMode {
 		srcPoolMode = upd.SrcPoolMode
+	}
+	if upd.HasPeerIP {
+		peerIP = upd.PeerIP
+	}
+	if upd.HasPeerPool {
+		peerPool = upd.PeerPool
+	}
+	if upd.HasPeerPoolMode {
+		peerPoolMode = upd.PeerPoolMode
 	}
 	if upd.HasPeerV4 {
 		peerV4 = upd.PeerV4
@@ -1177,7 +1249,17 @@ func defaultMCPLocalSetTunnelIPs(tunnel string, upd mcpTunnelIPUpdate) error {
 			return err
 		}
 	}
-	if err := mgr.ApplyTunnelIPConfig(tunnel, bind, srcPool, srcPoolMode, peerV4, peerV6); err != nil {
+	if err := mgr.ApplyFullTunnelIPConfig(tunnel, panel.TunnelIPConfig{
+		Bind:          bind,
+		SrcPool:       srcPool,
+		SrcPoolMode:   srcPoolMode,
+		SrcPoolSpread: mgr.Cfg(tunnel, "src-pool-spread"),
+		PeerIP:        peerIP,
+		PeerPool:      peerPool,
+		PeerPoolMode:  peerPoolMode,
+		PeerV4:        peerV4,
+		PeerV6:        peerV6,
+	}); err != nil {
 		return err
 	}
 	return mgr.RestartFamily(tunnel)

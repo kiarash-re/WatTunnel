@@ -555,8 +555,13 @@ func BondPaths(n string) (mode string, out []PathInfo) {
 		}
 		out = append(out, PathInfo{Name: c.Name, RTT: c.RTT, Loss: pct(c.Loss, 1), Share: pct(c.Share, 0), SrcIP: c.SrcIP, Alive: c.Alive == "true", Muted: c.Muted == "true"})
 	}
-	if !strings.Contains(Cfg(n, "carrier"), "+") && strings.TrimSpace(Cfg(n, "src-pool")) != "" {
-		return orStr(Cfg(n, "src-pool-mode"), "active-backup"), out
+	if !strings.Contains(Cfg(n, "carrier"), "+") {
+		if strings.Contains(Cfg(n, "src-pool"), ",") {
+			return orStr(Cfg(n, "src-pool-mode"), "active-backup"), out
+		}
+		if strings.Contains(Cfg(n, "peer-pool"), ",") {
+			return orStr(Cfg(n, "peer-pool-mode"), "active-backup"), out
+		}
 	}
 	return orStr(Cfg(n, "bond-mode"), "balanced"), out
 }

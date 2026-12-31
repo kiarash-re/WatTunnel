@@ -17,15 +17,67 @@ func ValidateSrcPool(ips []string) ([]string, bool) { return panel.NormalizePool
 func ValidateSrcPoolMode(m string) bool             { return panel.ValidPoolMode(m) }
 
 func tunnelIPs(name string) panel.TunnelIPConfig {
-	v := panel.TunnelIPConfig{Bind: Cfg(name, "bind"), SrcPool: []string{}, SrcPoolMode: Cfg(name, "src-pool-mode"), SrcPoolSpread: Cfg(name, "src-pool-spread"), PeerV4: Cfg(name, "peer-v4"), PeerV6: Cfg(name, "peer-v6")}
+	v := panel.TunnelIPConfig{
+		Bind:          Cfg(name, "bind"),
+		SrcPool:       []string{},
+		SrcPoolMode:   Cfg(name, "src-pool-mode"),
+		SrcPoolSpread: Cfg(name, "src-pool-spread"),
+		PeerPool:      []string{},
+		PeerPoolMode:  Cfg(name, "peer-pool-mode"),
+		PeerV4:        Cfg(name, "peer-v4"),
+		PeerV6:        Cfg(name, "peer-v6"),
+	}
 	if pool := Cfg(name, "src-pool"); pool != "" {
 		v.SrcPool = strings.Split(pool, ",")
+	}
+	if pool := Cfg(name, "peer-pool"); pool != "" {
+		v.PeerPool = strings.Split(pool, ",")
+	}
+	if peer := strings.TrimSpace(Cfg(name, "peer")); peer != "" {
+		first := strings.TrimSpace(strings.Split(peer, ",")[0])
+		host, _, err := net.SplitHostPort(first)
+		if err != nil {
+			host = strings.Trim(first, "[]")
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			v.PeerIP = ip.String()
+		}
 	}
 	return v
 }
 
 func ApplyTunnelIPConfig(name, bind string, srcPool []string, srcPoolMode, peerV4, peerV6 string) error {
-	return applyTunnelIPConfig(name, panel.TunnelIPConfig{Bind: bind, SrcPool: srcPool, SrcPoolMode: srcPoolMode, SrcPoolSpread: Cfg(name, "src-pool-spread"), PeerV4: peerV4, PeerV6: peerV6})
+	cur := tunnelIPs(name)
+	return applyTunnelIPConfig(name, panel.TunnelIPConfig{
+		Bind:          bind,
+		SrcPool:       srcPool,
+		SrcPoolMode:   srcPoolMode,
+		SrcPoolSpread: cur.SrcPoolSpread,
+		PeerIP:        cur.PeerIP,
+		PeerPool:      cur.PeerPool,
+		PeerPoolMode:  cur.PeerPoolMode,
+		PeerV4:        peerV4,
+		PeerV6:        peerV6,
+	})
+}
+
+func ApplyFullTunnelIPConfig(name string, v panel.TunnelIPConfig) error {
+	return applyTunnelIPConfig(name, v)
+}
+
+func replacePeerHost(curPeer, newIP string) string {
+	curPeer = strings.TrimSpace(curPeer)
+	if curPeer == "" || newIP == "" {
+		return curPeer
+	}
+	first, rest, more := strings.Cut(curPeer, ",")
+	if more {
+		return replacePeerHost(first, newIP) + "," + rest
+	}
+	if _, port, err := net.SplitHostPort(first); err == nil && port != "" {
+		return net.JoinHostPort(newIP, port)
+	}
+	return newIP
 }
 
 func applyTunnelIPConfig(name string, v panel.TunnelIPConfig) error {
@@ -38,10 +90,27 @@ func applyTunnelIPConfig(name string, v panel.TunnelIPConfig) error {
 	if !fileExists(filepath.Join(P.Conf, name+".yml")) {
 		return fmt.Errorf("no such tunnel %s", name)
 	}
-	items := [][2]string{{"bind", v.Bind}, {"src-pool", strings.Join(v.SrcPool, ",")}, {"src-pool-mode", v.SrcPoolMode}, {"src-pool-spread", v.SrcPoolSpread}, {"peer-v4", v.PeerV4}, {"peer-v6", v.PeerV6}}
+	items := [][2]string{
+		{"bind", v.Bind},
+		{"src-pool", strings.Join(v.SrcPool, ",")},
+		{"src-pool-mode", v.SrcPoolMode},
+		{"src-pool-spread", v.SrcPoolSpread},
+		{"peer-pool", strings.Join(v.PeerPool, ",")},
+		{"peer-pool-mode", v.PeerPoolMode},
+		{"peer-v4", v.PeerV4},
+		{"peer-v6", v.PeerV6},
+	}
+	if v.PeerIP != "" && Cfg(name, "reverse") != "true" {
+		if curPeer := Cfg(name, "peer"); curPeer != "" {
+			if nextPeer := replacePeerHost(curPeer, v.PeerIP); nextPeer != "" && nextPeer != curPeer {
+				items = append(items, [2]string{"peer", nextPeer})
+			}
+		}
+	}
 	if v.ReverseSrcIP != nil {
 		items = append(items, [2]string{"src-ip", *v.ReverseSrcIP})
 	}
+	peerChanged := false
 	for _, item := range items {
 		k, val := item[0], item[1]
 		if Cfg(name, k) == val {
@@ -56,6 +125,12 @@ func applyTunnelIPConfig(name string, v panel.TunnelIPConfig) error {
 		if err != nil {
 			return err
 		}
+		if k == "peer" {
+			peerChanged = true
+		}
+	}
+	if peerChanged {
+		ip6Tidy(name)
 	}
 	// Use the pairing while it is still up, before RestartFamily. A remote
 	// outage must not make apiNew delete a successfully created tunnel.

@@ -1,7 +1,7 @@
 // The new-tunnel dialog (one page: where, ports, connection, name, with the route drawn beside it) and pairing a server.
 import {h,ico,btn,seg,dlg,fx,pickOne,small,toggle} from './ui.js';
 import {S,entryID,switchEntry,api,get,act,jobStarted,portsOf,usedPorts,exitLabel,cityOf,hereName,newer,may,hooks} from './store.js';
-import {srcPoolPicker,bindIPPicker} from './srcpool.js';
+import {srcPoolPicker,exitIPPicker,exitIPs,bindIPPicker} from './srcpool.js';
 import {SOLO} from './jobs.js';
 import {carLabel,testPick,carrierPick} from './carriers.js';
 const CDN=new Set(['wss','grpc','ws']);
@@ -20,7 +20,7 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
   const old=k=>!!(k&&k.version&&newer('3.6.0',k.version));
   const initEntry=multi?pickInit():entryID;
   let vias=viasOf(initEntry),used=usedOf(initEntry);
-  const st={entry:initEntry,where:vias.length?'both':'here',via:pre.via&&vias.some(k=>k.host===pre.via)?pre.via:(vias[0]||{}).host||'',token:'',tok:null,ports:[],v6:false,srcIP:'',srcPool:[],srcPoolMode:'',peerV4:'',peerV6:'',bind:'',localIPs:[],how:pre.use&&pre.use.length?'use':'test',use:pre.use||[],test:null,car:'tls',rev:false,domain:'',name:'',proto:''};
+  const st={entry:initEntry,where:vias.length?'both':'here',via:pre.via&&vias.some(k=>k.host===pre.via)?pre.via:(vias[0]||{}).host||'',token:'',tok:null,ports:[],v6:false,srcIP:'',srcPool:[],srcPoolMode:'',peerIP:'',peerPool:[],peerPoolMode:'',peerV4:'',peerV6:'',bind:'',localIPs:[],how:pre.use&&pre.use.length?'use':'test',use:pre.use||[],test:null,car:'tls',rev:false,domain:'',name:'',proto:''};
   const curEntry=()=>entryOf(st.entry),curHost=()=>(curEntry()&&curEntry().host)||S.ov.host||{};
   const curHere=()=>multi?(curEntry()&&curEntry().label)||curHost().name||'here':hereName();
   const cityName=x=>exitLabel(x)||(multi&&curEntry()&&curEntry().geo&&curEntry().geo[x]&&curEntry().geo[x].city)||cityOf(x)||'';
@@ -42,25 +42,36 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
   inp.addEventListener('input',()=>{const m=/^(.*)[\s,]+([^\s,]*)$/.exec(inp.value);if(m){inp.value=m[2];if(m[1].trim()){add(m[1]);inp.focus()}}});inp.addEventListener('blur',()=>setTimeout(()=>d.open&&commit(),0));inp.addEventListener('paste',e=>{e.preventDefault();add(e.clipboardData.getData('text'));inp.focus()});
   const opt=(on,a,b,fn,dis)=>h('button.opt',{type:'button','aria-pressed':on,disabled:!!dis,onclick:fn},h('b',null,...[].concat(a)),h('span',null,b));
   const dom=()=>h('details.mo',st.domain?{open:true}:null,h('summary',null,'Cloudflare domain, if you have one'),(()=>{const i=h('input.in',{placeholder:'cdn.example.com',value:st.domain,spellcheck:'false','aria-label':'Cloudflare domain',oninput:e=>st.domain=e.target.value.trim()});return i})(),h('p.hint',null,st.how==='pick'?'Proxied to the exit server: orange cloud, SSL '+(st.car==='ws'?'Flexible':'Full')+'.':'Proxied to the exit server: orange cloud, SSL Full. The test then also tries the ways through Cloudflare.'));
-  function paintSrc(){const both=st.where==='both';src.replaceChildren(h('div.blk',null,h('div.flr',null,h('span.fl',null,'Exit server'),vias.length>0&&h('button.lk',{type:'button',onclick:()=>{st.where=both?'here':'both';st.peerV4='';st.peerV6='';paintSrc();paintConn();draw()}},both?'I have a token instead':'Use a paired server')),
-      both?vias.length===1?h('div.opt.one',null,h('b',null,city(vias[0].host)),h('span.n',null,vias[0].host+', version '+(vias[0].version||'?')+(old(vias[0])?', old: some tests need 3.6.0':''))):pickOne(vias.map(k=>[k.host,city(k.host)+(cityName(k.host)?', '+k.host:'')]),st.via,v=>{st.via=v;st.peerV4='';st.peerV6='';paintConn();draw()},'Exit server'):tokBox()));}
+  function paintSrc(){const both=st.where==='both';src.replaceChildren(h('div.blk',null,h('div.flr',null,h('span.fl',null,'Exit server'),vias.length>0&&h('button.lk',{type:'button',onclick:()=>{st.where=both?'here':'both';resetExit();paintSrc();paintConn();draw()}},both?'I have a token instead':'Use a paired server')),
+      both?vias.length===1?h('div.opt.one',null,h('b',null,city(vias[0].host)),h('span.n',null,vias[0].host+', version '+(vias[0].version||'?')+(old(vias[0])?', old: some tests need 3.6.0':''))):pickOne(vias.map(k=>[k.host,city(k.host)+(cityName(k.host)?', '+k.host:'')]),st.via,v=>{st.via=v;resetExit();paintConn();draw()},'Exit server'):tokBox()));}
   function tokBox(){const info=h('p.hint'),ta=h('textarea.in',{rows:3,placeholder:'wat1:',spellcheck:'false','aria-label':'Token from the exit server'});ta.value=st.token;const read=()=>{st.token=ta.value.trim();const t=st.tok=decodeTok(st.token);info.classList.toggle('bad',!!st.token&&!t);
       info.textContent=!st.token?(vias.length?'':'No exit server is reachable from this panel. ')+'Paste the token that server printed.':!t?'Not a token. Copy the whole line that starts with wat1:':t.pairing?'A pairing token: '+t.peer+' is added first, then the tunnel is made on both servers.':'From '+t.peer+(t.auto?', the carrier is tested here':', over '+carLabel(t.carrier))+(t.reverse?', reverse':', direct')+(t.ports?'. It allows the ports '+t.ports:'');
       if(t&&!t.pairing&&!st.ports.length&&/^\d+(?:\/(?:udp|tcp|both))?(?:,\d+(?:\/(?:udp|tcp|both))?)*$/i.test(t.ports)&&t.ports!=='1'){t.ports.split(',').forEach(r=>{const low=r.trim().toLowerCase(),b=/^(\d+)\/both$/.exec(low);(b?[b[1],b[1]+'/udp']:[low.replace(/\/tcp$/,'')]).forEach(p=>{if(!used.has(p)&&!st.ports.includes(p))st.ports.push(p)})})}paintConn();draw()};ta.addEventListener('input',read);setTimeout(()=>{if(st.token)read();else if(!vias.length)ta.focus()},0);info.textContent=(vias.length?'':'No exit server is reachable from this panel. ')+'Paste the token that server printed.';return h('div',null,ta,info)}
   function tests(){const k=vias.find(x=>x.host===st.via),both=st.where==='both',ext=both?!old(k):!!(st.tok&&(st.tok.ext||st.tok.pairing));st.test=testPick({ext,rev:!(!both&&st.tok&&st.tok.pairing),cur:st.test?st.test.name()==='custom'?'normal':st.test.name():'normal'});return h('div.sub1',null,st.test,both&&dom())}
   function paintConn(){const both=st.where==='both',mode=(k,a,b)=>h('button.opt.rad',{type:'button',role:'radio','aria-checked':st.how===k,'aria-pressed':st.how===k,onclick:()=>{if(st.how===k)return;st.how=k;paintConn();draw()}},h('i.rd0'),h('div',null,h('b',null,a),h('span',null,b)));let c;
     if(!both)c=!st.tok?h('p.mut.sm13',null,'The token says how the two servers connect.'):st.tok.auto||st.tok.pairing?tests():h('p.mut.sm13',null,(st.tok.reverse?'Reverse':'Direct')+', over '+carLabel(st.tok.carrier)+', as the token says.');
-    else{const domB=h('div'),cp=st.how==='pick'&&carrierPick({rev:st.rev,car:st.car,here:curHere(),far:farName(),on:(r,q)=>{st.rev=r;st.car=q;const w=!r&&CDN.has(q);if(w!==!!domB.firstChild)domB.replaceChildren(...(w?[dom()]:[]));paintSix();paintSrcIP();draw()}});
+    else{const domB=h('div'),cp=st.how==='pick'&&carrierPick({rev:st.rev,car:st.car,here:curHere(),far:farName(),on:(r,q)=>{st.rev=r;st.car=q;const w=!r&&CDN.has(q);if(w!==!!domB.firstChild)domB.replaceChildren(...(w?[dom()]:[]));paintSrcIP();draw()}});
       c=h('div',null,h('div.ohs'+(st.use.length?'.t3':''),{role:'radiogroup','aria-label':'Connection'},st.use.length>0&&mode('use','Tested just now',st.use.join(' + ')),mode('test','Find the fastest','Tests carriers, then uses the best'),mode('pick','Choose myself','Direct or reverse, one carrier, no test')),st.how==='test'?tests():cp&&h('div.sub1',null,cp,domB))}
-    conn.replaceChildren(h('div.blk',null,h('span.fl',null,'Connection'),c,sixB,srcIPB));paintSix();paintSrcIP()}
-  let curSrcPicker=null,curBindPicker=null;
+    conn.replaceChildren(h('div.blk',null,h('span.fl',null,'Connection'),c,sixB,srcIPB));paintSrcIP()}
+  function resetExit(){st.peerIP='';st.peerPool=[];st.peerPoolMode='';st.peerV4='';st.peerV6=''}
+  let curSrcPicker=null,curExitPicker=null,curBindPicker=null;
   const showSrcIP=()=>st.where==='both'?(st.how!=='pick'||!st.rev):!(st.tok&&st.tok.reverse);
   function paintSrcIP(){
     const via=vias.find(k=>k.host===st.via),target=via?.res?.ip6||'';
-    if(!showSrcIP()){curSrcPicker=null;srcIPB.replaceChildren();return}
+    curExitPicker=null;
+    if(!showSrcIP()){curSrcPicker=null;srcIPB.replaceChildren();paintSix();return}
     const defV4=via&&via.host&&!via.host.includes(':')?via.host:(st.tok?.peer&&!st.tok.peer.includes(':')?st.tok.peer:'');
     const defV6=via?.res?.ip6||(st.tok?.peer&&st.tok.peer.includes(':')?st.tok.peer:'');
+    const ips=exitIPs(via?.res);
+    if(st.where==='both'&&ips.length>=2&&!(st.how==='use'&&st.use.length&&st.use.every(c=>c.endsWith('-rev')||c.startsWith('reverse-')))){
+      curExitPicker=exitIPPicker({
+        ips,peer_ip:st.peerIP,peer_pool:st.peerPool,peer_pool_mode:st.peerPoolMode,
+        onChange:v=>{st.peerIP=v.peer_ip;st.peerPool=v.peer_pool;st.peerPoolMode=v.peer_pool_mode;paintSix()}
+      });
+    }
+    paintSix();
     curSrcPicker=srcPoolPicker({
+      hidePeerInputs:!!curExitPicker,
       ips:st.localIPs,
       ipRoles:curEntry()?.ip_roles??S.ov?.ip_roles,
       src_ip:st.srcIP,
@@ -75,7 +86,7 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
       help:st.localIPs.length>1?'Single IP, priority failover, or load balance across outbound IPs of '+(multi?curHere():'this server')+'.':'Outbound local address for the carrier. Leave on Auto on single-IP servers.',
       onChange:v=>{const had=st.srcPool.length>=2;st.srcIP=v.src_ip;st.srcPool=v.src_pool;st.srcPoolMode=v.src_pool_mode;st.peerV4=v.peer_v4;st.peerV6=v.peer_v6;if((st.srcPool.length>=2)!==had)paintSix()}
     });
-    srcIPB.replaceChildren(curSrcPicker.el)}
+    srcIPB.replaceChildren(curSrcPicker.el);if(curExitPicker)srcIPB.append(curExitPicker.el)}
   function paintBindIP(){
     const wasOpen=!!bindB.querySelector('details')?.open;
     const tag=small('');
@@ -88,14 +99,14 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
     const syncTag=()=>{const n=st.bind?st.bind.split(',').filter(Boolean).length:0;tag.textContent=n?n+(n===1?' IP':' IPs'):curBindPicker.defaultLabel};
     syncTag();
     bindB.replaceChildren(h('details.mo',wasOpen||st.bind?{open:true}:null,h('summary',null,'User listen IPs ',tag),curBindPicker.el))}
-  function paintSix(){const via=vias.find(k=>k.host===st.via),ok=st.where==='both'&&st.srcPool.length<2&&curHost().ip6&&via&&via.res&&via.res.ip6&&!(st.how==='pick'&&V4.has(st.car));if(!ok)st.v6=false;
+  function paintSix(){const via=vias.find(k=>k.host===st.via),ok=st.where==='both'&&st.srcPool.length<2&&(!curExitPicker||st.peerPool.length<2)&&curHost().ip6&&via&&via.res&&via.res.ip6&&!(st.how==='pick'&&V4.has(st.car));if(!ok)st.v6=false;
     sixB.replaceChildren(...(ok?[h('div.set.sm',null,h('div',null,h('b',null,'IPv6 between the servers'),h('p',null,'Both servers have IPv6. If it does not connect, the tunnel uses IPv4.')),toggle('IPv6 between the servers',st.v6,v=>{st.v6=v;paintSrcIP()}))]:[]))}
   let ipSeq=0;
   function loadLocalIPs(){const seq=++ipSeq,e=curEntry();
     if(multi&&e&&!e.online){st.localIPs=[];if(d.open){paintSrcIP();paintBindIP()}return}
     const req=multi?api('local-ips',{entry:st.entry}).then(r=>r.ok?r.j:null,()=>null):get('local-ips');
     req.then(r=>{if(seq!==ipSeq||!d.open)return;st.localIPs=r&&Array.isArray(r.ips)?r.ips:[];paintSrcIP();paintBindIP()})}
-  function onEntryChange(id){st.entry=id;st.srcIP='';st.srcPool=[];st.srcPoolMode='';st.peerV4='';st.peerV6='';st.bind='';st.localIPs=[];st.v6=false;vias=viasOf(id);used=usedOf(id);
+  function onEntryChange(id){st.entry=id;st.srcIP='';st.srcPool=[];st.srcPoolMode='';resetExit();st.bind='';st.localIPs=[];st.v6=false;vias=viasOf(id);used=usedOf(id);
     if(vias.length){if(!vias.some(k=>k.host===st.via))st.via=vias[0].host;if(st.where==='here'&&!st.token)st.where='both'}else{st.via='';st.where='here'}
     if(hdrSub)hdrSub.textContent=curHere();
     const dup=st.ports.filter(p=>used.has(portKey(p)));
@@ -108,6 +119,6 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
     const T=auto&&!use?st.test:null;if(T&&T.wrong())return err.textContent=T.wrong();if(T&&both&&T.needsDomain()&&!st.domain)return err.textContent='A Cloudflare test needs your domain. Add it under Connection.';
     const sp=showSrcIP()&&curSrcPicker?curSrcPicker.value():{src_ip:'',src_pool:[],src_pool_mode:'',peer_v4:'',peer_v6:''};
     const bindVal=curBindPicker?curBindPicker.value():st.bind;
-    let r;try{r=await api('new',{method:'POST',...(multi?{entry:st.entry}:{}),body:{where:st.where,token:both?'':st.token,via:both?st.via:'',map:st.ports.join(','),carrier:both?auto?'auto':(st.rev?'reverse-':'')+st.car:'',...(T?T.value():{}),use:use?st.use:[],name:st.name,domain:wd?st.domain:'',ipv6:st.v6,src_ip:sp.src_ip,src_pool:sp.src_pool,src_pool_mode:sp.src_pool_mode,peer_v4:sp.peer_v4,peer_v6:sp.peer_v6,bind:bindVal}})}catch(e){return err.textContent='No answer from the server'}
+    let r;try{r=await api('new',{method:'POST',...(multi?{entry:st.entry}:{}),body:{where:st.where,token:both?'':st.token,via:both?st.via:'',map:st.ports.join(','),carrier:both?auto?'auto':(st.rev?'reverse-':'')+st.car:'',...(T?T.value():{}),use:use?st.use:[],name:st.name,domain:wd?st.domain:'',ipv6:st.v6,src_ip:sp.src_ip,src_pool:sp.src_pool,src_pool_mode:sp.src_pool_mode,...(curExitPicker?curExitPicker.value():{peer_v4:sp.peer_v4,peer_v6:sp.peer_v6}),bind:bindVal}})}catch(e){return err.textContent='No answer from the server'}
     if(!r.ok)return err.textContent=r.j.error||'Failed ('+r.status+')';d.close();if(r.j.job){if(multi&&st.entry!==entryID)switchEntry(st.entry,'jobs/'+r.j.job);else{jobStarted(r.j.job);hooks.openJob(r.j.job)}}}
   const d=dlg('w',h('h2',null,'New tunnel',hdrSub),entryPick,pv,h('div.nt',null,src,h('div.blk',null,h('div.flr',null,h('label.fl',{for:'ntName'},'Name',small('optional'))),h('input.in',{id:'ntName',placeholder:'Chosen for you',spellcheck:'false',autocomplete:'off',oninput:e=>st.name=e.target.value.trim()})),h('div.blk',null,h('div.flr',null,h('span.fl',null,'Ports for your users'),seg([['','TCP'],['/udp','UDP'],['/both','Both']],'',k=>{st.proto=k;inp.focus()},'Protocol of the next port')),chips,h('p.hint',null,'8443:443 opens 8443 here and uses 443 there.'),bindB)),conn,fx(err,btn('Cancel','',()=>d.close()),btn('Create tunnel','pri',create)));paintSrc();paintConn();paintBindIP();draw();loadLocalIPs();setTimeout(()=>d.open&&vias.length&&inp.focus(),60)}

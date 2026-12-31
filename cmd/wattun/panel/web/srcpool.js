@@ -81,6 +81,30 @@ function roleTag(role, context) {
  *  - Load Balance (adaptive auto-quarantine default vs balanced)
  */
 export function srcPoolPicker(opts = {}) {
+  return poolPicker(opts, false);
+}
+
+export function exitIPs(res) {
+  const ips = Array.isArray(res?.ips) ? parseList(res.ips.map(x => x?.ip ?? x)) : [];
+  return ips.length ? ips : parseList([res?.ip, res?.ip6]);
+}
+
+export function exitIPPicker(opts = {}) {
+  return poolPicker({
+    ips: exitIPs(opts).map(ip => ({ip})),
+    src_ip: opts.peer_ip,
+    src_pool: opts.peer_pool,
+    src_pool_mode: opts.peer_pool_mode,
+    label: 'Exit IP',
+    help: 'Choose which IP addresses to connect to on the exit server.',
+    optional: opts.optional,
+    ipRoles: null,
+    hidePeerInputs: true,
+    onChange: opts.onChange
+  }, true);
+}
+
+function poolPicker(opts, exit) {
   const roles = opts.ipRoles !== undefined ? opts.ipRoles : S.ov?.ip_roles;
   let ips = (opts.ips || []).map(x => ({
     ip: cleanIP(x.ip),
@@ -128,6 +152,14 @@ export function srcPoolPicker(opts = {}) {
   const metaOf = ip => ips.find(x => x.ip === ip) || {ip, iface: '', family: isV6(ip) ? 'ipv6' : 'ipv4'};
 
   function value() {
+    if (exit) {
+      const multi = strategy !== 'single' && pool.length >= 2;
+      return {
+        peer_ip: strategy === 'single' ? singleIP : multi ? '' : pool[0] || '',
+        peer_pool: multi ? [...pool] : [],
+        peer_pool_mode: multi ? (strategy === 'failover' ? 'active-backup' : lbMode) : ''
+      };
+    }
     if (strategy === 'single') {
       return {
         src_ip: singleIP,
@@ -180,8 +212,8 @@ export function srcPoolPicker(opts = {}) {
   async function askCustomIP(forPool) {
     let err = '', val = !forPool && !ips.some(x => x.ip === singleIP) ? singleIP : '';
     for (;;) {
-      const r = await ask(forPool ? 'Add custom outbound IP' : 'Source IP', {
-        text: forPool
+      const r = await ask(exit ? (forPool ? 'Add custom Exit IP' : 'Exit IP') : forPool ? 'Add custom outbound IP' : 'Source IP', {
+        text: exit ? 'Enter an IPv4 or IPv6 address on the exit server.' : forPool
           ? 'Enter a local IPv4 or IPv6 address to add to the outbound pool.'
           : 'Enter a local IPv4 or IPv6 address for outbound carrier traffic, or leave empty for Auto.',
         fields: [{k: 'v', label: 'IP address', ph: '203.0.113.10', value: val}],
@@ -230,7 +262,7 @@ export function srcPoolPicker(opts = {}) {
       warns.push(h('div.wt-sp-warn', {role: 'alert'},
         ico('warn'),
         h('span', null,
-          'Select at least 2 source IPs for failover / load balancing' +
+          'Select at least 2 ' + (exit ? 'Exit' : 'source') + ' IPs for failover / load balancing' +
           (pool.length === 1
             ? ' (saving with 1 IP falls back to Single IP mode).'
             : ' (saving with none falls back to Auto single IP).')
@@ -253,7 +285,7 @@ export function srcPoolPicker(opts = {}) {
   }
 
   function renderPeers() {
-    if (isReverse || strategy === 'single') {
+    if (opts.hidePeerInputs || isReverse || strategy === 'single') {
       peerBox.hidden = true;
       peerBox.replaceChildren();
       return;
@@ -296,7 +328,7 @@ export function srcPoolPicker(opts = {}) {
   }
 
   function renderSingle() {
-    const ddOpts = [['', 'Auto (route picks)']];
+    const ddOpts = [['', exit ? 'Auto (primary)' : 'Auto (route picks)']];
     for (const x of ips) {
       const r = checked.get(x.ip);
       const role = roleOf(x.ip, roles);
@@ -307,7 +339,7 @@ export function srcPoolPicker(opts = {}) {
       ]);
     }
     if (singleIP && !ddOpts.some(([ip]) => ip === singleIP)) ddOpts.push([singleIP, singleIP]);
-    ddOpts.push(['\0', 'Other IP…']);
+    ddOpts.push(['\0', exit ? 'Custom IP…' : 'Other IP…']);
     body.replaceChildren(pickOne(ddOpts, singleIP, v => {
       if (v === '\0') return askCustomIP(false);
       singleIP = v;
@@ -373,7 +405,7 @@ export function srcPoolPicker(opts = {}) {
           roleTag(role, 'outbound')
         );
       }),
-      h('button.wt-sp-chip.add', {type: 'button', onclick: () => askCustomIP(true)}, '+ Custom IP')
+      h('button.wt-sp-chip.add', {type: 'button', onclick: () => askCustomIP(true)}, exit ? '+ Add custom IP' : '+ Custom IP')
     );
 
     body.replaceChildren(h('div', {css: {display: 'grid', gap: '8px'}}, presets, list, addRow));
@@ -427,7 +459,7 @@ export function srcPoolPicker(opts = {}) {
           r && h('span.wt-sp-meta.n', {css: {color: r.ok ? 'var(--greenT)' : 'var(--redT)'}}, r.ok ? (fmtRtt(r.rtt_ms) || 'OK') : 'fail')
         );
       }),
-      h('button.wt-sp-chip.add', {type: 'button', onclick: () => askCustomIP(true)}, '+ Custom IP')
+      h('button.wt-sp-chip.add', {type: 'button', onclick: () => askCustomIP(true)}, exit ? '+ Add custom IP' : '+ Custom IP')
     );
 
     body.replaceChildren(h('div', {css: {display: 'grid', gap: '8px'}}, sub, chips));
@@ -506,7 +538,7 @@ export function srcPoolPicker(opts = {}) {
       ),
       testBtn
     );
-    const bar = h('div.wt-sp-bar', {role: 'group', 'aria-label': 'Outbound IP strategy'},
+    const bar = h('div.wt-sp-bar', {role: 'group', 'aria-label': exit ? 'Exit IP strategy' : 'Outbound IP strategy'},
       stratBtn('single', 'Single IP'),
       stratBtn('failover', 'Priority Failover'),
       stratBtn('balance', 'Load Balance')

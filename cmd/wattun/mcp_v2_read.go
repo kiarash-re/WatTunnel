@@ -120,12 +120,18 @@ func (s *mcpServer) redactRead(key string, v any) any {
 	switch x := v.(type) {
 	case string:
 		switch key {
-		case "host", "hostname", "peer", "label", "ip", "ip6", "bind", "src_ip", "active_local_ip", "src_pool":
+		case "host", "hostname", "peer", "label", "ip", "ip6", "ips", "bind", "src_ip", "active_local_ip", "src_pool", "peer_pool", "peer_ip":
 			return s.mask.MaskAddr(x)
 		case "name", "tunnel", "via":
 			return s.mask.MaskTunnel(x)
 		}
 		return mcpReadDNS.ReplaceAllStringFunc(s.mask.MaskText(x), s.mask.MaskHost)
+	case []string:
+		out := make([]string, len(x))
+		for i, a := range x {
+			out[i] = s.redactRead(key, a).(string)
+		}
+		return out
 	case []any:
 		for i, a := range x {
 			x[i] = s.redactRead(key, a)

@@ -286,6 +286,33 @@ func setEngineTunnel(name string) { engineTunnel.Store(name) }
 
 func tunnelOfConfig(path string) string { return sysutil.TunnelOfConfig(path) }
 
+func collectHostIPs(own4, own6 string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		ip, ok := sysutil.NormalizeSrcIP(raw)
+		if !ok || ip == "" || seen[ip] {
+			return
+		}
+		seen[ip] = true
+		out = append(out, ip)
+	}
+	add(own4)
+	nics := sysutil.LocalNICIPs()
+	for _, x := range nics {
+		if x.Family == "ipv4" {
+			add(x.IP)
+		}
+	}
+	add(own6)
+	for _, x := range nics {
+		if x.Family == "ipv6" {
+			add(x.IP)
+		}
+	}
+	return out
+}
+
 func buildScepterHostInfo(tun string) map[string]any {
 	var h panel.Host
 	hostRes(&h)
@@ -293,11 +320,15 @@ func buildScepterHostInfo(tun string) map[string]any {
 	// ip (4.0.1): an Iran tunnel with no peer address (reverse, auto-linked) learns which server this is from it.
 	// cpu_pct (4.6.7): real /proc/stat CPU utilization so the exit server gauge does not misread Linux loadavg as 100% CPU.
 	// daemon (4.7.0): whether this server is running single-daemon mode (wattund.service).
+	own4, own6 := mgr.OwnPublicIP(), sysutil.PublicIPv6()
 	info := map[string]any{"load1": h.Load1, "cpus": h.CPUs, "mem_pct": h.MemPct, "disk_pct": h.DiskPct, "uptime_s": h.Uptime,
-		"ip": mgr.OwnPublicIP(), "ip6": sysutil.PublicIPv6(), // ip6 (5.0.2): what the IPv6 switch dials, "" = none here
+		"ip": own4, "ip6": own6, // ip6 (5.0.2): what the IPv6 switch dials, "" = none here
 		"tunnel": tun, "wat_mem_mb": watMem, "wat_procs": watProcs, "daemon": activeSupervisor() != nil,
 		// 5.0.0: swap (-1 = none) and the default interface's byte counters (-1 = unknown), for the panel's history
 		"mem_mb": h.MemMB, "swap_pct": h.SwapPct, "swap_mb": h.SwapMB, "net_rx": h.NetRx, "net_tx": h.NetTx}
+	if ips := collectHostIPs(own4, own6); len(ips) > 0 {
+		info["ips"] = ips
+	}
 	if hostID != "" {
 		info["host_id"] = fmt.Sprintf("%x", sha256.Sum256([]byte("wat-exit:"+hostID)))
 	}
@@ -764,10 +795,18 @@ func askKharej(k *panel.Kharej, via string) error {
 		k.Identity, _ = m["host_id"].(string)
 		ip, _ := m["ip"].(string)
 		ip6, _ := m["ip6"].(string)
+		var ips []string
+		if rawIPs, ok := m["ips"].([]any); ok {
+			for _, item := range rawIPs {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					ips = append(ips, strings.TrimSpace(s))
+				}
+			}
+		}
 		bbr, _ := m["bbr"].(string)
 		qdisc, _ := m["qdisc"].(string)
 		k.Res = &panel.Host{
-			IP: ip, IP6: ip6, BBR: bbr,
+			IP: ip, IP6: ip6, IPs: ips, BBR: bbr,
 			ConntrackUsed: safeFloatInt(f("conntrack_used")), ConntrackMax: safeFloatInt(f("conntrack_max")),
 			FDUsed: safeFloatInt(f("fd_used")), FDMax: safeFloatInt(f("fd_max")), Qdisc: qdisc,
 			MemMB: f("mem_mb"), SwapPct: opt("swap_pct"), SwapMB: f("swap_mb"), NetRx: opt("net_rx"), NetTx: opt("net_tx"),

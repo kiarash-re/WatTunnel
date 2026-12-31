@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
 )
 
 // The config file is a tiny YAML subset: `key: value` lines (keys are the flag names), `#` comments, values
@@ -566,7 +568,141 @@ func effectivePeerMode(mode, srcPoolMode string, server bool) (string, error) {
 // bondSourceRoutes plans direct children once so sizing and construction use
 // the same DNS results. Reverse listeners and kernel tunnels stay singletons.
 func bondSourceRoutes(bases, sources []string, server, reverse bool, peerFor func(string) string, v4, v6 string) map[string][]sourceRoute {
-	if server || reverse || len(sources) < 2 {
+	return bondDirectRoutes(bases, sources, nil, "", server, reverse, peerFor, v4, v6)
+}
+
+func parsePeerPool(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	out, ok := panel.NormalizePeerPool(strings.Split(raw, ","))
+	if !ok {
+		return nil, fmt.Errorf("invalid -peer-pool IP or port")
+	}
+	return out, nil
+}
+
+func peerRoutes(sources []string, singleSrc string, peers []string, fallback, v4, v6 string, udp bool) []sourceRoute {
+	if len(peers) < 2 {
+		if len(sources) < 2 {
+			return nil
+		}
+		return sourceRoutes(sources, fallback, v4, v6, udp)
+	}
+	var fallbackPort string
+	for _, ep := range strings.Split(fallback, ",") {
+		if _, p, err := net.SplitHostPort(strings.TrimSpace(ep)); err == nil && p != "" {
+			fallbackPort = p
+			break
+		}
+	}
+	withPort := func(ep string) string {
+		ep = strings.TrimSpace(ep)
+		if ep == "" {
+			return ""
+		}
+		if _, _, err := net.SplitHostPort(ep); err == nil {
+			return ep
+		}
+		if fallbackPort != "" {
+			bare := strings.Trim(ep, "[]")
+			if ip := net.ParseIP(bare); ip != nil {
+				return net.JoinHostPort(ip.String(), fallbackPort)
+			}
+		}
+		return ep
+	}
+	peerIs4 := func(ep string) (bool, bool) {
+		h, p, err := net.SplitHostPort(ep)
+		if err != nil || h == "" || p == "" {
+			return false, false
+		}
+		ip := net.ParseIP(h)
+		if ip == nil {
+			return false, false
+		}
+		return ip.To4() != nil, true
+	}
+
+	var resolved []string
+	seen := make(map[string]bool)
+	for _, raw := range peers {
+		ep := withPort(raw)
+		if _, ok := peerIs4(ep); ok && !seen[ep] {
+			seen[ep] = true
+			resolved = append(resolved, ep)
+		}
+	}
+	if len(resolved) == 0 {
+		return nil
+	}
+
+	if len(sources) < 2 {
+		src := singleSrc
+		if len(sources) == 1 {
+			src = sources[0]
+		}
+		srcIP := net.ParseIP(strings.Trim(strings.TrimSpace(src), "[]"))
+		var routes []sourceRoute
+		for _, ep := range resolved {
+			is4, _ := peerIs4(ep)
+			useSrc := ""
+			if srcIP != nil && (srcIP.To4() != nil) == is4 {
+				useSrc = srcIP.String()
+			}
+			routes = append(routes, sourceRoute{src: useSrc, peer: ep})
+		}
+		return routes
+	}
+
+	// Both src-pool and peer-pool active: pair by IP family so every chosen
+	// Exit IP and Iran source IP of a matching family gets a leg.
+	var src4, src6 []string
+	for _, s := range sources {
+		if ip := net.ParseIP(s); ip != nil {
+			if ip.To4() != nil {
+				src4 = append(src4, ip.String())
+			} else {
+				src6 = append(src6, ip.String())
+			}
+		}
+	}
+	var routes []sourceRoute
+	used4, used6 := 0, 0
+	firstP4, firstP6 := "", ""
+	for _, ep := range resolved {
+		is4, _ := peerIs4(ep)
+		if is4 {
+			if len(src4) == 0 {
+				continue
+			}
+			if firstP4 == "" {
+				firstP4 = ep
+			}
+			routes = append(routes, sourceRoute{src: src4[used4%len(src4)], peer: ep})
+			used4++
+		} else {
+			if len(src6) == 0 {
+				continue
+			}
+			if firstP6 == "" {
+				firstP6 = ep
+			}
+			routes = append(routes, sourceRoute{src: src6[used6%len(src6)], peer: ep})
+			used6++
+		}
+	}
+	for i := used4; i < len(src4) && firstP4 != ""; i++ {
+		routes = append(routes, sourceRoute{src: src4[i], peer: firstP4})
+	}
+	for i := used6; i < len(src6) && firstP6 != ""; i++ {
+		routes = append(routes, sourceRoute{src: src6[i], peer: firstP6})
+	}
+	return routes
+}
+
+func bondDirectRoutes(bases, sources, peers []string, singleSrc string, server, reverse bool, peerFor func(string) string, v4, v6 string) map[string][]sourceRoute {
+	if server || reverse || (len(sources) < 2 && len(peers) < 2) {
 		return nil
 	}
 	routes := make(map[string][]sourceRoute)
@@ -577,7 +713,9 @@ func bondSourceRoutes(bases, sources []string, server, reverse bool, peerFor fun
 		if len(bases) == 1 && leg != "udp" && !poolCarriers[leg] {
 			continue
 		}
-		routes[leg] = sourceRoutes(sources, peerFor(leg), v4, v6, leg == "udp")
+		if r := peerRoutes(sources, singleSrc, peers, peerFor(leg), v4, v6, leg == "udp"); len(r) > 0 {
+			routes[leg] = r
+		}
 	}
 	return routes
 }

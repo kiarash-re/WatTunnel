@@ -659,3 +659,31 @@ func TestMCPControlToolDefsSchemas(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPPeerIPSettings(t *testing.T) {
+	env := setupControlTestEnv(t)
+	env.peers = []panel.MCPPeerEntry{{ID: "peer-1", Label: "iran-2", URL: "https://peer-1"}}
+	s := newTestControlServer(true)
+	args := map[string]any{"entry": "iran-2", "tunnel": "tunA", "peer_ip": "2001:0db8::1", "peer_pool": []any{"192.0.2.5", "[::1]:8443"}, "peer_pool_mode": "adaptive"}
+	for _, want := range []string{"192.0.2.5,[::1]:8443", ""} {
+		if _, _, err := s.ctrlSetTunnelIPs(t.Context(), args); err != nil {
+			t.Fatal(err)
+		}
+		set := env.rpcCalls[len(env.rpcCalls)-1].body.(map[string]any)["set"].(map[string]string)
+		if pool, ok := set["peer-pool"]; !ok || pool != want || set["peer-ip"] != "2001:db8::1" || set["peer-pool-mode"] != "adaptive" {
+			t.Fatal(set)
+		}
+		args["peer_pool"] = []any{}
+	}
+	for k, v := range map[string]any{"peer_ip": "bad", "peer_pool": []any{3}, "peer_pool_mode": "random"} {
+		if _, err := parseTunnelIPUpdate(map[string]any{k: v}); err == nil {
+			t.Error(k)
+		}
+	}
+	for k, v := range map[string]any{"ips": []string{"192.0.2.5"}, "peer_ip": "192.0.2.5", "peer_pool": []any{"192.0.2.5:443"}} {
+		raw, err := json.Marshal(s.redactRead(k, v))
+		if err != nil || !strings.Contains(string(raw), "192.0.x.x") {
+			t.Error(k, string(raw), err)
+		}
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
 )
 
 func TestApplyTunnelIPConfigSetAndUnset(t *testing.T) {
@@ -529,5 +531,38 @@ func TestSyncReverseSrcPoolCollapseAndSuffixes(t *testing.T) {
 				t.Fatalf("edits = %v, want %v", *edits, want)
 			}
 		})
+	}
+}
+
+func TestPeerHostReplacement(t *testing.T) {
+	for in, want := range map[string]string{"": "", "[::1]:443": "[2001:db8::2]:443", "192.0.2.1": "2001:db8::2", "::1": "2001:db8::2", "a:9,b:10": "[2001:db8::2]:9,b:10"} {
+		if got := replacePeerHost(in, "2001:db8::2"); got != want {
+			t.Errorf("%s => %s, want %s", in, got, want)
+		}
+	}
+}
+func TestFullPeerIPSettings(t *testing.T) {
+	dir := setTempConf(t)
+	if err := os.WriteFile(filepath.Join(dir, "ir.yml"), []byte("mode: client\ncarrier: tls\npeer: 192.0.2.1:443,192.0.2.2:443\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v := panel.TunnelIPConfig{PeerIP: "2001:0db8::3", PeerPool: []string{"192.0.2.3", "[2001:db8::4]:8443"}, PeerPoolMode: "adaptive", SrcPool: []string{"192.0.2.10"}}
+	if err := ApplyFullTunnelIPConfig("ir", v); err != nil {
+		t.Fatal(err)
+	}
+	got := tunnelIPs("ir")
+	if got.PeerIP != "2001:db8::3" || !reflect.DeepEqual(got.PeerPool, v.PeerPool) || got.PeerPoolMode != "adaptive" || Cfg("ir", "peer") != "[2001:db8::3]:443,192.0.2.2:443" {
+		t.Fatal(got, Cfg("ir", "peer"))
+	}
+	if mode, _ := BondPaths("ir"); mode != "adaptive" {
+		t.Fatal(mode)
+	}
+	got.PeerPool = nil
+	got.PeerPoolMode = ""
+	if err := ApplyFullTunnelIPConfig("ir", got); err != nil {
+		t.Fatal(err)
+	}
+	if len(tunnelIPs("ir").PeerPool) != 0 || Cfg("ir", "peer-pool-mode") != "" {
+		t.Fatal(tunnelIPs("ir"))
 	}
 }

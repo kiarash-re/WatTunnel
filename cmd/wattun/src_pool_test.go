@@ -298,3 +298,86 @@ func TestSrcPoolMixedBond(t *testing.T) {
 		}
 	}
 }
+
+func TestPeerPoolRoutes(t *testing.T) {
+	peers, err := parsePeerPool("192.0.2.9, [2001:0db8::9]:8443,192.0.2.9")
+	if err != nil || !slices.Equal(peers, []string{"192.0.2.9", "[2001:db8::9]:8443"}) {
+		t.Fatal(peers, err)
+	}
+	for _, bad := range []string{"host:443", "[::1", "192.0.2.1:0", "[::1]:65536", "192.0.2.1:x"} {
+		if _, err := parsePeerPool(bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	const p = "192.0.2.9:443"
+	const q = "[2001:db8::9]:8443"
+	const a = "192.0.2.1"
+	const b = "2001:db8::1"
+	const c = "192.0.2.2"
+	for _, tc := range []struct {
+		src    []string
+		single string
+		want   []sourceRoute
+	}{
+		{nil, "auto", []sourceRoute{{"", p}, {"", q}}},
+		{nil, a, []sourceRoute{{a, p}, {"", q}}},
+		{[]string{b}, a, []sourceRoute{{"", p}, {b, q}}},
+		{[]string{b, a, c}, "", []sourceRoute{{a, p}, {b, q}, {c, p}}},
+		{[]string{a, c}, "", []sourceRoute{{a, p}, {c, p}}},
+	} {
+		if got := peerRoutes(tc.src, tc.single, peers, "[::1]:443", "", "", false); !slices.Equal(got, tc.want) {
+			t.Errorf("%+v => %+v", tc, got)
+		}
+	}
+	if got := peerRoutes(nil, "", []string{a, b}, "", "", "", true); len(got) != 0 {
+		t.Fatal(got)
+	}
+	for _, flags := range [][2]bool{{false, false}, {true, false}, {false, true}} {
+		got := bondDirectRoutes([]string{"tls", "udp", "tls-rev", "gre-tcp"}, nil, peers, "", flags[0], flags[1], func(leg string) string {
+			if leg == "udp" {
+				return "localhost:53"
+			}
+			return "localhost:443"
+		}, "", "")
+		if flags[0] || flags[1] {
+			if len(got) > 0 {
+				t.Fatal(got)
+			}
+		} else if len(got) != 2 || len(got["tls"]) != 2 || len(got["udp"]) != 2 || got["tls"][0].peer != p || got["udp"][0].peer != "192.0.2.9:53" {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestPeerPoolSessionSetup(t *testing.T) {
+	args := []string{"-mode", "client", "-carrier", "udp", "-key", "test-key", "-peer", "invalid-fallback", "-peer-pool", "127.0.0.1:10,127.0.0.1:11", "-sessions", "3", "-pairing", "false", "-map", "bad"}
+	var startup, labels string
+	err := runTunnel(t.Context(), args, tunnelRunOpts{daemonMode: true, logf: func(f string, a ...any) {
+		if strings.HasPrefix(f, "bonded carriers:") {
+			labels = fmt.Sprintf(f, a...)
+		}
+		if strings.HasPrefix(f, "wattun %s up") {
+			startup = fmt.Sprintf(f, a...)
+		}
+	}})
+	if labels != "bonded carriers: udp@127.0.0.1:10 + udp@127.0.0.1:11" || err == nil || !strings.Contains(err.Error(), "bad -map") || !strings.Contains(startup, fmt.Sprintf("conns %d, sessions 1)", max(1, wat.HostProfile().DefaultPoolConns/2))) {
+		t.Fatal(startup, labels, err)
+	}
+}
+
+func TestCollectHostIPs(t *testing.T) {
+	got := collectHostIPs("192.0.2.5", "2001:0db8::5")
+	if len(got) < 2 || got[0] != "192.0.2.5" || !slices.Contains(got, "2001:db8::5") {
+		t.Fatal(got)
+	}
+	seen := map[string]bool{}
+	for _, ip := range got {
+		if seen[ip] || net.ParseIP(ip) == nil {
+			t.Fatal(got)
+		}
+		seen[ip] = true
+	}
+	if slices.Contains(collectHostIPs("bad", ""), "bad") {
+		t.Fatal("invalid address included")
+	}
+}

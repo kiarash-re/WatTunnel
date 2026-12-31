@@ -245,6 +245,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	peerModeFlag := fs.String("peer-mode", "", "reverse server: active-backup|adaptive|balanced (default: -src-pool-mode)")
 	peerV4 := fs.String("peer-v4", "", "client: IPv4 source pool peer host:port")
 	peerV6 := fs.String("peer-v6", "", "client: IPv6 source pool peer host:port")
+	peerPool := fs.String("peer-pool", "", "client: ordered comma-separated exit/peer IPs (or host:port) for direct carrier failover/load-balancing")
+	peerPoolMode := fs.String("peer-pool-mode", "active-backup", "client: active-backup|adaptive|balanced for -peer-pool")
 	srcIP := fs.String("src-ip", "", "client: outbound source IP address for carriers (or per-carrier -src-ip-NAME)")
 	dnsListen := fs.String("dns-listen", "", "client: local address to listen for DNS queries (e.g. 127.0.0.1:53 or 127.0.0.1:5353) and forward them via the tunnel's DNS relay (2.9.0)")
 	pathProbeMax := fs.Duration("path-probe-max", 0, "client, bonded carriers: maximum probe backoff for dead paths (default 30s; source pool: 5m; blackout mode: 6s)")
@@ -632,9 +634,16 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	if err := validateSrcPoolMode(*srcPoolMode); err != nil {
 		return err
 	}
+	if err := validateSrcPoolMode(*peerPoolMode); err != nil {
+		return err
+	}
 	sources, poolErr := parseSrcPool(*srcPool)
 	if poolErr != nil {
 		return poolErr
+	}
+	peerTargets, peerPoolErr := parsePeerPool(*peerPool)
+	if peerPoolErr != nil {
+		return peerPoolErr
 	}
 	peerMode, err := effectivePeerMode(*peerModeFlag, *srcPoolMode, server)
 	if err != nil {
@@ -646,12 +655,12 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 		return def
 	}
-	routesByLeg := bondSourceRoutes(bases, sources, server, *reverse, func(leg string) string {
+	routesByLeg := bondDirectRoutes(bases, sources, peerTargets, *srcIP, server, *reverse, func(leg string) string {
 		return pick(peerBy, *peer, leg)
 	}, *peerV4, *peerV6)
 	sourceBond := len(routesByLeg) > 0
-	if !server && len(sources) > 1 && (sourceBond || len(names) > 1) && *nSess > 1 {
-		logf("note: source bonding uses 1 session; ignoring sessions=%d", *nSess)
+	if !server && (len(sources) > 1 || len(peerTargets) > 1) && (sourceBond || len(names) > 1) && *nSess > 1 {
+		logf("note: multi-IP bonding uses 1 session; ignoring sessions=%d", *nSess)
 		*nSess = 1
 	}
 	if *nSess <= 0 {
@@ -673,7 +682,11 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			}
 		}
 		if sourceBond && len(names) == 1 {
-			*conns = max(1, hp.DefaultPoolConns/len(sources))
+			count := len(sources)
+			if len(peerTargets) > 1 {
+				count = len(routesByLeg[bases[0]])
+			}
+			*conns = max(1, hp.DefaultPoolConns/count)
 		} else if sourceBond && nPool > 1 {
 			*conns = max(1, hp.DefaultPoolConns/nPool)
 		} else if *nSess > 1 {
@@ -859,8 +872,11 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	build := func(leg string, route sourceRoute) (pio wat.PacketIO, raw wat.RawIO, buildErr error) {
 		peer, listen := pick(peerBy, *peer, leg), pick(listenBy, *udpListen, leg)
 		src := pick(srcIPBy, *srcIP, leg)
-		if route.src != "" {
-			src, peer = route.src, route.peer
+		if route.peer != "" {
+			peer = route.peer
+		}
+		if route.src != "" && (len(sources) > 0 || pick(srcIPBy, "", leg) == "") {
+			src = route.src
 		}
 		carrier, rev := revLeg(leg) // a -rev leg is its pool carrier with the dial direction swapped (4.1.2)
 		rev = rev || *reverse
@@ -869,7 +885,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			return nil, nil, fmt.Errorf("%s carrier: invalid -src-ip %q", carrier, src)
 		}
 		src = normalized
-		if route.src == "" && !server && !rev {
+		if (route.src == "" || len(sources) == 0) && !server && !rev {
 			v4Only := rawIPCarrier[carrier] || kernTunCarrier[carrier] || hopCarrier[carrier]
 			if adj := matchSourceForCarrier(src, sources, peer, v4Only); adj != src {
 				if src != "" {
@@ -1264,7 +1280,11 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 	} else { // bonded: one session over all of them
 		if len(names) == 1 {
-			tm.Mode = *srcPoolMode
+			if len(sources) >= 2 {
+				tm.Mode = *srcPoolMode
+			} else {
+				tm.Mode = *peerPoolMode
+			}
 			if !explicit["path-probe-max"] && !cfgKeys["path-probe-max"] {
 				tm.ProbeMax = 5 * time.Minute
 			}
@@ -1277,6 +1297,14 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				nLanes = *lanes
 			}
 			before := len(labels)
+			// Include the port when two pool endpoints share a host.
+			hostCount := make(map[string]int)
+			if len(peerTargets) > 1 {
+				for _, r := range routesByLeg[leg] {
+					h, _, _ := net.SplitHostPort(r.peer)
+					hostCount[h]++
+				}
+			}
 			for _, route := range routesByLeg[leg] {
 				child, _, err := build(leg, route)
 				if err != nil {
@@ -1285,7 +1313,21 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				}
 				pios = append(pios, child)
 				// Direction remains the final suffix so LegDirection can read it.
-				labels = append(labels, leg+"@"+route.src+strings.TrimPrefix(names[i], leg))
+				dirSuffix := strings.TrimPrefix(names[i], leg)
+				peerHost, _, _ := net.SplitHostPort(route.peer)
+				if hostCount[peerHost] > 1 {
+					peerHost = route.peer
+				}
+				var legLabel string
+				switch {
+				case len(peerTargets) < 2:
+					legLabel = leg + "@" + route.src + dirSuffix
+				case len(sources) < 2 || route.src == "":
+					legLabel = leg + "@" + peerHost + dirSuffix
+				default:
+					legLabel = leg + "@" + route.src + "->" + peerHost + dirSuffix
+				}
+				labels = append(labels, legLabel)
 				lanesPer = append(lanesPer, nLanes)
 			}
 			if len(labels) != before {

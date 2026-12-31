@@ -184,3 +184,26 @@ func TestAPIIPRoles(t *testing.T) {
 		t.Fatalf("clear: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestPeerPoolSettings(t *testing.T) {
+	got, ok := NormalizePeerPool([]string{" [2001:0db8::2] ", "2001:db8::2", "192.0.2.2:0443", "192.0.2.2:443"})
+	if !ok || !slices.Equal(got, []string{"2001:db8::2", "192.0.2.2:443"}) {
+		t.Fatal(got)
+	}
+	for _, v := range []TunnelIPConfig{{PeerIP: "bad"}, {PeerPool: []string{"::1]"}}, {PeerPoolMode: "random"}} {
+		if v.empty() || v.Normalize() == nil {
+			t.Fatal(v)
+		}
+	}
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	defer RegisterTunnelIPConfig(readTunnelIPs, saveTunnelIPs)
+	var stored TunnelIPConfig
+	RegisterTunnelIPConfig(func(string) TunnelIPConfig { return stored }, func(_ string, v TunnelIPConfig) error { stored = v; return nil })
+	for i, body := range []string{`{"peer_ip":"2001:0db8::1","peer_pool":["192.0.2.1","192.0.2.2"],"peer_pool_mode":"balanced"}`, `{"set":{"peer-pool":"","peer-ip":"192.0.2.3"}}`, `{"set":{"peer-pool":"192.0.2.1,192.0.2.2"}}`, `{"peer_pool":[]}`} {
+		w := do(s, "PUT", api+"tunnels/t1/settings", body, xr, ck)
+		if w.Code != 200 || len(stored.PeerPool) != 2*(1-i%2) || stored.PeerPoolMode != "balanced" || stored.PeerIP != []string{"2001:db8::1", "192.0.2.3", "192.0.2.3", "192.0.2.3"}[i] {
+			t.Fatalf("%s: %s %+v", body, w.Body, stored)
+		}
+	}
+}

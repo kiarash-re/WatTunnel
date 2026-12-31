@@ -141,10 +141,11 @@ type Speed struct {
 }
 
 type Host struct {
-	Name    string  `json:"name"`
-	IP      string  `json:"ip"`
-	IP6     string  `json:"ip6,omitempty"` // 5.0.2; an older exit server does not tell
-	Version string  `json:"version"`
+	Name    string   `json:"name"`
+	IP      string   `json:"ip"`
+	IP6     string   `json:"ip6,omitempty"` // 5.0.2; an older exit server does not tell
+	IPs     []string `json:"ips,omitempty"` // all public/NIC IPv4 & IPv6 addresses on this host
+	Version string   `json:"version"`
 	Uptime  int64   `json:"uptime_s"`
 	Load1   float64 `json:"load1"`
 	CPUs    int     `json:"cpus"`
