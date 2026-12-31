@@ -858,7 +858,13 @@ func (s *Server) apiPaths(c *call) {
 	if ps == nil {
 		ps = []Path{}
 	}
-	c.ok(map[string]any{"mode": mode, "paths": ps})
+	resp := map[string]any{"mode": mode, "paths": ps}
+	if r, ok := s.be.(interface{ ActiveLocalIP(string) string }); ok {
+		if ip := r.ActiveLocalIP(c.arg[0]); ip != "" {
+			resp["active_local_ip"] = ip
+		}
+	}
+	c.ok(resp)
 }
 
 func (s *Server) apiBondMode(c *call) {

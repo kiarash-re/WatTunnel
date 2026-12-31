@@ -52,8 +52,9 @@ func (r *ReverseListenIO) SetPeer(net.Addr) {}
 func (r *ReverseListenIO) Close() error     { return r.ps.Close() }
 
 // Conns reports how many dialed-in connections are up; Addr is the bound address.
-func (r *ReverseListenIO) Conns() int     { return r.ps.Conns() }
-func (r *ReverseListenIO) Addr() net.Addr { return r.ps.Addr() }
+func (r *ReverseListenIO) Conns() int            { return r.ps.Conns() }
+func (r *ReverseListenIO) Addr() net.Addr        { return r.ps.Addr() }
+func (r *ReverseListenIO) ActiveLocalIP() string { return r.ps.ActiveLocalIP() }
 
 // ReverseDialRaw is the RawIO of the session server when it dials the pool out: one pool, one fixed source address.
 type ReverseDialRaw struct{ c *TCPPoolClient }

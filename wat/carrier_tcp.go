@@ -157,6 +157,7 @@ type poolConn struct {
 	rot atomic.Pointer[rotateBudget] // churn budget (client SetRotate); nil on the server side
 
 	ip      string // remote IP of the accepted connection (reverse-pool trust)
+	localIP string // local IP of the accepted connection (reverse active local IP reporting)
 	peerIdx int    // dialed peer, immutable once published in slots
 
 	txm, rxm *chacha20.Cipher // hello v2 (tcp_mimic.go): length masks of what this end writes and reads; nil = plain lengths
@@ -1984,27 +1985,28 @@ func (c *TCPPoolClient) Close() error {
 // TCPPoolServer is the server RawIO: one listener, many pools. Recv's src and SendTo's dst are poolAddr values.
 type TCPPoolServer struct {
 	PoolMeter
-	ln        net.Listener
-	rx        chan rxPkt
-	prevSlab  *rxSlab     // owned by Recv goroutine when external callers use Recv() directly
-	prevSlabs [16]*rxSlab // owned by Recv goroutine: released on the next recvBatch call
-	prevSlabN int
-	done      chan struct{}
-	wg        sync.WaitGroup
-	rr        atomic.Uint32
-	once      sync.Once
-	mu        sync.RWMutex
-	pools     map[string]map[*poolConn]struct{}
-	ordered   map[string][]*poolConn // the same pools in born order, kept under mu by add/remove for the hot SendTo
-	all       map[net.Conn]struct{}  // every accepted conn, so Close also reaches ones still in their hello
-	perIP     map[string]int         // accepted conns per remote IP (anti-DoS cap; owned by mu)
-	merge     atomic.Bool            // reverse mode: every conn joins one pool whatever its hello id says
-	keep      atomic.Bool            // never close a connection for delivering below its share (SetKeepSlow)
-	lnClosed  atomic.Bool            // StopListen (3.5.0): listener closed on purpose; acceptLoop exits, conns live
-	obfKey    atomic.Pointer[[]byte] // SetObfs: PSK that lets the listener recognise hello v2 (nil: only the plain pool id)
-	noDirect  bool                   // HTTP carrier: keep 4 KB MTU unless wrapped in ReverseListenIO (3.3.8)
-	outerIP   atomic.Pointer[string] // gre-tcp / ipip-tcp: the client's address outside the device, shown instead of the inner one
-	onClose   func()                 // runs at the end of Close
+	ln            net.Listener
+	rx            chan rxPkt
+	prevSlab      *rxSlab     // owned by Recv goroutine when external callers use Recv() directly
+	prevSlabs     [16]*rxSlab // owned by Recv goroutine: released on the next recvBatch call
+	prevSlabN     int
+	done          chan struct{}
+	wg            sync.WaitGroup
+	rr            atomic.Uint32
+	once          sync.Once
+	mu            sync.RWMutex
+	pools         map[string]map[*poolConn]struct{}
+	ordered       map[string][]*poolConn // the same pools in born order, kept under mu by add/remove for the hot SendTo
+	all           map[net.Conn]struct{}  // every accepted conn, so Close also reaches ones still in their hello
+	perIP         map[string]int         // accepted conns per remote IP (anti-DoS cap; owned by mu)
+	merge         atomic.Bool            // reverse mode: every conn joins one pool whatever its hello id says
+	keep          atomic.Bool            // never close a connection for delivering below its share (SetKeepSlow)
+	lnClosed      atomic.Bool            // StopListen (3.5.0): listener closed on purpose; acceptLoop exits, conns live
+	obfKey        atomic.Pointer[[]byte] // SetObfs: PSK that lets the listener recognise hello v2 (nil: only the plain pool id)
+	noDirect      bool                   // HTTP carrier: keep 4 KB MTU unless wrapped in ReverseListenIO (3.3.8)
+	outerIP       atomic.Pointer[string] // gre-tcp / ipip-tcp: the client's address outside the device, shown instead of the inner one
+	activeLocalIP atomic.Pointer[string] // local IP of the active accepted connection ("" / nil when none)
+	onClose       func()                 // runs at the end of Close
 
 	// Reverse merge mode: source IPs whose connections delivered a packet the session authenticated. SendTo only
 	// writes to those, so an unauthenticated dialer can neither receive the tunnel's packets nor hold it hostage.
@@ -2271,6 +2273,11 @@ func (s *TCPPoolServer) handle(c net.Conn) {
 	c.SetReadDeadline(time.Time{})
 	pc := s.newConn(c)
 	pc.ip = ip
+	if c.LocalAddr() != nil {
+		if h, _, err := net.SplitHostPort(c.LocalAddr().String()); err == nil {
+			pc.localIP = h
+		}
+	}
 	pc.txm, pc.rxm = txm, rxm
 	key := string(id[:])
 	if s.merge.Load() {
@@ -2343,6 +2350,9 @@ func (s *TCPPoolServer) add(key string, pc *poolConn) bool {
 	}
 	set[pc] = struct{}{}
 	s.ordered[key] = append(s.ordered[key], pc) // born order kept on change: SendTo must not sort per packet
+	if pc.localIP != "" {
+		s.activeLocalIP.Store(&pc.localIP)
+	}
 	if s.merge.Load() {
 		s.noteTrust(set)
 		s.sweepNeeded.Store(true)
@@ -2372,7 +2382,32 @@ func (s *TCPPoolServer) remove(key string, pc *poolConn) {
 				}
 			}
 		}
+		if len(s.pools) == 0 {
+			s.activeLocalIP.Store(nil)
+		} else {
+			var next *string
+			for _, o := range s.ordered {
+				for i := len(o) - 1; i >= 0; i-- {
+					if o[i].localIP != "" {
+						next = &o[i].localIP
+						break
+					}
+				}
+				if next != nil {
+					break
+				}
+			}
+			s.activeLocalIP.Store(next)
+		}
 	}
+}
+
+// ActiveLocalIP returns the local IP address of an active accepted connection ("" when none are open).
+func (s *TCPPoolServer) ActiveLocalIP() string {
+	if p := s.activeLocalIP.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 func (s *TCPPoolServer) releasePrevSlabs() {

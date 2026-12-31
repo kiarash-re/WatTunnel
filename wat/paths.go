@@ -46,6 +46,10 @@ type PathMuter interface{ ToggleMute(path int) bool }
 // and permitted by this end's direction lock). Implemented by BondIO and multiSubIO.
 type PathLiveness interface{ PathLive(path int) bool }
 
+// LocalIPReporter is implemented by a reverse listener PacketIO that knows which local IP
+// address the remote peer is currently connected to ("" when no connection is active).
+type LocalIPReporter interface{ ActiveLocalIP() string }
+
 // Bifrost directional bond legs (3.3.9, frEndpoint 0x0e; BOTH ends need this release for the suffixes to be
 // honored): a bond leg name may carry an ":up" or ":down" suffix — ":up" carries uplink (client→server) only,
 // ":down" downlink (server→client) only, no suffix both ways. The SAME suffix appears in both ends' configs;
@@ -160,6 +164,7 @@ type CarrierStat struct {
 	Acked   uint64  `json:"acked"`
 	Lost    uint64  `json:"lost"`
 	Knocks  uint64  `json:"knocks,omitempty"` // Bifrost NAT knocks sent on this leg (":down" legs, client side only)
+	SrcIP   string  `json:"src_ip,omitempty"` // live local IP for reverse listener legs
 	Present bool    `json:"-"`
 }
 

@@ -989,10 +989,12 @@ func (mgrBackend) Paths(name string) (string, []panel.Path) {
 	mode, ps := mgr.BondPaths(name)
 	out := make([]panel.Path, len(ps))
 	for i, p := range ps {
-		out[i] = panel.Path{Name: p.Name, Alive: p.Alive, Muted: p.Muted, RTT: p.RTT, Loss: p.Loss, Share: p.Share}
+		out[i] = panel.Path{Name: p.Name, Alive: p.Alive, Muted: p.Muted, RTT: p.RTT, Loss: p.Loss, Share: p.Share, SrcIP: p.SrcIP}
 	}
 	return mode, out
 }
+
+func (mgrBackend) ActiveLocalIP(name string) string { return mgr.ActiveLocalIP(name) }
 
 func (mgrBackend) Pairing() (string, string) { return mgr.PairingTokenNow(), mgr.PairingState() }
 

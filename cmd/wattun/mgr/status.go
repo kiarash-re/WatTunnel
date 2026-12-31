@@ -256,7 +256,7 @@ func boxBot(w io.Writer) { fmt.Fprintf(w, "  %s╰%s╯%s\n", GRY, rep("─", bo
 // =====================================================================================
 
 type carInfo struct {
-	Name, Alive, RTT, Loss, Share, Muted string
+	Name, Alive, RTT, Loss, Share, Muted, SrcIP string
 }
 
 func parseCarriers(m map[string]any) []carInfo {
@@ -277,6 +277,7 @@ func parseCarriers(m map[string]any) []carInfo {
 			Name: getc("name", "unknown"), Alive: getc("alive", "false"),
 			RTT: getc("srtt_ms", "0"), Loss: getc("loss", "0"),
 			Share: getc("share", "0"), Muted: getc("muted", "false"),
+			SrcIP: getc("src_ip", ""),
 		})
 	}
 	return out
@@ -293,6 +294,7 @@ type tunnelInfo struct {
 	CarCount           int
 	CarAlive, CarMuted int
 	Live, LivePick     string
+	ActiveLocalIP      string
 	Auto               bool
 	Cars               []carInfo
 }
@@ -554,6 +556,7 @@ func fillTI(ti *tunnelInfo, m map[string]any) {
 	if ti.RTT < 0.5 { // a server between samples reports srtt 0
 		ti.RTT = ti.MinRTT
 	}
+	ti.ActiveLocalIP = get(m, "active_local_ip")
 	ti.Cars = parseCarriers(m)
 	ti.CarCount = len(ti.Cars)
 	if ti.CarCount > 0 {

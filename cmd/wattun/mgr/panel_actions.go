@@ -539,8 +539,8 @@ func LatestVersion() string {
 
 // PathInfo is one leg of a bonded tunnel as its /stats reports it.
 type PathInfo struct {
-	Name, RTT, Loss, Share string
-	Alive, Muted           bool
+	Name, RTT, Loss, Share, SrcIP string
+	Alive, Muted                  bool
 }
 
 // BondPaths: the bond mode and the live legs of a tunnel (no legs when it is stopped or has one carrier).
@@ -553,13 +553,16 @@ func BondPaths(n string) (mode string, out []PathInfo) {
 			}
 			return strconv.FormatFloat(parseF(v)*100, 'f', prec, 64)
 		}
-		out = append(out, PathInfo{Name: c.Name, RTT: c.RTT, Loss: pct(c.Loss, 1), Share: pct(c.Share, 0), Alive: c.Alive == "true", Muted: c.Muted == "true"})
+		out = append(out, PathInfo{Name: c.Name, RTT: c.RTT, Loss: pct(c.Loss, 1), Share: pct(c.Share, 0), SrcIP: c.SrcIP, Alive: c.Alive == "true", Muted: c.Muted == "true"})
 	}
 	if !strings.Contains(Cfg(n, "carrier"), "+") && strings.TrimSpace(Cfg(n, "src-pool")) != "" {
 		return orStr(Cfg(n, "src-pool-mode"), "active-backup"), out
 	}
 	return orStr(Cfg(n, "bond-mode"), "balanced"), out
 }
+
+// ActiveLocalIP returns the live active local IP reported by a single-carrier reverse tunnel's /stats ("" if none).
+func ActiveLocalIP(n string) string { return tinfo(n).ActiveLocalIP }
 
 // GeoLookup asks public IP-location services where ADDR (an IP or a host name) is, through the update proxy.
 // Races ipwho.is and ipapi.co in parallel (6 s timeout) and returns the first valid answer so a slow or

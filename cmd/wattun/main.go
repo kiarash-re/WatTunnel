@@ -241,6 +241,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	reverse := fs.Bool("reverse", false, "tcp|tls|ws|wss|h2|h2c|grpc carriers: the client listens on -listen and the server dials -peer; icmp carrier: the server sends the requests to -peer (the client's IP) and the client answers with replies (both ends need wattun >= 2.0.0 and -reverse); udp carrier: the client binds -listen and never sends first, the server punches datagrams to -peer (the client's address) and the client answers to the source of the latest one (3.0.0, both ends)")
 	srcPool := fs.String("src-pool", "", "client: ordered comma-separated source IPs for direct carrier legs")
 	srcPoolMode := fs.String("src-pool-mode", "active-backup", "client: active-backup|adaptive|balanced")
+	_ = fs.Bool("src-pool-spread", true, "manager: rotate src-pool primary IP across bonded carrier legs")
 	peerModeFlag := fs.String("peer-mode", "", "reverse server: active-backup|adaptive|balanced (default: -src-pool-mode)")
 	peerV4 := fs.String("peer-v4", "", "client: IPv4 source pool peer host:port")
 	peerV6 := fs.String("peer-v6", "", "client: IPv6 source pool peer host:port")
@@ -1761,6 +1762,12 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				}
 				if len(names) > 1 {
 					out["carriers"] = carrierStats()
+				} else if len(names) == 1 {
+					if lip, ok := pio.(wat.LocalIPReporter); ok {
+						if ip := lip.ActiveLocalIP(); ip != "" {
+							out["active_local_ip"] = ip
+						}
+					}
 				}
 				if srv != nil {
 					out["clients"] = clientsJSON(srv.Clients())

@@ -188,6 +188,7 @@ type Path struct {
 	RTT   string `json:"rtt,omitempty"`
 	Loss  string `json:"loss,omitempty"`
 	Share string `json:"share,omitempty"`
+	SrcIP string `json:"src_ip,omitempty"`
 }
 
 type Tunnel struct {

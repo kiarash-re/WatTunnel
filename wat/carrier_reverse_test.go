@@ -427,3 +427,61 @@ func TestConnDeathsStayInTheirPool(t *testing.T) {
 		}
 	}
 }
+
+func TestReverseListenIOActiveLocalIP(t *testing.T) {
+	ps, err := NewTCPPoolServer("127.0.0.1:0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rio := NewReverseListenIO(ps)
+	t.Cleanup(func() { _ = rio.Close() })
+
+	if got := rio.ActiveLocalIP(); got != "" {
+		t.Fatalf("before connect: ActiveLocalIP() = %q, want empty", got)
+	}
+
+	cli1, err := NewTCPPoolClient(rio.Addr().String(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cli1.Close() })
+	_ = cli1.Send([]byte("ping"), 0)
+
+	waitFor := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if rio.ActiveLocalIP() == want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("ActiveLocalIP() = %q, want %q", rio.ActiveLocalIP(), want)
+	}
+
+	waitFor("127.0.0.1")
+
+	cli2, err := NewTCPPoolClient(rio.Addr().String(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cli2.Close() })
+	_ = cli2.Send([]byte("ping2"), 0)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for rio.Conns() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	_ = cli1.Close()
+	deadline = time.Now().Add(2 * time.Second)
+	for rio.Conns() > 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := rio.ActiveLocalIP(); got != "127.0.0.1" {
+		t.Fatalf("after closing 1 of 2 clients: ActiveLocalIP() = %q, want 127.0.0.1", got)
+	}
+
+	_ = cli2.Close()
+	waitFor("")
+}

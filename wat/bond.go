@@ -3,6 +3,7 @@ package wat
 import (
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -454,6 +455,13 @@ func (b *BondIO) PathStats() []CarrierStat {
 	out := b.ps.stats()
 	for _, i := range b.knockLegs { // Bifrost NAT knock: per-leg knock count for /stats (0 elsewhere)
 		out[i].Knocks = b.knocks[i].Load()
+	}
+	for i, k := range b.kids {
+		if i < len(out) && out[i].SrcIP == "" && !strings.Contains(out[i].Name, "@") {
+			if r, ok := k.(LocalIPReporter); ok {
+				out[i].SrcIP = r.ActiveLocalIP()
+			}
+		}
 	}
 	return out
 }
