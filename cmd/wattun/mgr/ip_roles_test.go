@@ -223,7 +223,7 @@ func TestSyncReverseSrcPool(t *testing.T) {
 		}},
 		{"bonded", "carrier: udp+h2c-rev+tls-rev\nlisten-h2c-rev: 0.0.0.0:20443\nlisten-tls-rev: [::]:20444\n" + pool, map[string]string{
 			"peer-h2c-rev": "[2001:db8::2]:20443,192.0.2.1:20443,192.0.2.9:20443",
-			"peer-tls-rev": "[2001:db8::2]:20444,192.0.2.1:20444,192.0.2.9:20444",
+			"peer-tls-rev": "192.0.2.1:20444,192.0.2.9:20444,[2001:db8::2]:20444",
 			"peer-mode":    "active-backup",
 		}},
 		{"single", reverse + "src-ip: 192.0.2.7\n", map[string]string{"peer": "192.0.2.7:4443"}},
@@ -330,5 +330,144 @@ func TestApplyTunnelIPConfigRestoreSingle(t *testing.T) {
 	want := []map[string]any{{"name": "kh", "set": map[string]string{"peer": "[2001:db8::8]:4443"}, "drop": []string{"peer-mode"}}}
 	if !reflect.DeepEqual(*edits, want) || Cfg("ir", "src-ip") != "2001:db8::8" || Cfg("ir", "src-pool") != "" || Cfg("ir", "src-pool-mode") != "" {
 		t.Fatalf("unexpected single-IP revert: %v, local=%+v", *edits, tunnelIPs("ir"))
+	}
+}
+
+func TestRotateIPs(t *testing.T) {
+	three := []string{"2001:db8::1", "192.0.2.1", "192.0.2.2"}
+	for offset, want := range [][]string{
+		{"2001:db8::1", "192.0.2.1", "192.0.2.2"},
+		{"192.0.2.1", "192.0.2.2", "2001:db8::1"},
+		{"192.0.2.2", "2001:db8::1", "192.0.2.1"},
+		{"2001:db8::1", "192.0.2.1", "192.0.2.2"},
+	} {
+		if got := rotateIPs(three, offset); !reflect.DeepEqual(got, want) {
+			t.Errorf("rotateIPs(three, %d) = %v, want %v", offset, got, want)
+		}
+	}
+
+	two := []string{"2001:db8::1", "192.0.2.1"}
+	for offset, want := range [][]string{
+		{"2001:db8::1", "192.0.2.1"},
+		{"192.0.2.1", "2001:db8::1"},
+		{"2001:db8::1", "192.0.2.1"},
+	} {
+		if got := rotateIPs(two, offset); !reflect.DeepEqual(got, want) {
+			t.Errorf("rotateIPs(two, %d) = %v, want %v", offset, got, want)
+		}
+	}
+
+	one := []string{"2001:db8::1"}
+	gotOne := rotateIPs(one, 2)
+	if !reflect.DeepEqual(gotOne, one) {
+		t.Fatalf("rotateIPs(one, 2) = %v, want %v", gotOne, one)
+	}
+	gotOne[0] = "192.0.2.9"
+	if one[0] != "2001:db8::1" {
+		t.Fatalf("rotateIPs(one) aliased input slice")
+	}
+
+	if got := rotateIPs(nil, 1); len(got) != 0 {
+		t.Fatalf("rotateIPs(nil, 1) = %v, want empty", got)
+	}
+	if got := rotateIPs([]string{}, 1); len(got) != 0 {
+		t.Fatalf("rotateIPs([], 1) = %v, want empty", got)
+	}
+}
+
+func TestSyncReverseSrcPoolMultiCarrierSpread(t *testing.T) {
+	const base = "reverse: true\ncarrier: grpc+tls+h2\nlisten-grpc: \":4001\"\nlisten-tls: \":4002\"\nlisten-h2: \":4003\"\n"
+	const pool3 = "src-pool: 2001:db8::1,192.0.2.1,192.0.2.2\n"
+	const pool2 = "src-pool: 2001:db8::1,192.0.2.1\n"
+
+	for _, tc := range []struct {
+		name, cfg string
+		set       map[string]string
+	}{
+		{
+			name: "default spread 3 IPs 3 carriers",
+			cfg:  base + pool3,
+			set: map[string]string{
+				"peer-grpc": "[2001:db8::1]:4001,192.0.2.1:4001,192.0.2.2:4001",
+				"peer-tls":  "192.0.2.1:4002,192.0.2.2:4002,[2001:db8::1]:4002",
+				"peer-h2":   "192.0.2.2:4003,[2001:db8::1]:4003,192.0.2.1:4003",
+				"peer-mode": "active-backup",
+			},
+		},
+		{
+			name: "spread disabled",
+			cfg:  base + pool3 + "src-pool-spread: false\n",
+			set: map[string]string{
+				"peer-grpc": "[2001:db8::1]:4001,192.0.2.1:4001,192.0.2.2:4001",
+				"peer-tls":  "[2001:db8::1]:4002,192.0.2.1:4002,192.0.2.2:4002",
+				"peer-h2":   "[2001:db8::1]:4003,192.0.2.1:4003,192.0.2.2:4003",
+				"peer-mode": "active-backup",
+			},
+		},
+		{
+			name: "2 IPs across 3 carriers",
+			cfg:  base + pool2,
+			set: map[string]string{
+				"peer-grpc": "[2001:db8::1]:4001,192.0.2.1:4001",
+				"peer-tls":  "192.0.2.1:4002,[2001:db8::1]:4002",
+				"peer-h2":   "[2001:db8::1]:4003,192.0.2.1:4003",
+				"peer-mode": "active-backup",
+			},
+		},
+		{
+			name: "portless icmp leg skipped",
+			cfg:  "reverse: true\ncarrier: icmp+grpc+tls\nlisten-grpc: \":4001\"\nlisten-tls: \":4002\"\n" + pool2,
+			set: map[string]string{
+				"peer-grpc": "[2001:db8::1]:4001,192.0.2.1:4001",
+				"peer-tls":  "192.0.2.1:4002,[2001:db8::1]:4002",
+				"peer-mode": "active-backup",
+			},
+		},
+		{
+			name: "fallback to listen when listen-grpc omitted",
+			cfg:  "reverse: true\ncarrier: grpc+tls\nlisten: \":4001\"\nlisten-tls: \":4002\"\n" + pool2,
+			set: map[string]string{
+				"peer-grpc": "[2001:db8::1]:4001,192.0.2.1:4001",
+				"peer-tls":  "192.0.2.1:4002,[2001:db8::1]:4002",
+				"peer-mode": "active-backup",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edits := reverseSyncSetup(t, tc.cfg)
+			if note, err := SyncReverseSrcPool("ir"); err != nil || note != "" {
+				t.Fatalf("sync: %q, %v", note, err)
+			}
+			want := []map[string]any{{"name": "kh", "set": tc.set}}
+			if !reflect.DeepEqual(*edits, want) {
+				t.Fatalf("edits = %v, want %v", *edits, want)
+			}
+		})
+	}
+}
+
+func TestApplyTunnelIPConfigSrcPoolSpread(t *testing.T) {
+	dir := setTempConf(t)
+	if err := os.WriteFile(filepath.Join(dir, "ir.yml"), []byte("mode: client\ncarrier: grpc+tls\nreverse: true\nlisten-grpc: \":4001\"\nlisten-tls: \":4002\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := tunnelIPs("ir")
+	v.SrcPool = []string{"2001:db8::1", "192.0.2.1"}
+	v.SrcPoolSpread = "false"
+	if err := applyTunnelIPConfig("ir", v); err != nil {
+		t.Fatal(err)
+	}
+	if got := Cfg("ir", "src-pool-spread"); got != "false" {
+		t.Fatalf("src-pool-spread = %q, want false", got)
+	}
+	if rt := tunnelIPs("ir"); rt.SrcPoolSpread != "false" {
+		t.Fatalf("tunnelIPs SrcPoolSpread = %q, want false", rt.SrcPoolSpread)
+	}
+	v.SrcPoolSpread = "true"
+	if err := applyTunnelIPConfig("ir", v); err != nil {
+		t.Fatal(err)
+	}
+	if got := Cfg("ir", "src-pool-spread"); got != "" {
+		t.Fatalf("src-pool-spread after true = %q, want empty", got)
 	}
 }

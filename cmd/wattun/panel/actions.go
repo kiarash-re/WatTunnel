@@ -533,7 +533,7 @@ func (s *Server) apiTunnelSettings(c *call) {
 		return
 	}
 	v := currentTunnelIPs(c.arg[0])
-	out["bind"], out["src_pool"], out["src_pool_mode"], out["peer_v4"], out["peer_v6"] = v.Bind, v.SrcPool, v.SrcPoolMode, v.PeerV4, v.PeerV6
+	out["bind"], out["src_pool"], out["src_pool_mode"], out["src_pool_spread"], out["peer_v4"], out["peer_v6"] = v.Bind, v.SrcPool, v.SrcPoolMode, v.SrcPoolSpread, v.PeerV4, v.PeerV6
 	c.ok(out)
 }
 
@@ -549,7 +549,7 @@ func (s *Server) apiTunnelSettingsSet(c *call) {
 	v := old
 	v.SrcPool = slices.Clone(old.SrcPool)
 	hasIPs := false
-	for _, key := range []string{"bind", "src-pool", "src-pool-mode", "peer-v4", "peer-v6"} {
+	for _, key := range []string{"bind", "src-pool", "src-pool-mode", "src-pool-spread", "peer-v4", "peer-v6"} {
 		field := strings.ReplaceAll(key, "-", "_")
 		if raw, ok := fields[field]; ok {
 			if string(raw) == "null" {
@@ -571,6 +571,8 @@ func (s *Server) apiTunnelSettingsSet(c *call) {
 				}
 			case "src-pool-mode":
 				v.SrcPoolMode = val
+			case "src-pool-spread":
+				v.SrcPoolSpread = val
 			case "peer-v4":
 				v.PeerV4 = val
 			case "peer-v6":
@@ -586,7 +588,7 @@ func (s *Server) apiTunnelSettingsSet(c *call) {
 		c.fail(400, "invalid tunnel IP settings")
 		return
 	}
-	changed := hasIPs && (v.Bind != old.Bind || !slices.Equal(v.SrcPool, old.SrcPool) || v.SrcPoolMode != old.SrcPoolMode || v.PeerV4 != old.PeerV4 || v.PeerV6 != old.PeerV6)
+	changed := hasIPs && (v.Bind != old.Bind || !slices.Equal(v.SrcPool, old.SrcPool) || v.SrcPoolMode != old.SrcPoolMode || v.SrcPoolSpread != old.SrcPoolSpread || v.PeerV4 != old.PeerV4 || v.PeerV6 != old.PeerV6)
 	if raw, ok := in.Set["src-ip"]; ok {
 		norm, valid := sysutil.NormalizeSrcIP(raw)
 		if !valid {

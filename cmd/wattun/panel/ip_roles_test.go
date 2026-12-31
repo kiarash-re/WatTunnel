@@ -73,12 +73,81 @@ func TestTunnelIPConfigNormalize(t *testing.T) {
 	}
 	for _, bad := range []TunnelIPConfig{
 		{Bind: "192.0.2.1,"}, {SrcPool: []string{"bad"}}, {SrcPoolMode: "random"},
+		{SrcPoolSpread: "yes"}, {SrcPoolSpread: "invalid"},
 		{PeerV4: "2001:db8::2"}, {PeerV6: "192.0.2.1"}, {PeerV4: "192.0.2.1:0"},
 		{PeerV6: "[2001:db8::1]:65536"}, {PeerV4: "host:80"}, {PeerV4: "edge.example.org"},
 	} {
 		if err := bad.Normalize(); err == nil {
 			t.Errorf("accepted invalid settings: %+v", bad)
 		}
+	}
+	for _, tc := range []struct {
+		in, want string
+		empty    bool
+	}{
+		{"", "", true},
+		{"true", "", true},
+		{"false", "false", false},
+	} {
+		v := TunnelIPConfig{SrcPoolSpread: tc.in}
+		if err := v.Normalize(); err != nil {
+			t.Fatalf("SrcPoolSpread %q: %v", tc.in, err)
+		}
+		if v.SrcPoolSpread != tc.want || v.empty() != tc.empty {
+			t.Errorf("SrcPoolSpread %q: got %q (empty=%v), want %q (empty=%v)", tc.in, v.SrcPoolSpread, v.empty(), tc.want, tc.empty)
+		}
+	}
+}
+
+func TestTunnelSettingsSrcPoolSpread(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	defer RegisterTunnelIPConfig(readTunnelIPs, saveTunnelIPs)
+
+	stored := TunnelIPConfig{SrcPool: []string{"2001:db8::1", "192.0.2.1"}}
+	saves := 0
+	RegisterTunnelIPConfig(
+		func(string) TunnelIPConfig { return stored },
+		func(_ string, v TunnelIPConfig) error {
+			saves++
+			stored = v
+			return nil
+		},
+	)
+
+	w := do(s, "GET", api+"tunnels/t1/settings", "", nil, ck)
+	if w.Code != 200 {
+		t.Fatalf("GET settings: %d %s", w.Code, w.Body)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["src_pool_spread"]; !ok || got["src_pool_spread"] != "" {
+		t.Fatalf("GET src_pool_spread = %#v, want \"\"", got["src_pool_spread"])
+	}
+
+	if w := do(s, "PUT", api+"tunnels/t1/settings", `{"set":{"src-pool-spread":"false"}}`, xr, ck); w.Code != 200 {
+		t.Fatalf("PUT set false: %d %s", w.Code, w.Body)
+	}
+	if stored.SrcPoolSpread != "false" || saves != 1 {
+		t.Fatalf("stored=%+v saves=%d", stored, saves)
+	}
+
+	w = do(s, "GET", api+"tunnels/t1/settings", "", nil, ck)
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got["src_pool_spread"] != "false" {
+		t.Fatalf("GET after false: %v %#v", err, got["src_pool_spread"])
+	}
+
+	if w := do(s, "PUT", api+"tunnels/t1/settings", `{"src_pool_spread":"true"}`, xr, ck); w.Code != 200 {
+		t.Fatalf("PUT top-level true: %d %s", w.Code, w.Body)
+	}
+	if stored.SrcPoolSpread != "" || saves != 2 {
+		t.Fatalf("stored=%+v saves=%d", stored, saves)
+	}
+
+	if w := do(s, "PUT", api+"tunnels/t1/settings", `{"set":{"src-pool-spread":"yes"}}`, xr, ck); w.Code != 400 {
+		t.Fatalf("PUT invalid: got %d, want 400 (%s)", w.Code, w.Body)
 	}
 }
 

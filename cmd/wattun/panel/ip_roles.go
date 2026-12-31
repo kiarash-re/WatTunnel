@@ -97,11 +97,12 @@ func (s *Server) defaultBind() string {
 
 // TunnelIPConfig is shared with the manager, which imports panel.
 type TunnelIPConfig struct {
-	Bind        string   `json:"bind"`
-	SrcPool     []string `json:"src_pool"`
-	SrcPoolMode string   `json:"src_pool_mode"`
-	PeerV4      string   `json:"peer_v4"`
-	PeerV6      string   `json:"peer_v6"`
+	Bind          string   `json:"bind"`
+	SrcPool       []string `json:"src_pool"`
+	SrcPoolMode   string   `json:"src_pool_mode"`
+	SrcPoolSpread string   `json:"src_pool_spread"`
+	PeerV4        string   `json:"peer_v4"`
+	PeerV6        string   `json:"peer_v6"`
 	// Reverse entry tunnels listen locally, so the normal dialer options
 	// may not expose src-ip. nil preserves the current single address.
 	ReverseSrcIP *string `json:"-"`
@@ -145,6 +146,14 @@ func (v *TunnelIPConfig) Normalize() error {
 	}
 	if !ValidPoolMode(v.SrcPoolMode) {
 		return fmt.Errorf("invalid source pool mode")
+	}
+	switch strings.ToLower(strings.TrimSpace(v.SrcPoolSpread)) {
+	case "", "true":
+		v.SrcPoolSpread = ""
+	case "false":
+		v.SrcPoolSpread = "false"
+	default:
+		return fmt.Errorf("invalid source pool spread")
 	}
 	if v.ReverseSrcIP != nil {
 		ip, valid := sysutil.NormalizeSrcIP(*v.ReverseSrcIP)
@@ -199,7 +208,7 @@ func currentTunnelIPs(name string) TunnelIPConfig {
 }
 
 func (v TunnelIPConfig) empty() bool {
-	return v.Bind == "" && len(v.SrcPool) == 0 && v.SrcPoolMode == "" && v.PeerV4 == "" && v.PeerV6 == ""
+	return v.Bind == "" && len(v.SrcPool) == 0 && v.SrcPoolMode == "" && v.SrcPoolSpread == "" && v.PeerV4 == "" && v.PeerV6 == ""
 }
 
 func (v TunnelIPConfig) apply(name string) error {

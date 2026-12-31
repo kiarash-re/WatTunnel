@@ -17,7 +17,7 @@ func ValidateSrcPool(ips []string) ([]string, bool) { return panel.NormalizePool
 func ValidateSrcPoolMode(m string) bool             { return panel.ValidPoolMode(m) }
 
 func tunnelIPs(name string) panel.TunnelIPConfig {
-	v := panel.TunnelIPConfig{Bind: Cfg(name, "bind"), SrcPool: []string{}, SrcPoolMode: Cfg(name, "src-pool-mode"), PeerV4: Cfg(name, "peer-v4"), PeerV6: Cfg(name, "peer-v6")}
+	v := panel.TunnelIPConfig{Bind: Cfg(name, "bind"), SrcPool: []string{}, SrcPoolMode: Cfg(name, "src-pool-mode"), SrcPoolSpread: Cfg(name, "src-pool-spread"), PeerV4: Cfg(name, "peer-v4"), PeerV6: Cfg(name, "peer-v6")}
 	if pool := Cfg(name, "src-pool"); pool != "" {
 		v.SrcPool = strings.Split(pool, ",")
 	}
@@ -38,7 +38,7 @@ func applyTunnelIPConfig(name string, v panel.TunnelIPConfig) error {
 	if !fileExists(filepath.Join(P.Conf, name+".yml")) {
 		return fmt.Errorf("no such tunnel %s", name)
 	}
-	items := [][2]string{{"bind", v.Bind}, {"src-pool", strings.Join(v.SrcPool, ",")}, {"src-pool-mode", v.SrcPoolMode}, {"peer-v4", v.PeerV4}, {"peer-v6", v.PeerV6}}
+	items := [][2]string{{"bind", v.Bind}, {"src-pool", strings.Join(v.SrcPool, ",")}, {"src-pool-mode", v.SrcPoolMode}, {"src-pool-spread", v.SrcPoolSpread}, {"peer-v4", v.PeerV4}, {"peer-v6", v.PeerV6}}
 	if v.ReverseSrcIP != nil {
 		items = append(items, [2]string{"src-ip", *v.ReverseSrcIP})
 	}
@@ -141,16 +141,60 @@ func editReversePeers(name, twin string, set map[string]string, dropMode bool) (
 
 const legacyPeerNote = "The exit server accepted the reverse peers without peer-mode."
 
+func rotateIPs(ips []string, offset int) []string {
+	n := len(ips)
+	if n <= 1 {
+		out := make([]string, n)
+		copy(out, ips)
+		return out
+	}
+	shift := ((offset % n) + n) % n
+	out := make([]string, n)
+	for i := range n {
+		out[i] = ips[(i+shift)%n]
+	}
+	return out
+}
+
+func srcPoolSpreadEnabled(name string) bool {
+	return strings.ToLower(strings.TrimSpace(Cfg(name, "src-pool-spread"))) != "false"
+}
+
+type revTarget struct {
+	peerKey   string
+	listenKey string
+}
+
 // SyncReverseSrcPool updates all dial targets in one edit so the exit
 // restarts at most once, even when several reverse legs share a pool.
 func SyncReverseSrcPool(name string) (string, error) {
-	targets := map[string]string{}
-	if IsReverse(name) {
-		targets["peer"] = "listen"
-	}
+	var legs []string
 	for leg := range strings.SplitSeq(Cfg(name, "carrier"), "+") {
-		if strings.HasSuffix(leg, "-rev") {
-			targets["peer-"+leg] = "listen-" + leg
+		if leg = strings.TrimSpace(leg); leg != "" {
+			legs = append(legs, leg)
+		}
+	}
+	var targets []revTarget
+	if IsReverse(name) {
+		if len(legs) <= 1 {
+			targets = append(targets, revTarget{peerKey: "peer", listenKey: "listen"})
+		} else {
+			for _, leg := range legs {
+				if leg == "icmp" || strings.HasPrefix(leg, "gre") || strings.HasPrefix(leg, "ipip") {
+					continue
+				}
+				lk := "listen-" + leg
+				if Cfg(name, lk) == "" {
+					lk = "listen"
+				}
+				targets = append(targets, revTarget{peerKey: "peer-" + leg, listenKey: lk})
+			}
+		}
+	} else {
+		for _, leg := range legs {
+			if strings.HasSuffix(leg, "-rev") {
+				targets = append(targets, revTarget{peerKey: "peer-" + leg, listenKey: "listen-" + leg})
+			}
 		}
 	}
 	if len(targets) == 0 {
@@ -174,14 +218,19 @@ func SyncReverseSrcPool(name string) (string, error) {
 		}
 		ips = []string{ip}
 	}
+	spread := len(ips) >= 2 && srcPoolSpreadEnabled(name)
 	set := map[string]string{}
-	for key, listen := range targets {
-		_, port, err := net.SplitHostPort(Cfg(name, listen))
+	for i, tgt := range targets {
+		_, port, err := net.SplitHostPort(Cfg(name, tgt.listenKey))
 		n, parseErr := strconv.ParseUint(port, 10, 16)
 		if err != nil || parseErr != nil || n == 0 {
-			return "", fmt.Errorf("invalid %s port for %s", listen, name)
+			return "", fmt.Errorf("invalid %s port for %s", tgt.listenKey, name)
 		}
-		set[key] = reversePeerList(ips, port)
+		legIPs := ips
+		if spread {
+			legIPs = rotateIPs(ips, i)
+		}
+		set[tgt.peerKey] = reversePeerList(legIPs, port)
 	}
 	if mode != "" {
 		set["peer-mode"] = mode
