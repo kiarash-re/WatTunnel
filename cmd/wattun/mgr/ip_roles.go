@@ -20,7 +20,7 @@ func tunnelIPs(name string) panel.TunnelIPConfig {
 }
 
 func ApplyTunnelIPConfig(name, bind string, srcPool []string, srcPoolMode, peerV4, peerV6 string) error {
-	if name == "" || filepath.Base(name) != name {
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsAny(name, `/\`) {
 		return fmt.Errorf("invalid tunnel name")
 	}
 	v := panel.TunnelIPConfig{Bind: bind, SrcPool: srcPool, SrcPoolMode: srcPoolMode, PeerV4: peerV4, PeerV6: peerV6}

@@ -64,10 +64,16 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 	if Role(name) != "Iran" || IsLink(name) {
 		return fmt.Errorf("'%s' is not an entry tunnel", name)
 	}
+	if IsReverse(name) {
+		return fmt.Errorf("'%s' is a reverse tunnel; atomic carrier switch is not supported on reverse tunnels", name)
+	}
+	prevCarrier := Cfg(name, "carrier")
+	if strings.Contains(prevCarrier, "+") {
+		return fmt.Errorf("'%s' is a bonded tunnel (%s); atomic carrier switch is not supported on bonded tunnels", name, prevCarrier)
+	}
 	if !IsValidSwitchCarrier(carrier) {
 		return fmt.Errorf("invalid carrier '%s': pick a valid non-auto carrier", carrier)
 	}
-	prevCarrier := Cfg(name, "carrier")
 	if prevCarrier == carrier {
 		logf("%s already uses %s.", name, carrier)
 		return nil
@@ -181,7 +187,18 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 		if prevSNI != "" {
 			rbParams["sni"] = prevSNI
 		}
-		rbVias := append([]string{activeVia}, vias...)
+		rbVias := make([]string, 0, len(vias)+1)
+		seenVia := map[string]bool{}
+		if activeVia != "" {
+			rbVias = append(rbVias, activeVia)
+			seenVia[activeVia] = true
+		}
+		for _, v := range vias {
+			if v != "" && !seenVia[v] {
+				seenVia[v] = true
+				rbVias = append(rbVias, v)
+			}
+		}
 		_, rbP, rbCode, rbErr := callChange(rbVias, prevCarrier, rbParams)
 		var rbNotes []string
 		if rbErr != nil {
@@ -214,6 +231,7 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 	if !scepterWaitAlive(name, switchCarrierWait) {
 		return rollback(fmt.Sprintf("no link within %ds", switchCarrierWait))
 	}
+	ip6Tidy(name)
 	logf("Switched %s to %s — link is up.", name, newCarrier)
 	return nil
 }

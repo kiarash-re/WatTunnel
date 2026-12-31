@@ -1,6 +1,6 @@
 // Jobs: everything that takes a while runs on the server on its own. Any view can watch one, now or weeks later: the
 // log is parsed the same way for both.
-import {h,sv,ico,btn,tip,tb,spin,dlg,fx,odo,seg,small,card,head,copy,when,dur,pickOne,RM,sum,pillOf,onLeave,ask,nowS,rateUnit,speedVal,speedStr,speedText} from './ui.js';
+import {h,sv,ico,btn,tip,tb,spin,dlg,fx,odo,seg,small,card,head,copy,when,dur,pickOne,RM,sum,pillOf,onLeave,ask,nowS,store,rateUnit,speedVal,speedStr,speedText} from './ui.js';
 import {S,entryHeaders,act,api,get,onJobs,running,jobDetail,jobTunnel,jobStarted,tun,enc,saveBlob,toastErr,usual,hooks,jobsKnown} from './store.js';
 import {dial} from './charts.js';
 import {go,redraw} from './app.js';
@@ -123,11 +123,11 @@ function foot(j,close){const a=h('div.fx');let k='';a.up=()=>{const v=S.job[j.id
     a.replaceChildren(...[run&&(v||j).cancellable&&btn('Cancel job','red',()=>cancelJob(j),'stop'),test&&btn('End the test','',()=>ctl(j,'stop',p.now),'stop'),test&&(()=>{const s=btn(p.now?'Skip '+p.now:'Skip','',()=>ctl(j,'skip',p.now),'skip');s.disabled=!p.now;return s})(),!run&&j.kind==='speedtest'&&sizePick(),g&&btn('Run again',close?'':'pri',()=>{if(close)close();return g()},'restart'),close&&btn(run?'Close, it keeps running':'Done',run?'':'pri',close)].filter(Boolean))};a.up();return a}
 export function openJob(id){closeJobs();const j=S.jobs.find(x=>x.id===id)||{id,kind:'',title:'Starting',state:'running',started:nowS(),rc:0};const T=h('h2',null,j.title),hold=h('div');let v=null,a=null;const d=openD=dlg('w.job',T,hold);
   const build=()=>{v=jobBody(j);a=foot(j,()=>d.close());hold.replaceChildren(v,a)};const f=()=>{const x=S.jobs.find(q=>q.id===id);if(!j.kind){if(!x)return;Object.assign(j,x);T.textContent=j.title;build();return}if(x&&x!==j)Object.assign(j,{miss:x.miss});v.up();a.up()};
-  if(j.kind)build();else hold.append(h('div.wait1',null,spin()));const off=onJobs(f);d.addEventListener('close',()=>{off();if(openD===d)openD=null});if(!j.kind){jobStarted(id);jobDetail(id).then(x=>{if(x&&!j.kind){Object.assign(j,x);T.textContent=j.title;build()}})}}
+  if(j.kind)build();else hold.append(h('div.wait1',null,spin()));const off=onJobs(f);d.addEventListener('close',()=>{off();if(openD===d)openD=null});if(!j.kind){jobStarted(id);jobDetail(id).then(x=>{if(d.open&&x&&!j.kind){Object.assign(j,x);T.textContent=j.title;build()}})}}
 hooks.openJob=openJob;
 /* ================= starting them ================= */
-const SIZES=[[10,'10 MB'],[25,'25 MB'],[50,'50 MB'],[100,'100 MB'],[500,'500 MB']];let mbNow=+(localStorage.getItem('speed-mb')||10);
-export const sizePick=()=>tip(h('div.szp',null,pickOne(SIZES.map(([a,b])=>[String(a),b]),String(mbNow),v=>{mbNow=+v;try{localStorage.setItem('speed-mb',v)}catch(e){}},'How much to send each way')),()=>tb('Each way',mbNow+' MB',[],'More data gives a steadier number on a fast link. It counts as traffic.'));
+const SIZES=[[10,'10 MB'],[25,'25 MB'],[50,'50 MB'],[100,'100 MB'],[500,'500 MB']];let mbNow=+(store.get('speed-mb')||10);
+export const sizePick=()=>tip(h('div.szp',null,pickOne(SIZES.map(([a,b])=>[String(a),b]),String(mbNow),v=>{mbNow=+v;store.set('speed-mb',v)},'How much to send each way')),()=>tb('Each way',mbNow+' MB',[],'More data gives a steadier number on a fast link. It counts as traffic.'));
 export const sizeNow=()=>mbNow;
 const watch=(n,k)=>{const j=running().find(x=>jobTunnel(x)===n&&x.kind===k);if(j)openJob(j.id);return !!j};
 export const runSpeed=(n,quiet)=>watch(n,'speedtest')?null:act('tunnels/'+enc(n)+'/speedtest',{body:{mb:mbNow},quiet});
@@ -154,4 +154,5 @@ export function jobsPage(a){if(!jobsKnown()){onLeave(onJobs(()=>redraw()));retur
   return[head('Jobs','Every test, update and backup is kept. Open one to see its result again.',seg([['all','All'],['speed','Speed tests'],['test','Carrier tests'],['tune','Tuning'],['other','Other'],['failed','Failed']],flt,k=>{flt=k;sel='';list.redo();cur='';show()},'Kind')),h('div.grid.top',null,h('div.c5.stack',null,h('section.card.jll',null,list),h('section.card',null,h('div.ch',null,h('h2',null,'Coming up',small('runs by itself')),btn('Schedules','',()=>go('settings/schedules'))),sched)),view)]}
 /* a file answer: the password check first, then the browser saves it */
 export async function download(path,body){let r;try{r=await fetch('api/'+path,{method:'POST',headers:{...entryHeaders(path),'X-Requested-With':'panel','Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)})}catch(e){return toastErr('No answer from the server.')}
+  if(r.status===401){hooks.signedOut();return}
   if(!r.ok){let j={};try{j=await r.json()}catch(e){}return toastErr(j.error||'Failed ('+r.status+')')}const m=/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition')||'');saveBlob(await r.blob(),m?m[1]:'download')}

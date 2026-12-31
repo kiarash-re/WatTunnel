@@ -2,7 +2,7 @@
 // panel shows its pairing token instead.
 import {h,ico,btn,ib,seg,toggle,card,small,head,kv,row,serverName,pillOf,part,live,tip,tb,menu,info,ask,toast,bytes,dur,when,sum,rateStr} from './ui.js';
 import {allServers,renameButton,entryActions,addEntry,checkFleet,updateFleet,linkExistingExitTo} from './entries.js';
-import {S,entryID,api,act,get,enc,tunnels,isUp,colOf,exitLabel,cityOf,hereName,reconnecting,newer,latest,behind,localBehind,may,loadOverview,toastErr} from './store.js';
+import {S,entryID,fleetScope,api,act,get,enc,tunnels,isUp,colOf,exitLabel,cityOf,hereName,reconnecting,newer,latest,behind,localBehind,may,loadOverview,toastErr} from './store.js';
 import {askTest,download,tokenBox} from './jobs.js';
 import {unit} from './live.js';
 import {viaOf,hostRate,hostRtt} from './map.js';
@@ -16,10 +16,10 @@ const why=(l,r)=>l==='CPU'?tb('CPU',cpuOf(r).toFixed(0)+' %',[{l:'Load, 1 min',v
 /* three bars that follow the overview's numbers in place */
 export function hostBars(get){const b=h('div.hb');parts.forEach(([l,f])=>{const i=h('i'),t=h('div.trk',null,i),v=h('span.n');b.append(tip(h('span',null,l),()=>get()&&why(l,get())),t,v);live(()=>{const r=get();if(!r)return;const p=f(r)||0;i.style.width=p+'%';t.classList.toggle('hot',p>=90);v.textContent=p.toFixed(0)+' %'})});return b}
 /* ---- versions ---- */
-export const updateAll=()=>S.ov.entries?updateFleet():act('update-all',{title:'Update every server?',ok:'Update all',confirm:'Each exit server that runs an older version updates itself (its tunnels restart, and it rolls back by itself if the new version fails). Then this server updates and this page reconnects.'});
+export const updateAll=()=>fleetScope?updateFleet():act('update-all',{title:'Update every server?',ok:'Update all',confirm:'Each exit server that runs an older version updates itself (its tunnels restart, and it rolls back by itself if the new version fails). Then this server updates and this page reconnects.'});
 const updateHere=()=>act('update',{title:'Update this server?',ok:'Update',confirm:'Downloads the latest release, checks its signature, swaps the program and restarts the tunnels and this panel. Open connections drop for a few seconds.'});
 const updateK=k=>act(K(k)+'/update',{title:'Update '+city(k)+'?',ok:'Update',confirm:'The exit server downloads the latest release, checks its signature and restarts its tunnels. It rolls back by itself if the new version fails.'}).then(r=>r&&toast(r.note||'Update started on '+city(k)));
-const check=()=>S.ov.entries?checkFleet():act('update-check').then(r=>{if(!r)return;toast(newer(r.latest,r.here)?'Version '+r.latest+' is out':'Version '+r.latest+' is the newest, nothing to do');loadOverview()});
+const check=()=>fleetScope?checkFleet():act('update-check').then(r=>{if(!r)return;toast(newer(r.latest,r.here)?'Version '+r.latest+' is out':'Version '+r.latest+' is the newest, nothing to do');loadOverview()});
 /* ---- backups ---- */
 const askDown=(title,path,what)=>ask(title,{text:what+' Add a passphrase to encrypt the file (10 characters or more); without one it downloads as it is.',fields:[{k:'passphrase',label:'Passphrase, optional',type:'password',hint:'You need it again to restore the file. It is not stored anywhere.'}],ok:'Download'}).then(v=>v&&download(path,v));
 async function restore(f){if(f.size>8*1024*1024)return toastErr('That file is too big for a settings backup.');const buf=new Uint8Array(await f.arrayBuffer());let bin='';for(let i=0;i<buf.length;i+=32768)bin+=String.fromCharCode.apply(null,buf.subarray(i,i+32768));const data=btoa(bin);let pass='';
@@ -84,45 +84,9 @@ const steps=()=>h('ol.pstep',null,[['Get the token here','Show it as text or as 
 export function pairCard(cls){const st=h('span'),box=h('div'),c=card(cls+'.pairc','Pairing',st,h('p.mut',null,'The entry server adds this one with a pairing token. Tunnels are then made there, on both servers at once.'),box);
   const load=()=>get('pairing').then(p=>{if(!p)return box.replaceChildren(h('p.badt',null,'The pairing state could not be read.'));const on=/^paired/.test(p.state||'');st.replaceChildren(pillOf(!p.made?'off':on?'up':'slow',!p.made?'Not set up':on?'Paired':'Waiting'));
     box.replaceChildren(h('div.plink',{'aria-hidden':'true'},h('i'),h('div.ln'+(on?'':'.off')),h('i')),p.state?h('p.mut.sm13',null,p.state):'',cls==='c12'?on?linked():steps():'',h('div.wb.end',null,!p.made?btn('Make the pairing token','pri',()=>act('pairing',{body:{action:'make'},title:'Make the pairing token?',ok:'Make it',confirm:'Opens the hidden pairing link on this server, a minute at most. The token shows up here afterwards.'}).then(r=>r&&setTimeout(load,4000)),'key'):[btn('Show the token','pri',async()=>{const x=await act('pairing',{body:{action:'show'},title:'Show the pairing token'});if(x)info('Pairing token',h('div',null,h('p.mut.mb',null,'It holds the key of the link. Paste it only into your own entry server, under Servers, Add an exit server.'),tokenBox(x.token,x.svg)))},'eye'),btn('Make a new one','',()=>act('pairing',{body:{action:'rotate'},danger:true,ok:'Make a new token',title:'New pairing token?',confirm:'The old token stops working. The entry server that is paired now loses its link and has to add this server again.'}).then(r=>r&&setTimeout(load,4000)))]))});load();return c}
-/* ---- multi-entry IP roles decoration ---- */
-function decorateFleetEntries(nodes){
-  const grid=nodes&&nodes[1],list=S.ov&&S.ov.entries;
-  if(!Array.isArray(list)||typeof HTMLElement==='undefined'||!(grid instanceof HTMLElement))return nodes;
-  for(const e of list){
-    const slot=[...grid.children].find(c=>c&&c.dataset&&c.dataset.part==='entry-'+e.id);
-    const cardEl=slot&&slot.keep?slot.keep.el:slot;
-    if(!(cardEl instanceof HTMLElement))continue;
-    const bar=cardEl.querySelector('.wb.end');
-    const existingKv=cardEl.querySelector('.ipr-kv');
-    const pill=ipRolePill(e.ip_roles,e.online?()=>openIPRoles(e.id,e.label):null);
-    if(pill){
-      const kvRow=h('div.kv.ipr-kv',null,h('span',null,'IP roles'),pill);
-      if(existingKv)existingKv.replaceWith(kvRow);
-      else if(bar)cardEl.insertBefore(kvRow,bar);
-      else cardEl.append(kvRow);
-    }else if(existingKv){
-      existingKv.remove();
-    }
-    if(bar){
-      const existingBtn=bar.querySelector('.ipr-act');
-      if(e.online){
-        const nextBtn=btn('IP roles','ipr-act',()=>openIPRoles(e.id,e.label),'stack');
-        if(existingBtn)existingBtn.replaceWith(nextBtn);
-        else{
-          const before=bar.querySelector('.ib');
-          if(before)bar.insertBefore(nextBtn,before);
-          else bar.append(nextBtn);
-        }
-      }else if(existingBtn){
-        existingBtn.remove();
-      }
-    }
-  }
-  return nodes;
-}
 /* ---- the page ---- */
 export function serversPage(view,host){
-  if(S.ov.entries&&S.fleetScope!==false&&view!=='entry')return decorateFleetEntries(allServers());
+  if(fleetScope&&S.ov.entries&&view!=='entry')return allServers();
   if(S.ov.entries&&host){
     const k=S.ov.kharej.find(x=>x.host===host);
     return [head('Exit server',host,btn('All exits on this entry','on-bg',()=>go('servers/entry'),'back')),

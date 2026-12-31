@@ -5,10 +5,23 @@ package wat
 import (
 	"bytes"
 	"encoding/binary"
+	"net"
 	"os"
 	"testing"
 	"time"
 )
+
+func TestRawIPSendBatchNoLanes(t *testing.T) {
+	// A zero IPConn returns an error on write without requiring a privileged socket.
+	r := &RawIPIO{c: &net.IPConn{}}
+	ps := [][]byte{{1}, {2}}
+	if err := r.SendBatchTo(ps, nil, &net.IPAddr{IP: net.IPv4(127, 0, 0, 1)}); err == nil {
+		t.Fatal("expected write error")
+	}
+	if got := r.ipid.Load(); got != uint32(len(ps)) {
+		t.Fatalf("framed %d packets, want %d", got, len(ps))
+	}
+}
 
 func TestRawIPFrame(t *testing.T) {
 	cases := []struct {

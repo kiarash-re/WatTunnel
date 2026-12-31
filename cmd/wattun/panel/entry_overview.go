@@ -36,6 +36,7 @@ type entryCache struct {
 	live         []*liveRow
 	seen, full   time.Time
 	busy, online bool
+	wantFull     bool // a mutation requested a full refresh during this poll
 }
 
 func (s *Server) localOverview() entrySnapshot {
@@ -157,14 +158,53 @@ func (s *Server) refreshEntry(p entryPeer, force bool) {
 	e := &s.entries
 	e.mu.Lock()
 	x := e.cache[p.ID]
-	full := force || !x.online || time.Since(x.full) >= 10*time.Second
-	if x.busy || !e.paired(p) || (!force && !x.online && time.Since(x.full) < 10*time.Second) || (!force && s.hub.count() == 0 && time.Since(x.full) < 30*time.Second) {
+	if !e.paired(p) {
 		e.mu.Unlock()
 		return
 	}
+	if x.busy {
+		if force {
+			x.wantFull = true
+			e.cache[p.ID] = x
+		}
+		e.mu.Unlock()
+		return
+	}
+	if !force && ((!x.online && time.Since(x.full) < 10*time.Second) || (s.hub.count() == 0 && time.Since(x.full) < 30*time.Second)) {
+		e.mu.Unlock()
+		return
+	}
+	full := force || !x.online || time.Since(x.full) >= 10*time.Second
 	x.busy = true
 	e.cache[p.ID] = x
 	e.mu.Unlock()
+
+	for {
+		wasOnline := x.online
+		s.pollEntry(p, full, &x)
+		e.mu.Lock()
+		if !e.paired(p) {
+			e.mu.Unlock()
+			return
+		}
+		// Consume all pending requests together, retaining ownership of the
+		// poll until the follow-up finishes. Only the cached copy was updated.
+		again := e.cache[p.ID].wantFull
+		x.busy, x.wantFull = again, false
+		e.cache[p.ID] = x
+		e.mu.Unlock()
+		if wasOnline != x.online || full && x.online {
+			s.notifyOverview()
+		}
+		if !again {
+			return
+		}
+		full = true
+	}
+}
+
+func (s *Server) pollEntry(p entryPeer, full bool, x *entryCache) {
+	e := &s.entries
 	ctx, cancel := contextWithEntryTimeout(context.Background())
 	defer cancel()
 	read := func(cmd, key string, v any) bool {
@@ -185,18 +225,9 @@ func (s *Server) refreshEntry(p entryPeer, force bool) {
 			x.snapshot = next
 		}
 	}
-	changed := good != x.online
-	x.online, x.busy, x.live = good, false, rows
+	x.online, x.live = good, rows
 	if good {
 		x.seen = time.Now()
-	}
-	e.mu.Lock()
-	if e.paired(p) {
-		e.cache[p.ID] = x
-	}
-	e.mu.Unlock()
-	if changed || full && good {
-		s.notifyOverview()
 	}
 }
 

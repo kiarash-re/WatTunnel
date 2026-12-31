@@ -1,6 +1,7 @@
 package mgr
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
 
 const (
@@ -18,10 +21,10 @@ const (
 // ip6Env is one entry server with tunnel "t" (YML) whose restarts and link checks are played by the test.
 func ip6Env(t *testing.T, yml string, exit func(cmd string, args map[string]any) (ScepterResult, error)) (up *bool, restarts *int) {
 	t.Helper()
-	oldP, oldR, oldL, oldT, oldH, oldD, oldPoll, oldIP := P, ip6Restart, ip6Link, ip6Test, ip6Here, scepterDial, reversePoll, p2PublicIP
+	oldP, oldR, oldL, oldT, oldH, oldProbe, oldD, oldPoll, oldIP := P, ip6Restart, ip6Link, ip6Test, ip6Here, ip6Probe, scepterDial, reversePoll, p2PublicIP
 	oldOut, oldErr := Stdout, Stderr
 	t.Cleanup(func() {
-		P, ip6Restart, ip6Link, ip6Test, ip6Here, scepterDial, reversePoll, p2PublicIP = oldP, oldR, oldL, oldT, oldH, oldD, oldPoll, oldIP
+		P, ip6Restart, ip6Link, ip6Test, ip6Here, ip6Probe, scepterDial, reversePoll, p2PublicIP = oldP, oldR, oldL, oldT, oldH, oldProbe, oldD, oldPoll, oldIP
 		Stdout, Stderr = oldOut, oldErr
 	})
 	P.Conf, P.Run = t.TempDir(), t.TempDir()
@@ -31,6 +34,7 @@ func ip6Env(t *testing.T, yml string, exit func(cmd string, args map[string]any)
 	ip6Restart = func(string) error { *restarts++; return nil }
 	ip6Link = func(string, int) bool { return *up }
 	ip6Here = func() string { return h6 }
+	ip6Probe = func(context.Context, string) []sysutil.IPv6ProbeResult { return nil }
 	p2PublicIP = func() string { return h4 }
 	reversePoll = time.Millisecond
 	scepterDial = func(string) (ScepterClient, error) { return ip6Exit(exit), nil }
@@ -265,5 +269,109 @@ func TestReverseMove(t *testing.T) {
 	}
 	if err := move(h4); err != nil || ymlOf("t") != yml || fileExists(back) {
 		t.Fatalf("%v\n%s", err, ymlOf("t"))
+	}
+}
+
+// Regression test: `wattun ipv6 NAME on --src-ip <local-v6>` must parse --src-ip into NI.SrcIP
+// and must NOT treat <local-v6> as the exit server's remote IPv6 positional arg (posNI(args, 2)).
+func TestIPv6CLIArgParsingWithSrcIP(t *testing.T) {
+	t.Cleanup(niReset)
+	const localV6 = "2001:db8:5::99"
+
+	cases := []struct {
+		name     string
+		args     []string
+		wantPos2 string
+	}{
+		{
+			name:     "separate flag value",
+			args:     []string{"ipv6", "t", "on", "--src-ip", localV6},
+			wantPos2: "",
+		},
+		{
+			name:     "equals flag value",
+			args:     []string{"ipv6", "t", "on", "--src-ip=" + localV6},
+			wantPos2: "",
+		},
+		{
+			name:     "flag before positionals with explicit exit addr",
+			args:     []string{"ipv6", "--src-ip", localV6, "t", "on", x6},
+			wantPos2: x6,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ip6Env(t, "mode: client\ncarrier: tls\npeer: "+x4+":443\n", nil)
+			if err := niParse(tc.args[1:]); err != nil {
+				t.Fatalf("niParse(%v): %v", tc.args[1:], err)
+			}
+			if NI.SrcIP != localV6 {
+				t.Fatalf("NI.SrcIP = %q, want %q", NI.SrcIP, localV6)
+			}
+			if got := posNI(tc.args, 0); got != "t" {
+				t.Fatalf("posNI(0) = %q, want %q", got, "t")
+			}
+			if got := posNI(tc.args, 1); got != "on" {
+				t.Fatalf("posNI(1) = %q, want %q", got, "on")
+			}
+			if got := posNI(tc.args, 2); got != tc.wantPos2 {
+				t.Fatalf("posNI(2) = %q, want %q", got, tc.wantPos2)
+			}
+			if err := ipv6Cmd(posNI(tc.args, 0), posNI(tc.args, 1), posNI(tc.args, 2)); err != nil {
+				t.Fatalf("ipv6Cmd: %v", err)
+			}
+			if got := Cfg("t", "peer"); got != "["+x6+"]:443" {
+				t.Fatalf("peer = %q, want [%s]:443", got, x6)
+			}
+			if got := Cfg("t", "src-ip"); got != localV6 {
+				t.Fatalf("src-ip = %q, want %q", got, localV6)
+			}
+		})
+	}
+}
+
+// Regression test: if ip6Restart fails inside ipv6Off, peer and src-ip must be rolled back
+// so the tunnel is not left in a split-brain state (yml on IPv4 while .ip6 still says IPv6).
+func TestIPv6OffRestartErrorRollback(t *testing.T) {
+	const localV6 = "2001:db8:5::99"
+	yml := "mode: client\ncarrier: tls\npeer: [" + x6 + "]:443\nsrc-ip: " + localV6 + "\n"
+	ip6Env(t, yml, nil)
+	setIP6Pair("t", x4, x6, "")
+	ip6Restart = func(string) error { return errors.New("systemctl restart failed") }
+
+	if err := ipv6Off("t", ""); err == nil {
+		t.Fatal("expected ipv6Off to fail when ip6Restart returns an error")
+	}
+	if got := Cfg("t", "peer"); got != "["+x6+"]:443" {
+		t.Fatalf("peer not rolled back: got %q, want [%s]:443", got, x6)
+	}
+	if got := Cfg("t", "src-ip"); got != localV6 {
+		t.Fatalf("src-ip not rolled back: got %q, want %q", got, localV6)
+	}
+	if !IPv6Of("t").Link {
+		t.Fatal(".ip6 state should still indicate IPv6 after restart error rollback")
+	}
+}
+
+// Regression test: ip6Tidy must ignore src-pool's peer-v4 and peer-v6 keys when deciding
+// whether any tunnel leg still dials the switched IPv6 address.
+func TestIPv6TidyIgnoresPeerV4V6(t *testing.T) {
+	yml := "mode: client\ncarrier: tls\npeer: " + x4 + ":443\npeer-v4: " + x4 + ":443\npeer-v6: [" + x6 + "]:443\n"
+	ip6Env(t, yml, nil)
+	setIP6Pair("t", x4, x6, "")
+
+	ip6Tidy("t")
+	if v4, v6 := ip6Pair("t"); v4 != "" || v6 != "" {
+		t.Fatalf("ip6Tidy failed to clean .ip6 when only peer-v6 held v6: pair=(%q,%q)", v4, v6)
+	}
+
+	// Carrier-specific peer-tls holding v6 must still preserve .ip6.
+	yml2 := "mode: client\ncarrier: icmp+tls\npeer: " + x4 + "\npeer-tls: [" + x6 + "]:443\npeer-v6: [" + x6 + "]:443\n"
+	ip6Env(t, yml2, nil)
+	setIP6Pair("t", x4, x6, "")
+	ip6Tidy("t")
+	if _, v6 := ip6Pair("t"); v6 != x6 {
+		t.Fatalf("ip6Tidy cleared .ip6 even though peer-tls still dials %s", x6)
 	}
 }

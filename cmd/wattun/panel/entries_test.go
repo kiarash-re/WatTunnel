@@ -48,8 +48,8 @@ func TestEntrySingleCompatibility(t *testing.T) {
 	if w := do(s, "POST", api+"entries/update-all", `{"password":"correct horse battery"}`, xr, ck); w.Code != 409 {
 		t.Fatalf("fleet update without peers: %d", w.Code)
 	}
-	if w := do(s, "POST", api+"update-all", "{}", xr, ck); w.Code != 200 || !strings.Contains(w.Body.String(), `"job"`) {
-		t.Fatalf("legacy update without reauthentication: %d %s", w.Code, w.Body)
+	if w := do(s, "POST", api+"update-all", `{"password":"correct horse battery"}`, xr, ck); w.Code != 200 || !strings.Contains(w.Body.String(), `"job"`) {
+		t.Fatalf("legacy update with reauthentication: %d %s", w.Code, w.Body)
 	}
 	if w := do(s, "GET", api+"tunnels/t1/logs", "", map[string]string{"X-Entry": "missing"}, ck); w.Code != 404 {
 		t.Fatal("fell back to local tunnel")
@@ -674,5 +674,121 @@ func TestEntryRename(t *testing.T) {
 	rename("entry", p.ID, "Lost", 500)
 	if o := overview(); o.ExitLabels[host] != "Existing" || o.Entries[1].Label != long {
 		t.Fatal("failed save changed the live names")
+	}
+}
+
+// Exercise the real RPC envelope with a deterministic change during a request.
+type entryTransport func(string) map[string]any
+
+func (f entryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	var q wat.ScepterRequest
+	if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+		return nil, err
+	}
+	w := httptest.NewRecorder()
+	writeJSON(w, 200, wat.ScepterResponse{ID: q.ID, Code: wat.CodeOK, Params: f(q.Cmd)})
+	return w.Result(), nil
+}
+
+func TestEntryReloadDuringAdd(t *testing.T) {
+	s := New(&Config{}, fakeBE{}, t.TempDir())
+	e := &s.entries
+	inv := entryInvite{entryAddress: entryAddress{ID: RandToken(24), Address: "203.0.113.1:443", Pin: strings.Repeat("a", 64)}, Ticket: "test"}
+	raw, _ := json.Marshal(inv)
+	body, _ := json.Marshal(map[string]string{"label": "north", "token": "wate1:" + base64.RawURLEncoding.EncodeToString(raw)})
+	add := func() int {
+		w := httptest.NewRecorder()
+		s.apiEntryAdd(&call{w: w, r: httptest.NewRequest("POST", "/", nil), body: body})
+		return w.Code
+	}
+	other := entryPeer{entryAddress: entryAddress{ID: "other"}, Label: "south"}
+	old := entryPeer{entryAddress: entryAddress{ID: inv.ID}, Label: "old"}
+	// A disk edit before admission must be seen before spending the ticket.
+	writeEntryConfig(t, e.file, entryConfig{Label: "north"}, 1)
+	if code := add(); code != 409 {
+		t.Fatalf("missed name collision on disk: %d", code)
+	}
+	writeEntryConfig(t, e.file, entryConfig{Peers: []entryPeer{other, old}}, 2)
+	pair := wat.PairingConfig{Ver: 1, Caps: wat.CapFull}
+	e.clients[inv.entryAddress] = &http.Client{Transport: entryTransport(func(cmd string) map[string]any {
+		if cmd == "scepter.hello" {
+			// The invited peer moved to index zero while mu was released.
+			writeEntryConfig(t, e.file, entryConfig{Label: "edited", Peers: []entryPeer{old, other}}, 3)
+			return map[string]any{"claim": pair.Line()}
+		}
+		return nil
+	})}
+	if code := add(); code != 200 {
+		t.Fatalf("pairing: %d", code)
+	}
+	var saved entries
+	saved.load(s.dataDir)
+	peers := saved.config.Peers
+	if saved.config.Label != "edited" || len(peers) != 2 || peers[0].ID != inv.ID || peers[0].Claim != pair.Line() || peers[1] != other {
+		t.Fatal("pairing overwrote a concurrent edit or updated the wrong peer")
+	}
+}
+
+// Advance the timestamp explicitly even on filesystems with coarse mtimes.
+func writeEntryConfig(t *testing.T, path string, cfg entryConfig, revision int) {
+	t.Helper()
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().Add(time.Duration(revision) * time.Hour)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEntryReloadBeforeRemoveAndRevoke(t *testing.T) {
+	s := New(&Config{}, fakeBE{}, t.TempDir())
+	e := &s.entries
+	peer := entryPeer{entryAddress: entryAddress{ID: "other"}}
+	writeEntryConfig(t, e.file, entryConfig{Label: "first", Incoming: "claim", Peers: []entryPeer{peer}}, 1)
+	w := httptest.NewRecorder()
+	s.apiEntryRemove(&call{w: w, arg: []string{peer.ID}})
+	if w.Code != 200 || len(e.config.Peers) != 0 || e.config.Incoming != "claim" || e.config.Label != "first" {
+		t.Fatalf("remove missed the new peer or lost another edit: %d", w.Code)
+	}
+	writeEntryConfig(t, e.file, entryConfig{Label: "second", Incoming: "claim", Invite: []byte("invite"), Until: 123, Peers: []entryPeer{peer}}, 2)
+	w = httptest.NewRecorder()
+	s.apiEntryRevoke(&call{w: w})
+	if w.Code != 200 || e.config.Label != "second" || len(e.config.Peers) != 1 || e.config.Incoming != "" || e.config.Invite != nil || e.config.Until != 0 {
+		t.Fatalf("revoke lost a concurrent edit or retained access: %d", w.Code)
+	}
+}
+
+func TestEntryWantFullDuringPoll(t *testing.T) {
+	s := New(&Config{}, fakeBE{}, "")
+	pair := wat.PairingConfig{Ver: 1, Caps: wat.CapFull}
+	p := entryPeer{entryAddress: entryAddress{ID: "north", Address: "203.0.113.1:443"}, Claim: pair.Line()}
+	e := &s.entries
+	e.config.Peers = []entryPeer{p}
+	e.cache[p.ID] = entryCache{online: true, full: time.Now()}
+	ch := s.hub.sub()
+	defer s.hub.unsub(ch)
+	var calls []string
+	e.clients[p.entryAddress] = &http.Client{Transport: entryTransport(func(cmd string) map[string]any {
+		calls = append(calls, cmd)
+		if len(calls) == 1 {
+			// Both requests arrive while the first live RPC is still pending.
+			s.refreshEntry(p, true)
+			s.refreshEntry(p, true)
+		}
+		if cmd == "entry.overview" {
+			return map[string]any{"snapshot": entrySnapshot{Latest: "updated"}}
+		}
+		return map[string]any{"tunnels": []liveRow{}}
+	})}
+	s.refreshEntry(p, false)
+	x := e.cache[p.ID]
+	if !slices.Equal(calls, []string{"entry.live", "entry.live", "entry.overview"}) || x.busy || x.wantFull || x.snapshot.Latest != "updated" {
+		t.Fatalf("expected one full follow-up, got %v, busy=%v pending=%v latest=%q", calls, x.busy, x.wantFull, x.snapshot.Latest)
 	}
 }

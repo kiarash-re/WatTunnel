@@ -1,5 +1,5 @@
 // Pictures drawn on a canvas: one loop for all of them, and the dot letters for the one big number or name of a page.
-import {RM,h,cv,hash,card,small,part,live,rateStr} from './ui.js';
+import {RM,h,cv,hash,card,small,part,live,onLeave,rateStr} from './ui.js';
 /* ---- one loop for all of them: 30 pictures a second, only for what is on screen, and none for what has settled ---- */
 const ON=new Set(),ALL=new Set();let raf=0;
 const eye=new IntersectionObserver(l=>l.forEach(e=>{const m=e.target.mx;m.vis=e.isIntersecting;if(m.vis)m.wake()}),{rootMargin:'60px'});
@@ -8,10 +8,10 @@ const tick=now=>{raf=0;{ON.forEach(m=>{if(now-m.at<(m.fast?0:30))return;m.at=now
     if(!m.vis||m.draw(now)===false)ON.delete(m)})}
   if(ON.size&&!raf)raf=requestAnimationFrame(tick)};
 /* mount(canvas, draw): draw(now) paints one picture and answers false once nothing moves any more */
-export function mount(c,draw){const m={c,draw,vis:true,at:0,fast:false,born:performance.now(),wake(){ON.add(m);if(!raf)raf=requestAnimationFrame(tick)}};c.mx=m;ALL.add(m);eye.observe(c);m.wake();return m}
+export function mount(c,draw){const m={c,draw,vis:true,at:0,fast:false,born:performance.now(),wake(){ON.add(m);if(!raf)raf=requestAnimationFrame(tick)}};c.mx=m;ALL.add(m);eye.observe(c);onLeave(()=>{ON.delete(m);ALL.delete(m);eye.unobserve(c)});m.wake();return m}
 /* ---- colours, read once per theme ---- */
 let RGB={};export const rgb=v=>RGB[v]=RGB[v]||(x=>/^#[\da-f]{3}$/i.test(x)?[...x.slice(1)].map(c=>parseInt(c+c,16)).join():/^#[\da-f]{6}/i.test(x)?[1,3,5].map(i=>parseInt(x.slice(i,i+2),16)).join():x||'160,160,170')(v.startsWith('var(')?cv(v.slice(4,-1)):v);
-new MutationObserver(()=>{RGB={};ALL.forEach(m=>{if(!m.c.isConnected)return ALL.delete(m);m.stale=true;m.wake()})}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+new MutationObserver(()=>{RGB={};ALL.forEach(m=>{if(!m.c.isConnected){ON.delete(m);ALL.delete(m);eye.unobserve(m.c);return}m.stale=true;m.wake()})}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 export const fit=(c,w,H)=>{const r=Math.min(2,devicePixelRatio||1);c.width=Math.round(w*r);c.height=Math.round(H*r);c.style.width=w+'px';c.style.height=H+'px';const x=c.getContext('2d');x.setTransform(r,0,0,r,0,0);return x};
 /* dots of one colour and strength are filled in one go, so a field of thousands stays cheap */
 const pen=()=>{const P=new Map();return{dot(x,y,r,col,a){if(a<.02)return;const k=col+'|'+Math.round(Math.min(1,a)*20)/20;let p=P.get(k);if(!p)P.set(k,p=new Path2D());p.moveTo(x+r,y);p.arc(x,y,r,0,6.284)},
@@ -38,28 +38,6 @@ export const board=s=>{const l=led({p:4,max:220});l.set(s,s);l.el.classList.add(
 
 // Overview route matrix
 import {S,entryID,fleetRows,cityOf,exitLabel,hereName,statusOf} from './store.js';
-function styles(){
-  if(document.getElementById('wt-matrix-css'))return;
-  const marker=h('style',{id:'wt-matrix-css'});
-  document.head.append(marker);
-  // The panel CSP permits same-origin sheets and blocks inline style text.
-  const sheet=marker.sheet||Array.from(document.styleSheets).find(s=>s.href&&new URL(s.href).origin===location.origin);
-  const css=`
-.wtm{overflow-x:auto;background:var(--s1)}
-.wtm table{width:100%;border-spacing:5px;font-size:13px;color:var(--txt)}
-.wtm th{max-width:12rem;overflow-wrap:anywhere;padding:6px;color:var(--dim)}
-.wtm tr>:first-child{position:sticky;left:0;background:var(--s1);text-align:left;min-width:5rem;z-index:1}
-.wtm td{min-width:9rem;background:var(--bg);border-radius:10px}
-.wtm button{width:100%;display:flex;align-items:center;justify-content:center;gap:7px;min-height:54px;padding:7px;border-radius:10px;border:1px solid var(--bd);background:var(--s2);color:var(--txt);font:inherit;cursor:pointer}
-.wtm button+button{margin-top:4px}
-.wtm button.empty-route{background:transparent;border-style:dashed;color:var(--dim);font-size:20px}
-.wtm button:hover,.wtm button:focus-visible{border-color:var(--violet);color:var(--violet)}
-.wtm i{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
-.wtm b{font-size:11px;padding:3px 5px;background:var(--bg);border-radius:5px}
-.wtm span{white-space:pre-line;font-variant-numeric:tabular-nums;font-size:12px}
-`
-  for(const rule of css.trim().split('\n'))sheet.insertRule(rule,sheet.cssRules.length)
-}
 
 // Fleet routes already combine aliases of the same exit and exclude management links.
 function columns(fleet){
@@ -83,7 +61,7 @@ function routeButton(e,t,fleet,read,openTunnel){
     const [state,label]=!fleet?statusOf(t):!e.online?['down','Unreachable']:
       !t.active?['down',t.enabled?'Down':'Stopped']:!r?['slow','Checking']:
       r.metrics&&!r.alive?['down','No link']:r.loss>=5?['slow','Lossy']:['up','Up'];
-    dot.style.color=state==='up'?'var(--green)':state==='down'||label==='Stopped'?'var(--red)':'var(--amber)';
+    dot.style.color=state==='up'?'var(--green)':state==='down'||label==='Stopped'?'var(--red)':'var(--orange)';
     button.title=t.name+' · '+label;
     button.setAttribute('aria-label',button.title);
     stats.textContent=(ok&&r.rtt?r.rtt.toFixed(0)+' ms':'–')+'\n↓ '+(ok?rateStr(r.down):'–')
@@ -99,7 +77,6 @@ export function routeMatrix(fleet,openTunnel,newTunnel){
   const key=[fleet,labels,exits.map(k=>[k.host,k.routes]),entries.map(e=>[e.id,e.label,e.online,
     e.tunnels?.map(t=>[t.name,t.carrier,t.peer,t.active,t.enabled])])];
   return part('route-matrix',key,()=>{
-    styles();
     const rows=entries.map(e=>{
       const tunnels=new Map((e.tunnels||[]).map(t=>[t.name,t]));
       let metrics;
@@ -107,9 +84,10 @@ export function routeMatrix(fleet,openTunnel,newTunnel){
       return h('tr',null,h('th',{scope:'row'},e.label),exits.map((k,i)=>{
         const route=k.routes.find(r=>r.entry===e.id),via=route?.host||k.host;
         const names=(route?.tunnels||[]).filter(n=>tunnels.has(n));
+        const addLabel='New tunnel · '+e.label+' → '+labels[i];
         return h('td',null,names.length?names.map(n=>routeButton(e,tunnels.get(n),fleet,
           ()=>fleet?e.online&&metrics.get(n):S.live[n],openTunnel)):
-          h('button.empty-route',{type:'button',title:'New tunnel · '+e.label+' → '+labels[i],
+          h('button.empty-route',{type:'button',title:addLabel,'aria-label':addLabel,
             onclick:()=>newTunnel({entry:e.id,via})},'+'))
       }))
     });

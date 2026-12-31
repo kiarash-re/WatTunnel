@@ -57,7 +57,7 @@ func Run(args []string) int {
 	}
 	switch cmd {
 	case "kharej", "iran", "cdn-tune", "auto-test", "auto-use", "tune-live", "bond-mode", "delete", "uninstall", "matrix", "auto-retest", "bond-retest", "bond-add-rev", "bond-del-rev", "auto-prune",
-		"pair-token", "add-kharej", "remove-kharej", "ipv6":
+		"pair-token", "add-kharej", "remove-kharej", "ipv6", "switch-carrier", "boost":
 		for _, a := range args {
 			if a == "--yes" {
 				NonInteractive = true
@@ -70,7 +70,7 @@ func Run(args []string) int {
 		NonInteractive = true
 	}
 	// unattended flags (bash 10201: ni_parse "${@:2}" || exit 1); auto-test takes --test and --pick from the panel's re-test
-	if cmd == "kharej" || cmd == "iran" || cmd == "add-kharej" || cmd == "auto-test" {
+	if cmd == "kharej" || cmd == "iran" || cmd == "add-kharej" || cmd == "auto-test" || cmd == "ipv6" {
 		if err := niParse(args[1:]); err != nil {
 			return 1
 		}
@@ -337,6 +337,14 @@ func runCommand(cmd string, args []string) int {
 			return 1
 		}
 		return dispatch("auto_use", posNI(args, 0), posNI(args, 1))
+	case "switch-carrier":
+		if !NeedTunnel(posNI(args, 0)) {
+			return 1
+		}
+		if !jobLock() {
+			return 1
+		}
+		return dispatch("switch_carrier", posNI(args, 0), posNI(args, 1))
 	case "move-ports":
 		if !NeedTunnel(posNI(args, 0)) || !NeedTunnel(posNI(args, 1)) {
 			return 1
@@ -471,10 +479,32 @@ func pos(args []string, i int) string { return posFrom(args, 1, i) }
 // ni_parse side fills; here the plain positional filter).
 func posNI(args []string, i int) string { return posFrom(args, 1, i) }
 
+// niValueFlags lists every --flag accepted by niParse that consumes the next
+// argument as its value (when not written as --flag=value).
+var niValueFlags = map[string]bool{
+	"--carrier": true, "--preset": true, "--name": true, "--listen": true,
+	"--path": true, "--addr": true, "--sni": true, "--cdn-domain": true,
+	"--ports": true, "--max-mbps": true, "--fake-sni": true, "--fake-mode": true,
+	"--fake-ttl": true, "--pool-rotate": true, "--pool-rotate-bytes": true,
+	"--test": true, "--carriers": true, "--use": true, "--token": true,
+	"--map": true, "--pick": true, "--sessions": true, "--conns": true,
+	"--mtu": true, "--policy": true, "--ech": true, "--dns-listen": true,
+	"--src-ip": true, "--udp-hop": true, "--governor": true,
+}
+
 func posFrom(args []string, start, i int) string {
+	if start >= len(args) {
+		return ""
+	}
 	n := 0
-	for _, a := range args[start:] {
+	for idx := start; idx < len(args); idx++ {
+		a := args[idx]
 		if strings.HasPrefix(a, "--") {
+			if !strings.Contains(a, "=") && niValueFlags[a] && idx+1 < len(args) {
+				if a != "--governor" || !strings.HasPrefix(args[idx+1], "--") {
+					idx++
+				}
+			}
 			continue
 		}
 		if n == i {

@@ -8,97 +8,6 @@ const ROLES=[
   {id:'both',label:'Both',color:'var(--dim)',tip:'Default — accepts user ports and tunnel traffic'}
 ];
 
-const RULES=[
-  'dialog.ipr-dlg{width:min(640px,calc(100vw - 24px));display:flex;flex-direction:column;gap:0;overflow:hidden}',
-  '.ipr-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}',
-  '.ipr-hd h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}',
-  '.ipr-srv{font-size:12.5px;font-weight:500;color:var(--mut);background:var(--well);border:1px solid var(--line);padding:2px 9px;border-radius:999px;line-height:1.5}',
-  '.ipr-sub{color:var(--mut);font-size:13.5px;line-height:1.45;margin:6px 0 14px}',
-  '.ipr-leg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px}',
-  '.ipr-li{display:flex;align-items:flex-start;gap:8px;padding:9px 11px;border-radius:13px;background:var(--well);border:1px solid var(--line);font-size:12px;line-height:1.35;color:var(--mut)}',
-  '.ipr-li b{display:block;color:var(--fg);font-weight:550;font-size:12.5px;margin-bottom:1px}',
-  '.ipr-li i{width:7px;height:7px;border-radius:50%;flex:none;margin-top:4px}',
-  '.ipr-li[data-r=user] i{background:var(--violet)}',
-  '.ipr-li[data-r=tunnel] i{background:var(--green)}',
-  '.ipr-li[data-r=both] i{background:var(--dim)}',
-  '.ipr-body{display:flex;flex-direction:column;gap:10px;min-height:84px;max-height:min(46dvh,380px);overflow-y:auto;padding:2px 2px 4px;scrollbar-gutter:stable}',
-  '.ipr-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border-radius:16px;background:var(--well);border:1px solid var(--line);transition:background .2s,border-color .22s}',
-  '.ipr-row[data-role=user]{background:color-mix(in srgb,var(--violet) 7%,var(--well));border-color:color-mix(in srgb,var(--violet) 34%,var(--line))}',
-  '.ipr-row[data-role=tunnel]{background:color-mix(in srgb,var(--green) 7%,var(--well));border-color:color-mix(in srgb,var(--green) 34%,var(--line))}',
-  '.ipr-meta{min-width:0;display:flex;flex-direction:column;gap:5px}',
-  '.ipr-ip{font-family:var(--mono);font-size:14px;font-weight:500;letter-spacing:-.01em;color:var(--fg);overflow-wrap:anywhere;user-select:all}',
-  '.ipr-tags{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
-  '.ipr-tag{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:7px;font-size:11.5px;line-height:1;background:var(--card);border:1px solid var(--line);color:var(--mut)}',
-  '.ipr-tag.ipr-if{font-family:var(--mono);font-size:11px}',
-  '.ipr-tag.ipr-fam{font-weight:550;letter-spacing:.01em}',
-  '.ipr-tag.ipr-fam[data-fam=ipv6]{color:var(--blue);border-color:color-mix(in srgb,var(--blue) 28%,var(--line))}',
-  '.ipr-tag.ipr-stale{color:var(--orangeT);background:var(--orangeB);border-color:transparent}',
-  '.ipr-seg{position:relative;display:inline-grid;grid-template-columns:repeat(3,minmax(66px,1fr));align-items:center;padding:3px;border-radius:999px;background:var(--card);border:1px solid var(--line);flex:none}',
-  '.ipr-thumb{position:absolute;left:0;top:3px;bottom:3px;border-radius:999px;background:var(--hover);box-shadow:inset 0 0 0 1px var(--line2);opacity:0;pointer-events:none;transition:transform .36s var(--spring),width .28s var(--ease),background .22s,box-shadow .22s}',
-  ':root[data-theme=light] .ipr-thumb{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.1),inset 0 0 0 1px var(--line2)}',
-  '.ipr-seg[data-role=user] .ipr-thumb{background:color-mix(in srgb,var(--violet) 20%,var(--card));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--violet) 46%,transparent)}',
-  '.ipr-seg[data-role=tunnel] .ipr-thumb{background:color-mix(in srgb,var(--green) 18%,var(--card));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--green) 46%,transparent)}',
-  ':root[data-theme=light] .ipr-seg[data-role=user] .ipr-thumb{background:color-mix(in srgb,var(--violet) 14%,#fff);box-shadow:0 1px 2px rgba(0,0,0,.06),inset 0 0 0 1px color-mix(in srgb,var(--violet) 42%,transparent)}',
-  ':root[data-theme=light] .ipr-seg[data-role=tunnel] .ipr-thumb{background:var(--greenB);box-shadow:0 1px 2px rgba(0,0,0,.06),inset 0 0 0 1px color-mix(in srgb,var(--green) 42%,transparent)}',
-  '.ipr-seg button{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:30px;padding:0 11px;border:0;border-radius:999px;background:none;color:var(--mut);font-size:12.5px;font-weight:500;white-space:nowrap;transition:color .18s}',
-  '.ipr-seg button:hover{color:var(--fg)}',
-  '.ipr-seg button:focus-visible{outline:2px solid var(--fg);outline-offset:-2px}',
-  '.ipr-seg button i{width:6px;height:6px;border-radius:50%;flex:none;opacity:.55;transition:opacity .18s,transform .24s var(--spring)}',
-  '.ipr-seg button[data-r=user] i{background:var(--violet)}',
-  '.ipr-seg button[data-r=tunnel] i{background:var(--green)}',
-  '.ipr-seg button[data-r=both] i{background:var(--dim)}',
-  '.ipr-seg button[aria-checked=true]{color:var(--fg)}',
-  '.ipr-seg button[aria-checked=true] i{opacity:1;transform:scale(1.15)}',
-  '.ipr-seg button[data-r=user][aria-checked=true]{color:var(--violet)}',
-  '.ipr-seg button[data-r=tunnel][aria-checked=true]{color:var(--greenT)}',
-  '.ipr-warn{margin-top:12px!important;padding:11px 14px!important;border-radius:14px!important;font-size:13px!important}',
-  '.ipr-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:13px;color:var(--mut)}',
-  '.ipr-stats{display:flex;align-items:center;gap:14px;flex-wrap:wrap}',
-  '.ipr-stat{display:inline-flex;align-items:center;gap:6px}',
-  '.ipr-stat i{width:7px;height:7px;border-radius:50%;flex:none}',
-  '.ipr-stat b{color:var(--fg);font-weight:550}',
-  '.ipr-stat small{color:var(--dim);font-size:12px}',
-  '.ipr-dlg .fx{align-items:center;margin-top:16px}',
-  '.ipr-dirty{margin-right:auto;font-size:12.5px;color:var(--mut)}',
-  '.ipr-empty{padding:24px 12px;text-align:center;color:var(--mut);font-size:13.5px}',
-  '.ipr-pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;font-size:12px;font-weight:500;line-height:1;white-space:nowrap;border:1px solid var(--line2);background:var(--well);color:var(--fg);transition:background .15s,border-color .15s,transform .2s var(--spring)}',
-  'button.ipr-pill:hover{background:var(--hover);border-color:var(--dim)}',
-  'button.ipr-pill:active{transform:scale(.97)}',
-  '.ipr-pill.u-only{background:color-mix(in srgb,var(--violet) 13%,var(--well));border-color:color-mix(in srgb,var(--violet) 34%,transparent);color:var(--violet)}',
-  '.ipr-pill.t-only{background:var(--greenB);border-color:color-mix(in srgb,var(--green) 34%,transparent);color:var(--greenT)}',
-  '.ipr-dots{display:inline-flex;align-items:center;gap:3px}',
-  '.ipr-dots i{width:6px;height:6px;border-radius:50%;display:block}',
-  '.ipr-dots i.u{background:var(--violet)}',
-  '.ipr-dots i.t{background:var(--green)}',
-  '@media(max-width:600px){.ipr-leg{grid-template-columns:1fr;gap:6px}.ipr-row{flex-direction:column;align-items:stretch;gap:10px}.ipr-seg{width:100%}}'
-];
-
-let cssInjected=false;
-function ensureCSS(){
-  if(cssInjected||typeof document==='undefined')return;
-  cssInjected=true;
-  if(document.querySelector?.('#wt-iproles-css'))return;
-  let applied=false;
-  try{
-    const sheet=[...(document.styleSheets||[])].find(s=>{
-      try{return s.href&&s.cssRules!=null}catch{return false}
-    });
-    if(sheet){
-      let count=0;
-      for(const r of RULES){
-        try{sheet.insertRule(r,sheet.cssRules.length);count++}catch{}
-      }
-      applied=count===RULES.length;
-    }
-  }catch{}
-  try{
-    const el=document.createElement('style');
-    el.id='wt-iproles-css';
-    if(!applied)el.textContent=RULES.join('\n');
-    (document.head||document.documentElement||document.body)?.append?.(el);
-  }catch{}
-}
-
 function roleCounts(roles){
   let user=0,tunnel=0;
   if(roles&&typeof roles==='object'){
@@ -121,7 +30,6 @@ export function ipRoleSummary(roles){
 export function ipRolePill(roles,onClick){
   const text=ipRoleSummary(roles);
   if(!text)return null;
-  ensureCSS();
   const {user,tunnel}=roleCounts(roles);
   const cls='ipr-pill'+(user&&!tunnel?'.u-only':!user&&tunnel?'.t-only':'');
   const dots=h('span.ipr-dots',{'aria-hidden':'true'},user&&h('i.u'),tunnel&&h('i.t'));
@@ -138,7 +46,6 @@ function sameDraft(a,b){
 }
 
 export function openIPRoles(entryId,serverLabel){
-  ensureCSS();
   const apiOpt=entryId!==undefined?{entry:entryId}:{};
   const body=h('div.ipr-body',null,h('div.sk',null,h('i'),h('i'),h('i')));
   const warn=h('div.note.warn.ipr-warn',{hidden:true,role:'alert'},
@@ -187,11 +94,13 @@ export function openIPRoles(entryId,serverLabel){
     stats.replaceChildren(
       h('span.ipr-stat',null,h('i',{css:{background:'var(--violet)'}}),h('b.n',null,String(userFacing)),' user-facing',detail&&h('small',null,detail)),
       h('span.ipr-stat',null,h('i',{css:{background:'var(--green)'}}),h('b.n',null,String(tunnelOnly)),' tunnel-only'));
-    warn.hidden=!(nicItems.length>0&&userFacing===0);
+    const noUserIP=nicItems.length>0&&userFacing===0;
+    warn.hidden=!noUserIP;
     const hasCustom=items.some(x=>(draft[x.ip]||'both')!=='both');
     resetBtn.hidden=!hasCustom;
     dirtyNote.hidden=sameDraft(initial,draft);
     foot.hidden=items.length===0;
+    saveBtn.disabled=!items.length||noUserIP;
   }
 
   function resetAll(){
@@ -226,26 +135,38 @@ export function openIPRoles(entryId,serverLabel){
       if(instant){void thumb.offsetWidth;thumb.style.transition=''}
     }
 
-    function pick(roleId){
-      draft[ip]=roleId;
+    function syncBtns(roleId){
       rowEl.dataset.role=roleId;
       group.dataset.role=roleId;
-      btns.forEach(b=>b.setAttribute('aria-checked',String(b.dataset.r===roleId)));
+      btns.forEach(b=>{
+        const on=b.dataset.r===roleId;
+        b.setAttribute('aria-checked',String(on));
+        b.tabIndex=on?0:-1;
+      });
+    }
+
+    function pick(roleId){
+      draft[ip]=roleId;
+      syncBtns(roleId);
       placeThumb(false);
       updateSummary();
     }
 
     ROLES.forEach((r,idx)=>{
+      const checked=(draft[ip]||'both')===r.id;
       const b=h('button',{
         type:'button',
         role:'radio',
+        tabindex:checked?'0':'-1',
         'data-r':r.id,
-        'aria-checked':String((draft[ip]||'both')===r.id),
+        'aria-checked':String(checked),
         onclick:()=>pick(r.id),
         onkeydown:e=>{
-          if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;
+          const prev=e.key==='ArrowLeft'||e.key==='ArrowUp';
+          const nextK=e.key==='ArrowRight'||e.key==='ArrowDown';
+          if(!prev&&!nextK)return;
           e.preventDefault();
-          const next=ROLES[(idx+(e.key==='ArrowRight'?1:-1)+ROLES.length)%ROLES.length];
+          const next=ROLES[(idx+(nextK?1:-1)+ROLES.length)%ROLES.length];
           pick(next.id);
           btns.find(x=>x.dataset.r===next.id)?.focus();
         }
@@ -258,10 +179,7 @@ export function openIPRoles(entryId,serverLabel){
     placers.push({
       place:instant=>placeThumb(instant),
       sync:()=>{
-        const cur=draft[ip]||'both';
-        rowEl.dataset.role=cur;
-        group.dataset.role=cur;
-        btns.forEach(b=>b.setAttribute('aria-checked',String(b.dataset.r===cur)));
+        syncBtns(draft[ip]||'both');
         placeThumb(false);
       }
     });
@@ -329,7 +247,7 @@ export function openIPRoles(entryId,serverLabel){
   }
 
   async function save(){
-    if(!loaded)return;
+    if(!loaded||saveBtn.disabled)return;
     const payload={};
     for(const x of items){
       const v=draft[x.ip]||'both';
@@ -339,7 +257,7 @@ export function openIPRoles(entryId,serverLabel){
     const r=await api('ip-roles',{method:'PUT',body:{roles:payload},...apiOpt}).catch(()=>null);
     if(!d.open)return;
     if(!r||!r.ok){
-      saveBtn.disabled=false;
+      updateSummary();
       toastErr((r&&r.j&&r.j.error)||'Could not save IP roles.');
       return;
     }

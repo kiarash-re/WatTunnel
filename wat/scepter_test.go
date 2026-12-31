@@ -735,6 +735,23 @@ func TestParsePairing(t *testing.T) {
 	}
 }
 
+func TestPairingTokenKey(t *testing.T) {
+	for _, size := range []int{16, 32, 40} {
+		key := bytes.Repeat([]byte{0xab}, size)
+		p, err := ParsePairingTokenField("pair", key)
+		if err != nil || p == nil {
+			t.Fatalf("pair with %d-byte key: %v", size, err)
+		}
+		want := sha256.Sum256(append([]byte("wat-pairing-key:"), key...))
+		if size == 32 {
+			copy(want[:], key)
+		}
+		if p.Key == [32]byte{} || p.Key != want {
+			t.Errorf("incorrect pairing key for %d-byte PSK", size)
+		}
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
@@ -3089,6 +3106,9 @@ func TestScepterReloadPairingDisarm(t *testing.T) {
 	}
 	state.ReloadPairing(nil) // instant revocation: the stream dies under the parked call
 	close(blk.gate)          // let the (already doomed) handler finish
+	if info := state.document()["pair"].(map[string]any); info["uuid"] != "" || info["caps_mask"] != uint32(0) {
+		t.Fatalf("revoked credential still in document: %v", info)
+	}
 	select {
 	case code := <-callDone:
 		if code != CodeInternal {

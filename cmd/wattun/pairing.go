@@ -149,6 +149,8 @@ func clientExtraProofs(claimsFile string, tokBoot *wat.PairingConfig) []*wat.Pai
 	return append(out, cs...)
 }
 
+var claimMu sync.Mutex
+
 // addClaim appends a claimed credential to the claims store (0600). One O_APPEND write per claim: since 4.0.0
 // every legacy unit of an Iran may claim on the same restart, and a read-merge-rewrite would drop a line
 // another unit wrote in between; readClaims dedupes.
@@ -156,6 +158,16 @@ func addClaim(path, line string) error {
 	np, err := wat.ParsePairingLine(line)
 	if err != nil {
 		return err
+	}
+	claimMu.Lock()
+	defer claimMu.Unlock()
+	for _, latest := range readClaims(path) {
+		if latest.UUID == np.UUID {
+			if *latest == *np {
+				return nil
+			}
+			break // rotated credential
+		}
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {

@@ -233,11 +233,10 @@ func vMbpsAdv(s string) bool {
 }
 
 func vBind(s string) bool {
-	h := strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
-	if h == "::" || ipOK(h) {
+	if _, ok := parseBindList(s); ok {
 		return true
 	}
-	Err("Enter an IPv4 or IPv6 address such as 0.0.0.0, :: (dual-stack) or 10.0.0.5.")
+	Err("Enter one or more comma-separated IPv4 or IPv6 addresses such as 0.0.0.0, :: (dual-stack), or 10.0.0.5,2001:db8::1.")
 	return false
 }
 

@@ -100,8 +100,8 @@ const fleet = { ...all, entries: [
   { host: 'offline', routes: [], online: false, version: '7.0.0' }
 ] };
 S.ov = fleet;
-assert.equal(latest(), '5.0.10');
-assert.deepEqual(behind(), ['Primary', 'North', '203.0.113.1']);
+assert.equal(fleetVersions().latest, '5.0.10');
+assert.deepEqual(fleetVersions().behind, ['Primary', 'North', '203.0.113.1']);
 assert.deepEqual(fleetVersions().manual, ['restricted']);
 assert.equal(fleetVersions({ ...fleet, exits: [{online:true, version:'5.1.0'}] }).latest, '5.1.0');
 S.ov = { ...single, latest: '5.0.1', host: { version: '5.0.0' } };
@@ -111,6 +111,17 @@ S.ov = { ...single, latest:'5.0.1', host:{version:'5.0.1'}, exit_labels:{[dial]:
   kharej:[{host:dial, online:true, version:'5.0.0'}] };
 assert.deepEqual(behind(), ['this server']);
 assert.ok(!localBehind());
+
+// UDP and TCP port stats match their own protocol without colliding on the same port number.
+const { portsOf } = await import('./store.js');
+S.ports = { same: [{ port: '443', down: 10, up: 1 }, { port: '443/udp', down: 20, up: 2 }, { port: '53', down: 30, up: 3 }] };
+const matched = portsOf({ name: 'same', ports: ['443', '443/udp', '53/udp'] });
+assert.equal(matched[0].u.port, '443');
+assert.equal(matched[0].u.down, 10);
+assert.equal(matched[1].u.port, '443/udp');
+assert.equal(matched[1].u.down, 20);
+assert.equal(matched[2].u.port, '53');
+assert.equal(matched[2].u.down, 30);
 const row = { name: 'same', alive: true, metrics: true, down: 15, up: 3, conns: 2 };
 const live = { '': [row], north: [{ ...row, down: 20 }], south: [{ ...row, down: 55 }] };
 assert.deepEqual(fleetTotals(all.entries, live), { down: 35, up: 6, conns: 4, count: 3, upCount: 2 });
@@ -219,7 +230,25 @@ assert.deepEqual(changes.pop(), [undefined, '', true, 15]);
 const refreshed = await import('./store.js?fleet');
 await refreshed.loadOverview();
 assert.strictEqual(refreshed.fleetScope, true);
+// Verify fleetScope vs Primary localBehind / behind / latest in multi-entry mode.
+const fleetPrimary = { ...fleet, label: 'Primary', latest: '5.0.9', host: { name: 'local', version: 'v5.0.8' },
+  kharej: [{ host: dial, online: true, version: '5.0.7' }] };
+overview = fleetPrimary;
+await refreshed.loadOverview();
+assert.strictEqual(refreshed.fleetScope, true);
+assert.equal(refreshed.latest(), '5.0.10');
+assert.deepEqual(refreshed.behind(), ['Primary', 'North', '203.0.113.1']);
+assert.strictEqual(refreshed.localBehind(), false);
+refreshed.switchEntry('');
+assert.strictEqual(refreshed.fleetScope, false);
+assert.strictEqual(refreshed.entryID, '');
+assert.equal(refreshed.latest(), '5.0.9');
+assert.strictEqual(refreshed.localBehind(), true);
+assert.deepEqual(refreshed.behind(), ['Primary', '203.0.113.1']);
 refreshed.switchEntry('north');
+assert.strictEqual(refreshed.fleetScope, false);
+assert.strictEqual(refreshed.localBehind(), false);
+assert.deepEqual(refreshed.behind(), []);
 overview = single;
 await refreshed.loadOverview();
 assert.strictEqual(refreshed.S.ov, single);
@@ -241,7 +270,7 @@ assert.equal(scoped.S.total.down, 15);
 // Load the real module graph (including the app's circular imports), and
 // build the views against the same lightweight document as the store.
 if (!globalThis.navigator) globalThis.navigator = {};
-globalThis.ResizeObserver = class { observe() {} };
+globalThis.ResizeObserver = class { observe() {} disconnect() {} };
 document.querySelector = el;
 globalThis.fetch = () => new Promise(() => {});
 const views = await import('./entries.js');
@@ -298,4 +327,16 @@ assert.ok(buttons.includes('North, online, 1 tunnel'));
 assert.ok(buttons.includes('South, unreachable, 1 tunnel'));
 hooks.jobs();
 assert.equal(scopes.length, 1, 'polling rebuilt an open switcher');
+// Verify cmdk, entries, and live exports.
+const cmdkMod = await import('./cmdk.js');
+assert.equal(typeof cmdkMod.openCmdk, 'function');
+assert.equal(typeof cmdkMod.closeCmdk, 'function');
+for (const fn of ['allServers', 'allOverview', 'entryBar', 'renameButton', 'entryActions', 'addEntry', 'checkFleet', 'updateFleet', 'addExitFleet', 'linkExistingExitTo'])
+  assert.equal(typeof views[fn], 'function', 'entries.js missing export ' + fn);
+const liveMod = await import('./live.js');
+assert.equal(typeof liveMod.clearBoot, 'function');
+liveMod.boots()[':same'] = { t0: Date.now(), verb: 'restart', fail: '' };
+const { stopStore } = await import('./store.js');
+stopStore();
+assert.deepEqual(Object.keys(liveMod.boots()), []);
 process.exit(0);

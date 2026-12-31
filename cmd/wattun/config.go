@@ -499,6 +499,9 @@ func sourceRoutes(sources []string, fallback, v4, v6 string, udp bool) []sourceR
 			if ip := net.ParseIP(bare); ip != nil {
 				return net.JoinHostPort(ip.String(), fallbackPort)
 			}
+			if !strings.Contains(ep, ":") {
+				return net.JoinHostPort(ep, fallbackPort)
+			}
 		}
 		return ep
 	}
@@ -521,7 +524,9 @@ func sourceRoutes(sources []string, fallback, v4, v6 string, udp bool) []sourceR
 					continue
 				}
 			} else {
-				ips, err := net.DefaultResolver.LookupIP(context.Background(), network, host)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ips, err := net.DefaultResolver.LookupIP(ctx, network, host)
+				cancel()
 				if err != nil || len(ips) == 0 {
 					continue
 				}

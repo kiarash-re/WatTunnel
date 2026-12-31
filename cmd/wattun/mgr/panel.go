@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
@@ -476,6 +477,7 @@ func panelMenu() {
 			items = append(items,
 				Item{Key: "u", Label: "Show address", Desc: "address, username, certificate, QR code"},
 				Item{Key: "e", Label: "Entry pairing token", Desc: "pair this entry server into another primary panel"},
+				Item{Key: "t", Label: "Telegram alerts", Desc: "configure or test Telegram bot notifications"},
 				Item{Key: "2", Label: "Two-factor", Desc: "set up 2FA with a QR code"},
 				Item{Key: "r", Label: "New password", Desc: "signs every browser out"},
 				Item{Key: "x", Label: "Turn 2FA off", Desc: "if the phone is lost"},
@@ -503,6 +505,10 @@ func panelMenu() {
 			panelShow(true)
 		case "e":
 			panelEntryToken(nil)
+		case "t":
+			panelTelegramMenu()
+			ClearScreen()
+			continue
 		case "2":
 			panel2FAEnroll()
 		case "r":
@@ -555,11 +561,14 @@ func panelEntryToken(args []string) bool {
 		Warn("The web panel service (" + panelUnit() + ") is currently stopped; start it with 'wattun panel on' before pairing.")
 	}
 	if addr == "" {
-		ip := PublicIPCached()
+		ip := publicIPNow()
+		if ip == "" {
+			ip = sysutil.PublicIPv6()
+		}
 		if ip == "" {
 			if addrs, err := net.InterfaceAddrs(); err == nil {
 				for _, a := range addrs {
-					if ipn, ok := a.(*net.IPNet); ok && ipn.IP.IsGlobalUnicast() && ipn.IP.To4() != nil {
+					if ipn, ok := a.(*net.IPNet); ok && ipn.IP.IsGlobalUnicast() && !ipn.IP.IsPrivate() && ipn.IP.To4() != nil {
 						ip = ipn.IP.String()
 						break
 					}
@@ -651,39 +660,50 @@ func panelTelegram(args []string) bool {
 	var setToken, setChat, setExit string
 	var hasToken, hasChat, hasExit, enableFlag, disableFlag, testFlag bool
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--token":
+		a := args[i]
+		switch {
+		case a == "--token":
 			if i+1 >= len(args) {
 				Err("--token requires a value")
 				return false
 			}
 			i++
 			setToken, hasToken = strings.TrimSpace(args[i]), true
-		case "--chat":
+		case strings.HasPrefix(a, "--token="):
+			setToken, hasToken = strings.TrimSpace(strings.TrimPrefix(a, "--token=")), true
+		case a == "--chat":
 			if i+1 >= len(args) {
 				Err("--chat requires a value")
 				return false
 			}
 			i++
 			setChat, hasChat = strings.TrimSpace(args[i]), true
-		case "--exit":
+		case strings.HasPrefix(a, "--chat="):
+			setChat, hasChat = strings.TrimSpace(strings.TrimPrefix(a, "--chat=")), true
+		case a == "--exit":
 			if i+1 >= len(args) {
 				Err("--exit requires a value (auto, direct, or paired exit host)")
 				return false
 			}
 			i++
 			setExit, hasExit = strings.TrimSpace(args[i]), true
-		case "--enable":
+		case strings.HasPrefix(a, "--exit="):
+			setExit, hasExit = strings.TrimSpace(strings.TrimPrefix(a, "--exit=")), true
+		case a == "--enable":
 			enableFlag = true
-		case "--disable":
+		case a == "--disable":
 			disableFlag = true
-		case "--test":
+		case a == "--test":
 			testFlag = true
 		default:
-			Err("Unknown option: " + args[i])
+			Err("Unknown option: " + a)
 			fmt.Fprintln(Stderr, "usage: wattun panel telegram [--token TOKEN] [--chat ID] [--exit HOST|auto|direct] [--enable|--disable] [--test]")
 			return false
 		}
+	}
+	if enableFlag && disableFlag {
+		Err("Cannot use --enable and --disable together.")
+		return false
 	}
 	changed := hasToken || hasChat || hasExit || enableFlag || disableFlag
 	if changed {
@@ -772,6 +792,84 @@ func panelTelegram(args []string) bool {
 		Ok("Telegram test message sent (" + via + ").")
 	}
 	return true
+}
+
+// panelTelegramMenu is Settings → Web panel → Telegram alerts.
+func panelTelegramMenu() {
+	sel := 0
+	for {
+		cfg, err := panel.LoadConfig(panelConf())
+		if err != nil {
+			Err("The web panel is not configured yet (" + err.Error() + "). Run `wattun panel on` first.")
+			Pause()
+			return
+		}
+		tokDesc := "not set"
+		if cfg.TGBotToken != "" {
+			tokDesc = wat.MaskTelegramToken(cfg.TGBotToken)
+		}
+		chatDesc := "not set"
+		if cfg.TGChatID != "" {
+			chatDesc = cfg.TGChatID
+		}
+		routeDesc := cfg.TGExit
+		if routeDesc == "" {
+			routeDesc = "auto (paired exit, then direct)"
+		}
+		toggleLabel, toggleKey := "Enable alerts", "e"
+		if cfg.TGEnabled {
+			toggleLabel, toggleKey = "Disable alerts", "d"
+		}
+		items := []Item{
+			{Key: "c", Label: "Configure bot & chat", Desc: "token: " + tokDesc + " · chat: " + chatDesc},
+			{Key: "r", Label: "Delivery route", Desc: routeDesc},
+			{Key: toggleKey, Label: toggleLabel, Desc: "toggle Telegram alert notifications"},
+			{Key: "t", Label: "Send test alert", Desc: "verify bot token, chat ID, and delivery route"},
+		}
+		head := func(w io.Writer) { Title(w, "Telegram alerts", onOff(cfg.TGEnabled)) }
+		i, k := Choose(head, items, &sel, []string{"⏎", "run", "esc", "back"}, 0)
+		if k == "esc" || k == "q" || k == "eof" || k == "0" {
+			return
+		}
+		if i < 0 {
+			continue
+		}
+		ClearScreen()
+		switch items[i].Key {
+		case "c":
+			tok := Ask("Telegram bot token (from @BotFather, Enter = keep current)", "")
+			chat := Ask("Telegram chat ID (number or @channel, Enter = keep current)", cfg.TGChatID)
+			var args []string
+			if tok != "" {
+				args = append(args, "--token", tok)
+			}
+			if chat != cfg.TGChatID {
+				args = append(args, "--chat", chat)
+			}
+			if len(args) > 0 {
+				panelTelegram(args)
+			} else {
+				Hint("No changes made.")
+			}
+		case "r":
+			cur := cfg.TGExit
+			if cur == "" {
+				cur = "auto"
+			}
+			route := Ask("Delivery route (auto, direct, or paired exit host)", cur)
+			if route != "" {
+				panelTelegram([]string{"--exit", route})
+			}
+		case "e":
+			panelTelegram([]string{"--enable"})
+		case "d":
+			panelTelegram([]string{"--disable"})
+		case "t":
+			panelTelegram([]string{"--test"})
+		}
+		Pause()
+		ClearScreen()
+	}
 }
 
 func sendTelegramCLI(cfg *panel.Config, text string) (string, error) {

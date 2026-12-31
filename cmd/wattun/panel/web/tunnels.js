@@ -1,14 +1,12 @@
 // Tunnels: cards that do everything, the page of one tunnel, and every action on a tunnel or its ports.
-import {h,sv,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,bytes,dur,when,ago,toast,modal,nowS,rate,rateVal,rateStr,speedStr,rateUnit,speedVal} from './ui.js';
+import {h,sv,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,bytes,dur,when,ago,toast,copy,modal,nowS,rate,rateVal,rateStr,speedStr,rateUnit,speedVal} from './ui.js';
 import {S,khOf,entryID,switchEntry,fleetRows,exitLabel,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs} from './store.js';
 import {liveCard,mini,ribbonOf,unit,bootView,wdOf} from './live.js';
 import {runSpeed,runTune,askTest,tool,jobsCard,tokenBox,useCarrier,lastResults} from './jobs.js';
-import {srcPoolPicker,bindIPPicker,ensureSrcPoolStyle} from './srcpool.js';
+import {srcPoolPicker,bindIPPicker} from './srcpool.js';
 import {newTunnel} from './wizard.js';
 import {carLabel} from './carriers.js';
 import {go,redraw} from './app.js';
-import {openCmdk} from './cmdk.js';
-void openCmdk;
 const P=n=>'tunnels/'+enc(n);
 export const pill=t=>{const [c,w]=statusOf(t);return pillOf(c,w)};
 export const carName=t=>(t.carrier||'–').replace(/\+/g,' + ')+(t.reverse?', reverse':'');
@@ -75,41 +73,6 @@ export const quota=(p,t)=>{const u=p.u,x=Math.min(100,u.quota_used/u.quota_limit
 function route(t){const v=h('em.n'),r=h('div.rt',null,h('span',null,iran(t)?hereName():placeOf(t)),h('div.pk',null,h('i'),h('i'),h('i'),v),h('span',null,iran(t)?placeOf(t):hereName()));live(()=>{const l=S.live[t.name]||{},s=statusOf(t);v.textContent=isUp(t)?(l.rtt?l.rtt.toFixed(0)+' ms':'up'):s[1].toLowerCase()});return r}
 /* ================= live 60s sparklines & quick filters ================= */
 const SPARK_N=60,sparkRing=new Map();
-const TUN_CSS_ID='wt-tun-ui-css';
-const TUN_CSS=`
-.wt-fbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:-4px 0 14px}
-.wt-fchips{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.wt-fchip{height:30px;padding:0 11px;border:1px solid var(--line2);border-radius:999px;background:var(--card);color:var(--mut);font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;gap:6px;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
-.wt-fchip:hover{background:var(--hover);color:var(--fg)}
-.wt-fchip[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
-.wt-fchip .wt-fc{font-size:11.5px;opacity:.72}
-.wt-fchip[aria-pressed=false].bad .wt-fc{color:var(--redT);opacity:1}
-.wt-fchip[aria-pressed=false].warn .wt-fc{color:var(--orangeT);opacity:1}
-.wt-fsearch{position:relative;display:flex;align-items:center;flex:0 1 250px;min-width:170px}
-.wt-fsearch .in{height:32px;border-radius:999px;background:var(--card);border:1px solid var(--line2);padding:0 28px 0 12px;font-size:13px}
-.wt-fsearch .in:focus{border-color:var(--dim)}
-.wt-fclr{position:absolute;right:5px;width:22px;height:22px;border:0;border-radius:50%;background:none;color:var(--dim);display:grid;place-items:center;padding:0}
-.wt-fclr:hover{background:var(--hover);color:var(--fg)}
-.wt-fclr .i{width:12px;height:12px}
-.wt-fempty{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 18px;margin-bottom:14px;font-size:13.5px;color:var(--mut)}
-.wt-sparkw{display:inline-flex;align-items:center;flex:none;width:64px;height:18px;vertical-align:middle}
-.wt-spark{display:block;width:64px;height:18px;overflow:visible}
-@media(max-width:860px){.wt-fsearch{flex:1 1 100%;min-width:0}}
-`;
-let tunSheetDone=false;
-function ensureTunStyle(){
-  if(typeof document==='undefined')return;
-  if(!document.getElementById?.(TUN_CSS_ID)){
-    const st=document.createElement('style');
-    st.id=TUN_CSS_ID;st.textContent=TUN_CSS;
-    const host=document.head||document.body;
-    if(host&&typeof host.append==='function')host.append(st);
-  }
-  if(!tunSheetDone&&typeof CSSStyleSheet==='function'&&'adoptedStyleSheets' in document){
-    tunSheetDone=true;
-    try{const sh=new CSSStyleSheet();sh.replaceSync(TUN_CSS);document.adoptedStyleSheets=[...document.adoptedStyleSheets,sh]}catch(e){}
-  }
-}
 function sparkEntry(eid,name){
   const k=(eid||'')+':'+name;
   let b=sparkRing.get(k);
@@ -152,7 +115,6 @@ function syncFleetSparks(){
   }
 }
 function miniSpark(eid,name){
-  ensureTunStyle();
   const W=64,H=18,padT=2,padB=2,plotH=H-padT-padB;
   const base=sv('line',{x1:'0',y1:String(H-1),x2:String(W),y2:String(H-1),stroke:'var(--line2)','stroke-width':'0.75',opacity:'0.65'});
   const area=sv('path',{fill:'var(--green)','fill-opacity':'0.14',stroke:'none',d:''});
@@ -234,7 +196,6 @@ function fleetMeta(e,t){
 }
 let curFilterApply=null;
 function filterBar(fleet){
-  ensureTunStyle();
   const counts={},btns={};
   const chipRow=h('div.wt-fchips',{role:'group','aria-label':'Quick filters',css:{display:'flex','align-items':'center',gap:'6px','flex-wrap':'wrap'}});
   for(const [k,label] of CHIPS){
@@ -305,8 +266,8 @@ function filterBar(fleet){
   requestAnimationFrame(apply);
   return h('div',null,h('div.wt-fbar',{css:{display:'flex','align-items':'center','justify-content':'space-between',gap:'10px','flex-wrap':'wrap',margin:'-4px 0 14px'}},chipRow,searchBox),emptyNote);
 }
-function tcard(t){const n=t.name,big=h('div.big.n'),up=h('span.n'),us=h('b.n'),lo=h('b.n'),td=h('b.n'),sp=miniSpark(entryID||'',n),ps=portsOf(t),q=ps.filter(p=>p.u&&p.u.quota_limit>0).slice(0,2),ok=isUp(t),open=()=>go('tunnels/'+n),st=statusOf(t),cls=S.busy[n]?'busy':st[0]==='down'?'down':st[0]==='off'?'off':'up';
-  live(()=>{const l=S.live[n]||{},alive=isUp(t)&&(!l.metrics||l.alive);odo(big,rateVal(l.down||0),rateVal(l.down||0)<9.95?2:1);up.textContent='↑ '+rateStr(l.up);sp.update(l.down||0,l.up||0,alive);us.textContent=ok?l.conns||0:'–';lo.textContent=ok?(l.loss||0).toFixed(1)+' %':'–';td.textContent=todayOf(n)?bytes(todayOf(n)):'–'});ps.sort((a,b)=>(blocked(b,t)?1:0)-(blocked(a,t)?1:0));
+function tcard(t){const n=t.name,big=h('div.big.n'),up=h('span.n'),us=h('b.n'),lo=h('b.n'),td=h('b.n'),sp=miniSpark(entryID||'',n),ps=portsOf(t),q=ps.filter(p=>p.u&&p.u.quota_limit>0).slice(0,2),open=()=>go('tunnels/'+n),st=statusOf(t),cls=S.busy[n]?'busy':st[0]==='down'?'down':st[0]==='off'?'off':'up';
+  live(()=>{const l=S.live[n]||{},alive=isUp(t)&&(!l.metrics||l.alive);odo(big,rateVal(l.down||0),rateVal(l.down||0)<9.95?2:1);up.textContent='↑ '+rateStr(l.up);sp.update(l.down||0,l.up||0,alive);us.textContent=alive?l.conns||0:'–';lo.textContent=alive?(l.loss||0).toFixed(1)+' %':'–';td.textContent=todayOf(n)?bytes(todayOf(n)):'–'});ps.sort((a,b)=>(blocked(b,t)?1:0)-(blocked(a,t)?1:0));
   return h('section.card.tcard.st-'+cls,{css:{'--c':colOf(n)},'data-tn':n,'data-n':tunnelHay(t,((khOf(t)||{}).host||'')+' '+placeOf(t))},h('div.tch',null,h('button.tn',{type:'button',onclick:open},n),h('span.cc',null,carName(t)),pill(t),ib('more','More for '+n,e=>tmenu(e.currentTarget,t,true))),route(t),
    h('div.tnum',null,h('div',null,big,h('div',{css:{display:'flex','align-items':'center',gap:'8px','flex-wrap':'wrap'}},up,sp.el)),h('div.st',null,h('div',null,h('span',null,'Conns'),us),h('div',null,h('span',null,'Loss'),lo),h('div',null,h('span',null,'Today'),td))),['down','off'].includes(statusOf(t)[0])&&(S.live[n]||!t.active)?noLink(t):mini(n,96),h('div.tcu',null,ribbonOf(n,{})),
    h('div.pcs',null,ps.slice(0,3).map(p=>chip(p,t)),ps.length>3&&tip(h('button.pc.m',{type:'button',onclick:open},'+'+(ps.length-3)),()=>tb('More ports',null,ps.slice(3,11).map(p=>({l:p.here+(p.exit!==p.here?' → '+p.exit:''),v:p.u?bytes(p.u.down+p.u.up):''})),ps.length>11?'and '+(ps.length-11)+' more':'')),h('button.pc.ad',{type:'button','aria-label':'Add a port to '+n,onclick:()=>addPort(t)},ico('plus'),'Port')),
@@ -389,9 +350,9 @@ function tunnelPage(t,tab){const n=t.name,bl=blockedOf(n),K=tkey(t),slow=Math.fl
     p('tools',[K],()=>card('c12','More tools',null,tiles(t)))),p('boot',1,()=>bootView(n))]}
 /* ---- ports ---- */
 function portsTable(t){const n=t.name,ir=iran(t),box=h('div'),tot=h('span.mut.n'),inp=h('input.in',{placeholder:ir?'443, 8443:443, 51820/udp':'443','aria-label':'New port',onkeydown:e=>{if(e.key==='Enter'){e.preventDefault();add()}}}),err=h('p.err',{role:'alert'});let all=false,key='';
-  const add=async()=>{err.textContent='';const out=[],used=ir?usedPorts():new Set();for(const x of norm(inp.value).split(/[\s,]+/).filter(Boolean)){const r=readPort(x,used);if(r.err){err.textContent=r.err;return}r.ports.forEach(p=>out.push(p))}if(!out.length){inp.focus();return}const r=await savePorts(n,[...(tun(n).ports||[]),...out],out.length>1?out.length+' ports are open':'Port '+out[0]+' is open');if(r)inp.value=''};
+  const add=async()=>{err.textContent='';const out=[],used=ir?usedPorts():new Set();for(const x of norm(inp.value).split(/[\s,]+/).filter(Boolean)){const r=readPort(x,used);if(r.err){err.textContent=r.err;return}r.ports.forEach(p=>out.push(p))}if(!out.length){inp.focus();return}const r=await savePorts(n,[...(tun(n)?.ports||[]),...out],out.length>1?out.length+' ports are open':'Port '+out[0]+' is open');if(r)inp.value=''};
   const draw=()=>{const cur=tun(n)||t,ps=portsOf(cur).map((p,i)=>({...p,i})),big=Math.max(1,...ps.map(p=>p.u?p.u.down+p.u.up:0));ps.sort((a,b)=>((b.u&&b.u.down+b.u.up)||0)-((a.u&&a.u.down+a.u.up)||0)||a.i-b.i);const L=all?ps:ps.slice(0,8);tot.textContent=ps.length+' open'+(todayOf(n)?', '+bytes(todayOf(n))+' today':'');
-    const k=JSON.stringify([all,ps.length,L.map(p=>[p.raw,p.u&&[p.u.quota_limit,p.u.rate_limit,p.u.exceeded],blocked(p,cur)])]);if(k!==key){key=k;box.replaceChildren(h('div.pt.hd',null,h('span',null,'Port'),h('span.hs',null,'Conns'),h('span.r',null,'Now'),h('span.r.o1',null,'Total'),h('span.hs',null,'Share and limits'),h('span')),...L.map(p=>{const c=h('span.n.hs'),r=h('span.r.n'),o=h('span.r.n.o1'),u=p.u,x=h('div.shl');const lim=u&&(u.quota_limit>0||u.rate_limit>0);const e=h('div.pt',null,tip(h('span.m.pn',null,h('b',null,p.here),p.exit!==p.here&&h('span.dim',null,' → '+p.exit),p.udp&&h('em',null,'udp'),blocked(p,cur)&&h('em.bad',null,'refused')),()=>portTip({...p,u:(S.ports[n]||[]).find(q=>q.port===p.here)||p.u},cur)),c,r,o,x,h('div.ra',null,ib('gauge','Limit port '+p.here,()=>limitPort(cur,p.here)),ib('more','More for port '+p.here,b=>menu(b.currentTarget,[['gauge','Speed limit or quota',()=>limitPort(cur,p.here)],u&&u.quota_limit>0&&['restart','Reset the quota',()=>resetQuota(cur,p.here)],ir&&['route','Move to another tunnel',()=>movePorts(cur)],['list','Edit all ports',()=>editPorts(cur)],null,['trash','Close this port',()=>removePort(cur,p),1]].filter(q=>q!==undefined)))));e.f=()=>{const v=portsOf(tun(n)||t).find(q=>q.raw===p.raw),w=v&&v.u;c.textContent=w?w.conns:'–';r.textContent=w?rateStr(w.rate_down):'–';o.textContent=w?bytes(w.down+w.up):'–';if(!x.childElementCount){x.append(h('div.trk',null,h('i')),h('span.dim.n'))}const qx=w&&w.quota_limit>0,pc=qx?w.quota_used/w.quota_limit*100:w?(w.down+w.up)/big*100:0;x.firstChild.className='trk'+(qx?pc>=90?' hot':'':' g');x.firstChild.firstChild.style.width=Math.min(100,pc)+'%';x.lastChild.textContent=[qx&&bytes(w.quota_used)+' of '+bytes(w.quota_limit),lim&&w&&w.rate_limit>0&&'max '+rateStr(w.rate_limit)].filter(Boolean).join(', ')};return e}),...(ps.length>8?[btn(all?'Show the busiest 8':'Show all '+ps.length+' ports','mt',()=>{all=!all;draw()})]:[]))}
+    const k=JSON.stringify([all,ps.length,L.map(p=>[p.raw,p.u&&[p.u.quota_limit,p.u.rate_limit,p.u.exceeded],blocked(p,cur)])]);if(k!==key){key=k;box.replaceChildren(h('div.pt.hd',null,h('span',null,'Port'),h('span.hs',null,'Conns'),h('span.r',null,'Now'),h('span.r.o1',null,'Total'),h('span.hs',null,'Share and limits'),h('span')),...L.map(p=>{const c=h('span.n.hs'),r=h('span.r.n'),o=h('span.r.n.o1'),u=p.u,x=h('div.shl');const lim=u&&(u.quota_limit>0||u.rate_limit>0);const e=h('div.pt',null,tip(h('span.m.pn',null,h('b',null,p.here),p.exit!==p.here&&h('span.dim',null,' → '+p.exit),p.udp&&h('em',null,'udp'),blocked(p,cur)&&h('em.bad',null,'refused')),()=>portTip({...p,u:(S.ports[n]||[]).find(q=>p.udp?(q.port===p.here+'/udp'||q.port===p.here):q.port===p.here)||p.u},cur)),c,r,o,x,h('div.ra',null,ib('gauge','Limit port '+p.here,()=>limitPort(cur,p.here)),ib('more','More for port '+p.here,b=>menu(b.currentTarget,[['gauge','Speed limit or quota',()=>limitPort(cur,p.here)],u&&u.quota_limit>0&&['restart','Reset the quota',()=>resetQuota(cur,p.here)],ir&&['route','Move to another tunnel',()=>movePorts(cur)],['list','Edit all ports',()=>editPorts(cur)],null,['trash','Close this port',()=>removePort(cur,p),1]].filter(q=>q!==undefined)))));e.f=()=>{const v=portsOf(tun(n)||t).find(q=>q.raw===p.raw),w=v&&v.u;c.textContent=w?w.conns:'–';r.textContent=w?rateStr(w.rate_down):'–';o.textContent=w?bytes(w.down+w.up):'–';if(!x.childElementCount){x.append(h('div.trk',null,h('i')),h('span.dim.n'))}const qx=w&&w.quota_limit>0,pc=qx?w.quota_used/w.quota_limit*100:w?(w.down+w.up)/big*100:0;x.firstChild.className='trk'+(qx?pc>=90?' hot':'':' g');x.firstChild.firstChild.style.width=Math.min(100,pc)+'%';x.lastChild.textContent=[qx&&bytes(w.quota_used)+' of '+bytes(w.quota_limit),lim&&w&&w.rate_limit>0&&'max '+rateStr(w.rate_limit)].filter(Boolean).join(', ')};return e}),...(ps.length>8?[btn(all?'Show the busiest 8':'Show all '+ps.length+' ports','mt',()=>{all=!all;draw()})]:[]))}
     box.querySelectorAll('.pt').forEach(e=>e.f&&e.f())};draw();const tick=()=>loadPorts(n,2500).then(x=>x&&!modal()&&draw());tick();const iv=setInterval(tick,3000);onLeave(()=>clearInterval(iv));
   return[h('div.ch',null,h('h2',null,'Ports'),tot),box,h('div.add',null,inp,btn('Add','',add,'plus')),err]}
 /* ---- the carriers ---- */
@@ -408,7 +369,6 @@ function pathHealth(p,i,mode){
   return{cls:'act',text:'#'+(i+1)+' Active'};
 }
 function linkCard(t){
-  ensureSrcPoolStyle();
   const n=t.name,poolList=poolIPsOf(t.src_pool),hasPool=poolList.length>1,box=h('div.lnkb');
   let multi=legs(t)>1||hasPool;
   const titleEl=h('span',null,hasPool&&legs(t)===1?'Outbound IP pool':multi?'Carriers together':'Carrier');
@@ -462,7 +422,7 @@ function linkCard(t){
 function kernRow(n){const v=h('span'),why=h('p.mut'),b=h('div.blk2',null,h('div.kv',null,h('span',null,'Linux forwarding'),v),why);live(()=>{const l=S.live[n]||{};b.hidden=!l.kf;v.textContent=l.kf||'';why.hidden=!l.kf_why;why.textContent=l.kf_why?l.kf_why[0].toUpperCase()+l.kf_why.slice(1)+'.':''});return b}
 /* ---- the log ---- */
 function logCard(n){const box=h('div.log',{tabindex:0,'aria-label':'Log of '+n});let warn=false,L=[];const draw=()=>{const at=box.scrollTop+box.clientHeight>=box.scrollHeight-12,l=warn?L.filter(x=>/warn|error|fail|refus|timeout|lost|down/i.test(x)):L;box.replaceChildren(...(l.length?l.map(x=>h('div'+(/warn|error|fail|refus|timeout|lost/i.test(x)?'.w':''),null,x)):[h('div.dim',null,warn?'No warnings in the last 200 lines.':'The log is empty.')]));if(at||!box.scrollTop)box.scrollTop=box.scrollHeight};
-  const load=()=>get(P(n)+'/logs?n=200').then(j=>{if(j&&!getSelection().toString()){L=j.lines||[];draw()}else if(!j)box.textContent='Could not read the log.'});load();const iv=setInterval(()=>!document.hidden&&load(),5000);onLeave(()=>clearInterval(iv));return card('logc',['Log',small('last 200 lines, follows')],h('div.lrt',null,seg([['all','All'],['w','Warnings']],'all',k=>{warn=k==='w';draw()},'Lines'),ib('copy','Copy the log',()=>navigator.clipboard.writeText(L.join('\n')).then(()=>toast('Copied'),()=>toastErr('The browser blocked the clipboard.')))),box)}
+  const load=()=>get(P(n)+'/logs?n=200').then(j=>{if(j&&!getSelection().toString()){L=j.lines||[];draw()}else if(!j)box.textContent='Could not read the log.'});load();const iv=setInterval(()=>!document.hidden&&load(),5000);onLeave(()=>clearInterval(iv));return card('logc',['Log',small('last 200 lines, follows')],h('div.lrt',null,seg([['all','All'],['w','Warnings']],'all',k=>{warn=k==='w';draw()},'Lines'),ib('copy','Copy the log',()=>copy(L.join('\n')))),box)}
 /* ================= settings of one tunnel ================= */
 export const edits={n:0};
 const labelOf=(o,v)=>{if(o.key==='max-mbps'&&v)return speedVal(+v)+' '+rateUnit();const c=o.choices.find(x=>x.value===v);return c?c.label:v+(o.custom&&o.custom.unit?' '+o.custom.unit:'')};
@@ -470,7 +430,7 @@ function checkCustom(c,v){if(c.ip)return /^\[?[0-9a-fA-F:.]+\]?$/.test(v)?'':'En
 const acIs=(now,v)=>{now=(now||'').toLowerCase();return v==='off'?/none|disabled/.test(now):now.includes(v)};
 const IP_KEYS=new Set(['src-ip','src-pool','src-pool-mode','peer-v4','peer-v6','bind']);
 const IP_LABELS={'src-ip':'Source IP','src-pool':'Outbound IP pool','src-pool-mode':'Pool strategy','peer-v4':'Exit IPv4','peer-v6':'Exit IPv6','bind':'User listen IPs'};
-function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hidden:true}),pend={};edits.n=0;onLeave(()=>{edits.n=0});
+function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hidden:true}),pend={};let offJob=null;edits.n=0;onLeave(()=>{edits.n=0;offJob?.();offJob=null});
   const load=async()=>{const [j,ipData]=await Promise.all([get(P(n)+'/settings'),get('local-ips')]);if(!j||!j.options)return wrap.replaceChildren(h('section.card.sc',null,h('p.mut',null,'Could not read the settings.')));for(const k in pend)delete pend[k];edits.n=0;bar.hidden=true;const O=j.options,secs=[],localIPs=Array.isArray(ipData?.ips)?ipData.ips:[];
     const optVal=k=>O.find(o=>o.key===k)?.value??'';
     const asCSV=v=>Array.isArray(v)?v.filter(Boolean).join(','):String(v||'');
@@ -481,7 +441,7 @@ function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hid
     const bindAllowsV6=curBind.length===0||curBind.some(ip=>ip.includes(':'));
     const v6=j.ipv6;if(v6){
       if(curPool.length<2){const sw=toggle('IPv6 between the servers',v6.link,async on=>{const srcChoice=pend['src-ip']||'';const r=await act(P(n)+'/ipv6',{body:{on,src_ip:on&&srcChoice.includes(':')?srcChoice:''},title:on?'Move '+n+' to IPv6?':'Move '+n+' back to IPv4?',confirm:!on?'Open connections drop for a few seconds.':v6.test?'Its carrier, '+carLabel(t.carrier)+', works on IPv4 only, so the other carriers are tested over IPv6 first and the best one is used. That takes a few minutes, and '+n+' keeps running.':'Open connections drop for a few seconds. If IPv6 does not connect, '+n+' goes back to IPv4 by itself.',ok:on?'Use IPv6':'Use IPv4'});
-          if(r&&r.job){const off=onJobs(()=>{const q=S.jobs.find(x=>x.id===r.job);if(q&&q.state!=='running'){off();if(wrap.isConnected&&!edits.n)load()}})}return false});sw.disabled=!!v6.why;
+          if(r&&r.job&&wrap.isConnected){offJob?.();const off=onJobs(()=>{const q=S.jobs.find(x=>x.id===r.job);if(q&&q.state!=='running'){off();if(offJob===off)offJob=null;if(wrap.isConnected&&!edits.n)load()}});offJob=off}return false});sw.disabled=!!v6.why;
         first.push(row('IPv6 between the servers',v6.why||v6.note||(v6.link?'On. '+n+' goes back to IPv4 by itself if IPv6 stops working.':'Connects this server to the exit server over IPv6.'),sw))}
       if(v6.users&&bindAllowsV6)first.push(row('IPv6 for your users',(curBind.length?'Listening on your selected IPv6 listen address.':'Always on. They can use this address too.')+(v6.warn?' '+v6.warn:''),h('span',{css:{'max-width':'21ch','overflow-wrap':'anywhere','text-align':'right'}},v6.users)))}
     secs.push(['General',first]);
@@ -499,13 +459,17 @@ function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hid
           src_ip:optVal('src-ip')||asCSV(j.src_ip)||asCSV(t.src_ip),
           src_pool:optVal('src-pool')||asCSV(j.src_pool)||asCSV(t.src_pool),
           src_pool_mode:optVal('src-pool-mode')||j.src_pool_mode||t.src_pool_mode||'',
-          peer_v4:optVal('peer-v4')||j.peer_v4||(kh?.host&&!kh.host.includes(':')?kh.host:'')||'',
-          peer_v6:optVal('peer-v6')||j.peer_v6||target||''
+          peer_v4:optVal('peer-v4')||j.peer_v4||'',
+          peer_v6:optVal('peer-v6')||j.peer_v6||''
         };
+        const defPeerV4=kh?.host&&!kh.host.includes(':')?kh.host:'';
+        const defPeerV6=target||'';
         const sp=srcPoolPicker({
           ips:localIPs,
           ipRoles:S.ov?.ip_roles,
           ...init,
+          peer_v4:init.peer_v4||defPeerV4,
+          peer_v6:init.peer_v6||defPeerV6,
           entry:entryID,
           target,
           test:!!(v6&&(v6.link||localIPs.some(x=>x.family==='ipv6'))),
@@ -525,7 +489,8 @@ function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hid
         ipRows.push(sp.el);
       }
       if(showBind){
-        const initBind=optVal('bind')||asCSV(j.bind)||asCSV(t.bind);
+        const normBind=v=>[...new Set(asCSV(v).split(/[\s,]+/).map(ip=>ip.trim().replace(/^\[(.*)\]$/,'$1')).filter(ip=>ip&&ip!=='0.0.0.0'&&ip!=='::'&&ip.toLowerCase()!=='auto'))].join(',');
+        const initBind=normBind(optVal('bind')||asCSV(j.bind)||asCSV(t.bind));
         const bp=bindIPPicker({
           ips:localIPs,
           ipRoles:S.ov?.ip_roles,

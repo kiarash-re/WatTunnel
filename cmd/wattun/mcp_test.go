@@ -583,3 +583,58 @@ func TestMCPServeContextCancellation(t *testing.T) {
 		t.Fatal("Serve hung on blocked stdin after context cancellation")
 	}
 }
+
+func TestMCPMaskTextCredentialsAndIPv6(t *testing.T) {
+	masked, raw := newMCPMasker(true), newMCPMasker(false)
+	for _, tc := range []struct{ input, want string }{
+		{"wate1:abc_DEF-123", "wate1:[REDACTED]"},
+		{"wat1:YWJjZA== watp1:1|u|YWI=", "wat1:[REDACTED] watp1:[REDACTED]"},
+		{"123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ_123", "[REDACTED]"},
+		{"/bot123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_123-/getMe", "/bot[REDACTED]/getMe"},
+		{"123456:short", "123456:short"},
+		{"2001:db8::", "2001:db8::xxxx"},
+		{"::1", "0:0::xxxx"},
+		{"::ffff:203.0.113.9", "203.0.x.x"},
+		{"fe80::1%eth0", "fe80:0::xxxx"},
+		{"[fe80::1%eth0]:443", "[fe80:0::xxxx]:443"},
+		{"12:34:56 [::]:80", "12:34:56 [0:0::xxxx]:80"},
+		{"2026-12-30T12:34:56Z", "2026-12-30T12:34:56Z"},
+	} {
+		if got := masked.MaskText(tc.input); got != tc.want {
+			t.Errorf("MaskText(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+		if got := raw.MaskText(tc.input); got != tc.input {
+			t.Errorf("unmasked %q changed to %q", tc.input, got)
+		}
+	}
+}
+
+func TestMCPMaskToolErrorsAndPorts(t *testing.T) {
+	fx := sampleMCPFixture()
+	fx.tunnels[0].Ports = []string{"192.0.2.77:8443", "[fe80::1%eth0]:443"}
+	fx.exits[0].Tunnels[0].Ports = "192.0.2.77:8443,[fe80::1%eth0]:443"
+	for _, masked := range []bool{true, false} {
+		resps, _ := runRPCBatch(t, fx, masked,
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}`,
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"exits"}}`,
+			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"logs","arguments":{"tunnel":"192.0.2.77 wate1:private"}}}`,
+		)
+		if len(resps) != 3 {
+			t.Fatalf("got %d responses, want 3", len(resps))
+		}
+		v4, v6, entry := "192.0.2.77", "fe80::1%eth0", "wate1:private"
+		if masked {
+			v4, v6, entry = "192.0.x.x", "fe80:0::xxxx", "wate1:[REDACTED]"
+		}
+		for i, r := range resps[:2] {
+			txt, isErr := extractToolText(t, r)
+			if isErr || !strings.Contains(txt, v4+":8443") || !strings.Contains(txt, "["+v6+"]:443") {
+				t.Errorf("masked=%v response %d unexpected ports: %s", masked, i, txt)
+			}
+		}
+		txt, isErr := extractToolText(t, resps[2])
+		if !isErr || txt != "tunnel not found: "+v4+" "+entry {
+			t.Errorf("masked=%v unexpected tool error: %q, isError=%v", masked, txt, isErr)
+		}
+	}
+}

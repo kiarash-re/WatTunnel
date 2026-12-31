@@ -2,7 +2,6 @@ package panel
 
 import (
 	"fmt"
-	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 	"maps"
 	"net"
 	"net/http"
@@ -47,7 +46,7 @@ func (s *Server) ipRoles() map[string]string {
 }
 
 func (s *Server) apiIPRoles(c *call) {
-	c.ok(map[string]any{"ips": sysutil.LocalNICIPs(), "roles": s.ipRoles()})
+	c.ok(map[string]any{"ips": s.be.LocalIPs(), "roles": s.ipRoles()})
 }
 
 func (s *Server) apiIPRolesSet(c *call) {
@@ -83,7 +82,7 @@ func (s *Server) defaultBind() string {
 	for _, role := range roles {
 		if role == "tunnel" {
 			var users []string
-			for _, nic := range sysutil.LocalNICIPs() {
+			for _, nic := range s.be.LocalIPs() {
 				if roles[nic.IP] != "tunnel" {
 					users = append(users, nic.IP)
 				}

@@ -697,12 +697,13 @@ func boostInstallBBRv3(yes bool) int {
 		KV(11, "keyring", xanmodKeyringPath),
 		KV(11, "sysctl", boostSysctl()+" (fq, bbr, 64 MiB buffers)"))
 
+	autoConfirm := yes || NonInteractive
 	switch pf.SecureBoot {
 	case sbEnabled:
 		fmt.Fprintln(Stdout)
 		Warn("EFI Secure Boot is ENABLED on this host.")
 		Warn("XanMod kernels are unsigned for Secure Boot — this server may fail to boot unless Secure Boot is disabled in UEFI/BIOS or a MOK key is enrolled.")
-		if NonInteractive {
+		if autoConfirm {
 			Err("Refusing to install unsigned XanMod kernel while Secure Boot is enabled in non-interactive mode.")
 			return 1
 		}
@@ -714,7 +715,7 @@ func boostInstallBBRv3(yes bool) int {
 		fmt.Fprintln(Stdout)
 		Warn("EFI firmware detected, but Secure Boot state could not be determined.")
 		Warn("XanMod kernels are unsigned for Secure Boot — if Secure Boot is enabled, this server may fail to boot unless it is disabled in UEFI/BIOS or a MOK key is enrolled.")
-		if NonInteractive {
+		if autoConfirm {
 			Err("Refusing to install unsigned XanMod kernel while EFI Secure Boot state is unknown in non-interactive mode.")
 			return 1
 		}
@@ -724,7 +725,7 @@ func boostInstallBBRv3(yes bool) int {
 		}
 	}
 
-	if !yes && !NonInteractive {
+	if !autoConfirm {
 		fmt.Fprintln(Stdout)
 		if !Confirm("Install "+pf.Package+" and apply WatTunnel sysctl tuning? (requires reboot)", true) {
 			Warn("Cancelled.")
@@ -747,7 +748,7 @@ func boostInstallBBRv3(yes bool) int {
 	Ok("Installed " + pf.Package + " and preserved " + boostSysctl() + ".")
 	Hint("A reboot is required to boot into the XanMod LTS kernel and activate BBRv3.")
 
-	if NonInteractive {
+	if autoConfirm {
 		Hint("Non-interactive mode: skipping automatic reboot. Run 'reboot' when ready.")
 		return 0
 	}
@@ -828,12 +829,20 @@ func installXanmodRepoAndKernel(pkg, codename string) error {
 	var oldKey []byte
 	hadOldKey := bEnv.fileExists(xanmodKeyringPath)
 	if hadOldKey {
-		oldKey, _ = bEnv.readFile(xanmodKeyringPath)
+		var err error
+		oldKey, err = bEnv.readFile(xanmodKeyringPath)
+		if err != nil {
+			return fmt.Errorf("backing up existing keyring %s: %w", xanmodKeyringPath, err)
+		}
 	}
 	var oldRepo []byte
 	hadOldRepo := bEnv.fileExists(xanmodRepoListPath)
 	if hadOldRepo {
-		oldRepo, _ = bEnv.readFile(xanmodRepoListPath)
+		var err error
+		oldRepo, err = bEnv.readFile(xanmodRepoListPath)
+		if err != nil {
+			return fmt.Errorf("backing up existing repo list %s: %w", xanmodRepoListPath, err)
+		}
 	}
 
 	rollback := func() {

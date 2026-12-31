@@ -627,8 +627,27 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	if !opts.daemonMode && nTun > 1 && hp.TotalRAMMB > 0 && (*memBudget <= 0 || os.Getenv("GOMEMLIMIT") == "") {
 		logf("%d tunnel configs in %s: memory defaults split %d ways (limit %d MB, mem-budget %d MB unless set)", nTun, filepath.Dir(*cfgPath), nTun, memLim>>20, memBud>>20)
 	}
-	autoConns := *conns <= 0
-	if autoConns {
+	if err := validateSrcPoolMode(*srcPoolMode); err != nil {
+		return err
+	}
+	sources, poolErr := parseSrcPool(*srcPool)
+	if poolErr != nil {
+		return poolErr
+	}
+	sourceBond := len(sources) >= 2 && !server && !anyRev && len(names) == 1 && (bases[0] == "udp" || poolCarriers[bases[0]])
+	if sourceBond && *nSess > 1 {
+		logf("note: source bonding uses 1 session; ignoring sessions=%d", *nSess)
+		*nSess = 1
+	}
+	if *nSess <= 0 {
+		// only the carriers the -sessions clone loop below supports; ptcp and spray got 2+ here and exited (4.0.6)
+		if !sourceBond && !server && !*reverse && len(names) == 1 && (poolCarriers[bases[0]] || kernTunCarrier[bases[0]] || bases[0] == "udp") {
+			*nSess = hp.DefaultSessions
+		} else {
+			*nSess = 1
+		}
+	}
+	if *conns <= 0 {
 		*conns = hp.DefaultPoolConns
 		nPool := 0
 		for _, b := range bases {
@@ -636,7 +655,11 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				nPool++
 			}
 		}
-		if nPool > 1 {
+		if sourceBond {
+			*conns = max(1, hp.DefaultPoolConns/len(sources))
+		} else if *nSess > 1 {
+			*conns = hp.ConnsFor(*nSess)
+		} else if nPool > 1 {
 			// Split the host's auto connection budget across bonded pool carriers instead of multiplying
 			// DefaultPoolConns by nPool (e.g. 24 x 3 = 72 conns on a 2-CPU box, or 24 x 7 = 168 dial loops
 			// on auto-reverse Kharej; field profile 4.6.6). Explicit -conns always overrides.
@@ -647,25 +670,6 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			*conns = min(hp.DefaultPoolConns, max(floor, hp.DefaultPoolConns/nPool))
 		}
 	}
-	if err := validateSrcPoolMode(*srcPoolMode); err != nil {
-		return err
-	}
-	sources, poolErr := parseSrcPool(*srcPool)
-	if poolErr != nil {
-		return poolErr
-	}
-	sourceBond := len(sources) >= 2 && !server && !anyRev && len(names) == 1 && (bases[0] == "udp" || poolCarriers[bases[0]])
-	if *nSess <= 0 {
-		// only the carriers the -sessions clone loop below supports; ptcp and spray got 2+ here and exited (4.0.6)
-		if !sourceBond && !server && !*reverse && len(names) == 1 && (poolCarriers[bases[0]] || kernTunCarrier[bases[0]] || bases[0] == "udp") {
-			*nSess = hp.DefaultSessions
-		} else {
-			*nSess = 1
-		}
-	}
-	if autoConns && *nSess > 1 { // every session has its own pool, and the server counts them all against one address
-		*conns = hp.ConnsFor(*nSess)
-	}
 	if *reverse && !anyPool && !seen["icmp"] && !seen["udp"] {
 		return tunnelExitError{code: 2, msg: fmt.Sprintf("-reverse needs icmp, udp or a connection-pool carrier (tcp|tls|ws|wss|h2|h2c|grpc), not %q", *carrier)}
 	}
@@ -673,10 +677,6 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		switch {
 		case *nSess < 1 || *nSess > maxSessions:
 			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions must be 1..%d, got %d", maxSessions, *nSess)}
-		case sourceBond:
-			// Auto-tune writes `sessions: 2/4` into single-carrier YAML; clamp to 1 instead of crash-looping when src-pool is enabled.
-			logf("note: source bonding uses 1 session; ignoring sessions=%d", *nSess)
-			*nSess = 1
 		case len(names) > 1 || rawIPCarrier[names[0]] || shapedUDPCarrier[names[0]]:
 			return tunnelExitError{code: 2, msg: fmt.Sprintf("-sessions > 1 works with one udp|tcp|tls|ws|wss|h2|h2c|grpc|gre-tcp|ipip-tcp carrier, not %q", *carrier)}
 		case anyRev:
@@ -848,6 +848,11 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 		carrier, rev := revLeg(leg) // a -rev leg is its pool carrier with the dial direction swapped (4.1.2)
 		rev = rev || *reverse
+		normalized, ok := sysutil.NormalizeSrcIP(src)
+		if !ok {
+			return nil, nil, fmt.Errorf("%s carrier: invalid -src-ip %q", carrier, src)
+		}
+		src = normalized
 		if route.src == "" && !server && !rev {
 			v4Only := rawIPCarrier[carrier] || kernTunCarrier[carrier] || hopCarrier[carrier]
 			if adj := matchSourceForCarrier(src, sources, peer, v4Only); adj != src {
@@ -857,13 +862,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				src = adj
 			}
 		}
-		var srcNetIP net.IP
-		if src != "" {
-			srcNetIP = net.ParseIP(src)
-			if srcNetIP == nil {
-				return nil, nil, fmt.Errorf("%s carrier: invalid -src-ip %q", carrier, src)
-			}
-		}
+		srcNetIP := net.ParseIP(src)
 		if (rawIPCarrier[carrier] || kernTunCarrier[carrier] || carrier == "udp" || shapedUDPCarrier[carrier]) && strings.Contains(peer, ",") {
 			return nil, nil, fmt.Errorf("%s carrier: -peer takes exactly one address, got %q (several comma separated addresses work with tcp|tls|ws|wss|h2|h2c|grpc)", carrier, peer)
 		}
@@ -1214,6 +1213,18 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 		return
 	}
+	// Keep only carriers that haven't been handed to a session or server.
+	// Some raw carriers implement both interfaces and must be closed just once.
+	var pios []wat.PacketIO
+	var raws []wat.RawIO
+	defer func() {
+		for _, p := range pios {
+			p.Close()
+		}
+		for _, r := range raws {
+			r.Close()
+		}
+	}()
 	var pio wat.PacketIO
 	var raw wat.RawIO
 	var tm wat.PathTimings
@@ -1229,7 +1240,6 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		if !explicit["path-probe-max"] && !cfgKeys["path-probe-max"] {
 			tm.ProbeMax = 5 * time.Minute
 		}
-		var kids []wat.PacketIO
 		var labels []string
 		for _, route := range sourceRoutes(sources, pick(peerBy, *peer, leg), *peerV4, *peerV6, leg == "udp") {
 			child, _, err := build(leg, route)
@@ -1237,13 +1247,13 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				logf("skipping %s@%s: %v", leg, route.src, err)
 				continue
 			}
-			kids = append(kids, child)
+			pios = append(pios, child)
 			labels = append(labels, leg+"@"+route.src)
 		}
-		if len(kids) == 0 {
+		if len(pios) == 0 {
 			return errors.New("-src-pool: no usable source with a matching peer")
 		}
-		bond, err := wat.NewBondIO(kids, wat.BondOptions{Names: labels, Timings: tm, Mode: *srcPoolMode})
+		bond, err := wat.NewBondIO(pios, wat.BondOptions{Names: labels, Timings: tm, Mode: *srcPoolMode})
 		if err != nil {
 			return err
 		}
@@ -1256,15 +1266,17 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			return berr
 		}
 	} else { // bonded: one session over all of them
-		var kids []wat.PacketIO
-		var raws []wat.RawIO
 		var lanesPer []int
 		for _, n := range bases { // bases: build() switches on the carrier name; the suffixed names slice is the leg label
 			p, r, berr := build(n, sourceRoute{})
 			if berr != nil {
 				return berr
 			}
-			kids, raws = append(kids, p), append(raws, r)
+			if server {
+				raws = append(raws, r)
+			} else {
+				pios = append(pios, p)
+			}
 			lanesPer = append(lanesPer, 1)
 			if n == "icmp" {
 				lanesPer[len(lanesPer)-1] = *lanes
@@ -1273,9 +1285,15 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		var err error
 		if server {
 			raw = wat.NewMultiRaw(names, raws)
-		} else if pio, err = wat.NewBondIO(kids, wat.BondOptions{Names: names, Lanes: lanesPer, Timings: tm, Mode: *bondMode}); err != nil {
+		} else if pio, err = wat.NewBondIO(pios, wat.BondOptions{Names: names, Lanes: lanesPer, Timings: tm, Mode: *bondMode}); err != nil {
 			return err
 		}
+	}
+	// A completed bond closes all its children.
+	if server {
+		raws = []wat.RawIO{raw}
+	} else {
+		pios = []wat.PacketIO{pio}
 	}
 	// M1/M15 (3.3.0): an explicit -mtu may not exceed the carrier's own payload ceiling (a shaped carrier adds its header
 	// inside the 1400 B datagram; NewSession clamps too, for the server's admitted sessions). A profile without a ceiling
@@ -1344,6 +1362,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			log.SetOutput(io.MultiWriter(os.Stderr, unitLogs))
 		}
 	}
+	// A daemon retry shares its parent context with earlier failed attempts.
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
 	var kfCall func(string, map[string]any) (map[string]any, int, error) // kernel-forward's way to the exit server
 	var tun *tunnel
 	var srv *wat.Server
@@ -1353,12 +1374,13 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			logf("-sessions is a client option, ignored on the server")
 		}
 		if totalsPath != "" { // needs -config, like the other state files: <config>.pn
-			keepPNFloor(ctx, strings.TrimSuffix(totalsPath, ".totals.json")+".pn", logf)
+			keepPNFloor(runCtx, strings.TrimSuffix(totalsPath, ".totals.json")+".pn", logf)
 		}
 		cfg.MaxSessions = *maxSess // before NewServer: its receive loop starts at once
 		srv = wat.NewServer(cfg, raw)
+		raws = nil
+		defer srv.Close()
 	} else {
-		pios := []wat.PacketIO{pio}
 		for k := 1; k < *nSess; k++ { // -sessions: more independent carriers to the same peer(s)
 			var p wat.PacketIO
 			var err error
@@ -1370,19 +1392,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					p = pc
 				}
 			case *wat.UDPClient:
-				var uc *wat.UDPClient
-				udpPeer := pick(peerBy, *peer, "udp")
-				if src := pick(srcIPBy, *srcIP, "udp"); src != "" {
-					uc, err = wat.NewUDPClientAddr(udpPeer, &net.UDPAddr{IP: net.ParseIP(src)})
-				} else {
-					uc, err = wat.NewUDPClient(udpPeer)
-				}
-				if err == nil {
-					uc.SetDNS(*udpDNS)
-					uc.SetDNSEdns(*udpDNSEdns)
-					uc.SetHop(*udpHop)
-					p = uc
-				}
+				p, _, err = build("udp", sourceRoute{})
 			default:
 				err = fmt.Errorf("-sessions > 1 is not supported on this carrier")
 			}
@@ -1392,14 +1402,19 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			pios = append(pios, p)
 		}
 		var list []*wat.Session
-		for _, p := range pios {
-			s, err := wat.NewSession(cfg, p)
+		for len(pios) > 0 {
+			s, err := wat.NewSession(cfg, pios[0])
 			if err != nil {
+				for _, started := range list {
+					started.Close()
+				}
 				return err
 			}
+			pios = pios[1:] // the session now owns this carrier
 			list = append(list, s)
 		}
 		tun = newTunnel(list)
+		defer tun.Close()
 		tunRef.Store(tun) // -ech ladder's DoH hook (2.9.0)
 		// 4.6.3: on a client (entry server), a stale /etc/wattun/.pairing from another exit server must not hide
 		// this tunnel's own token bootstrap; also pass the token-derived credential as an extra proof.
@@ -1411,7 +1426,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			return tunnelExitError{code: runScepterCall(tun, *scepterCall, *scepterArgs, claimsPath(*cfgPath), tokBoot)}
 		}
 		if cfg.Pairing != nil {
-			hub, scepterSock := startScepterClientCtx(ctx, tun, *cfgPath, tokBoot, logf)
+			hub, scepterSock := startScepterClientCtx(runCtx, tun, *cfgPath, tokBoot, logf)
 			kfCall = hubCall(hub)
 			if scepterSock != nil {
 				defer scepterSock.Close()
@@ -1427,7 +1442,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				if host == "" {
 					logf("scepter latch: latch-port %d set but the tunnel has no peer address; automatic revival off", *latchPort)
 				} else {
-					startLatchReviveCtx(ctx, &latchRevive{
+					startLatchReviveCtx(runCtx, &latchRevive{
 						alive: tun.alive, pair: cfg.Pairing, cc: cc,
 						claims: func() []*wat.PairingConfig { return clientExtraProofs(claimsPath(*cfgPath), tokBoot) },
 						addr:   net.JoinHostPort(host, strconv.Itoa(*latchPort)),
@@ -1512,7 +1527,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			defer tk.Stop()
 			for {
 				select {
-				case <-ctx.Done():
+				case <-runCtx.Done():
 					return
 				case <-tk.C:
 					st := stats()
@@ -1540,7 +1555,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		reg.applyLimits(fileCfg.Limits)
 		reg.rollPeriods(time.Now())
 	}
-	go reg.runCtx(ctx, stateEvery)
+	go reg.runCtx(runCtx, stateEvery)
 	logf("wattun %s up (ident base %d, lanes %d, max %.0f MB/s; host: %d CPU, %d MB RAM, %s tier, conns %d, sessions %d)",
 		*mode, wat.IdentBase(k), *lanes, *maxMB, hp.NumCPU, hp.TotalRAMMB, hp.Tier, *conns, *nSess)
 	if tun != nil && len(tun.list) > 1 {
@@ -1751,7 +1766,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		defer tk.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-runCtx.Done():
 				return
 			case <-tk.C:
 			}
@@ -1790,7 +1805,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	}()
 
 	if server {
-		al := newAllow(ctx, *allowList, *allowFile, logf)
+		al := newAllow(runCtx, *allowList, *allowFile, logf)
 		if fileCfg != nil && fileCfg.PortsSet { // the config's ports replace -allow-file / -allow-ports
 			al.setConfigPorts(fileCfg.tcpPorts(), fileCfg.udpPorts())
 		}
@@ -1819,7 +1834,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					logf("config: max-mbps updated to %.2f MB/s (hot-reloaded)", mb)
 				}}
 			w.start(fileCfg)
-			go w.runCtx(ctx)
+			go w.runCtx(runCtx)
 		}
 		// Scepter server side (3.5.0): arm the management state for the attached pairing (stored .pairing
 		// file, config-key watp1: line, or token-derived — scepterAttach). The unit source exposes
@@ -1876,7 +1891,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				// latch listener here only adds an open port
 				logf("scepter latch: latch-port %d ignored on a reverse tunnel (the exit server's own re-dial revives it)", *latchPort)
 			} else if *latchPort > 0 {
-				mon = startLatchCtx(ctx, &latchMonitor{pair: cfg.Pairing, scepter: scepter, alive: alive, port: *latchPort,
+				mon = startLatchCtx(runCtx, &latchMonitor{pair: cfg.Pairing, scepter: scepter, alive: alive, port: *latchPort,
 					lo: *allowLo, hi: *allowHi, al: al, reg: reg, dnsUp: localDNSUpstream, cc: cc, base: cfg, logf: logf}, localLatchNow)
 				logf("scepter latch: watching port %d (arms %s after every unit of the pairing goes inactive)", *latchPort, latchArmAfter)
 			}
@@ -1888,21 +1903,21 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			// latch follows the credential: revoke stands it down permanently, a rotation re-arms from the
 			// new key.
 			if pairingFromFile {
-				startPairingPollerCtx(ctx, &pairingPoller{path: pairPath, scepter: scepter, latch: mon, logf: logf,
+				startPairingPollerCtx(runCtx, &pairingPoller{path: pairPath, scepter: scepter, latch: mon, logf: logf,
 					interval: pairingPollInterval, seedMt: pairSeedMt, seedSz: pairSeedSz, seeded: pairSeeded})
 			} else if pairingOrigin == scepterFromToken {
 				// Handoff 4 R2: the token bootstrap is claimable — the first Iran that proves it gets a fresh
 				// credential, stored as .pairing; from then on the token alone opens nothing.
 				claim := func(p *wat.PairingConfig) error { return storePairingClaim(pairPath, p) }
 				scepter.SetClaimer(claim)
-				startPairingPollerCtx(ctx, &pairingPoller{path: pairPath, scepter: scepter, latch: mon, logf: logf,
+				startPairingPollerCtx(runCtx, &pairingPoller{path: pairPath, scepter: scepter, latch: mon, logf: logf,
 					interval: pairingPollInterval, derived: pairing, reclaim: func() { scepter.SetClaimer(claim) }})
 			}
 		}
 		go func() {
 			for {
 				select {
-				case <-ctx.Done(): // Close never closes New
+				case <-runCtx.Done(): // Close never closes New
 					return
 				case s := <-srv.New:
 					go serveLatch(s, *allowLo, *allowHi, al, scepter, nil, nil, reg, localDNSUpstream)
@@ -1915,7 +1930,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			signal.Notify(usr, drainSignal)
 			go func() { // SIGUSR1: stop taking new client sessions, exit once the current ones are gone (handover)
 				select {
-				case <-ctx.Done():
+				case <-runCtx.Done():
 					signal.Stop(usr)
 					return
 				case <-usr:
@@ -1961,7 +1976,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				}
 				for _, bindAddr := range hosts {
 					addr := net.JoinHostPort(bindAddr, strconv.Itoa(pub))
-					ln, err := listenFwdTCP(addr)
+					ln, err := listenFwdTCP(runCtx, addr, len(hosts) > 1)
 					if err != nil {
 						return fmt.Errorf("listen %s: %v", addr, err)
 					}
@@ -1986,7 +2001,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				if err != nil {
 					return err
 				}
-				ul, err := dc.listen(addr, target)
+				ul, err := dc.listenBind(runCtx, addr, target, len(hosts) > 1)
 				if err != nil {
 					return fmt.Errorf("listen udp %s: %v", addr, err)
 				}
@@ -2003,7 +2018,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 						return nil, fmt.Errorf("udp port %d with -port-offset %d out of 1..65535", p, *offset)
 					}
 					addr := net.JoinHostPort(bindHost, strconv.Itoa(pub))
-					l, err := dc.listen(addr, t)
+					l, err := dc.listenBind(runCtx, addr, t, len(bindHosts) > 1)
 					if err == nil {
 						logf("forwarding udp %s -> server :%d", addr, t)
 					}
@@ -2015,7 +2030,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 						return nil, fmt.Errorf("port %d with -port-offset %d out of 1..65535", p, *offset)
 					}
 					addr := net.JoinHostPort(bindHost, strconv.Itoa(pub))
-					ln, err := listenFwdTCP(addr)
+					ln, err := listenFwdTCP(runCtx, addr, len(bindHosts) > 1)
 					if err == nil {
 						logf("forwarding %s -> server :%d", addr, t)
 						ps := reg.get("c", pub)
@@ -2061,7 +2076,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					return errs
 				}}
 			w.start(fileCfg)
-			go w.runCtx(ctx)
+			go w.runCtx(runCtx)
 		}
 	}
 	if !server && kfOn {
@@ -2083,23 +2098,18 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	kfDone := make(chan struct{})
 	go func() {
 		defer close(kfDone)
-		kfRunner(ctx)
+		kfRunner(runCtx)
 	}()
 	if opts.onReady != nil {
 		opts.onReady(tunnelMeta{Carrier: *carrier, Mode: *mode, MetricsAddr: *metrics})
 	}
-	<-ctx.Done()
+	<-runCtx.Done()
 	select { // it takes its device and rules away, and counts the last bytes
 	case <-kfDone:
 	case <-time.After(10 * time.Second):
 		logf("kernel-forward: the cleanup takes too long, the next start finishes it")
 	}
 	reg.save()
-	if srv != nil {
-		srv.Close()
-	} else if tun != nil {
-		tun.Close()
-	}
 	return nil
 }
 
@@ -2459,8 +2469,39 @@ var fwdListenCfg = net.ListenConfig{
 	},
 }
 
-func listenFwdTCP(addr string) (net.Listener, error) {
-	return fwdListenCfg.Listen(context.Background(), "tcp", addr)
+// Single wildcard listeners retain Go's dual-stack default. With multiple
+// binds each wildcard must leave the other family free to use the same port.
+func forwardListenConfig(network, addr string, multi bool) (net.ListenConfig, string) {
+	cfg := fwdListenCfg
+	if multi {
+		host, _, _ := net.SplitHostPort(addr)
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if ip.Unmap().Is4() {
+				return cfg, network + "4"
+			}
+			cfg.Control = ipv6OnlyControl(syscall.SetsockoptInt)
+			return cfg, network + "6"
+		}
+	}
+	return cfg, network
+}
+
+// SetsockoptInt takes an int on Unix and a uintptr-based Handle on Windows.
+func ipv6OnlyControl[FD ~int | ~uintptr](set func(FD, int, int, int) error) func(string, string, syscall.RawConn) error {
+	return func(_, _ string, c syscall.RawConn) error {
+		var sockErr error
+		if err := c.Control(func(fd uintptr) {
+			sockErr = set(FD(fd), syscall.IPPROTO_IPV6, syscall.IPV6_V6ONLY, 1)
+		}); err != nil {
+			return err
+		}
+		return sockErr
+	}
+}
+
+func listenFwdTCP(ctx context.Context, addr string, multi bool) (net.Listener, error) {
+	cfg, network := forwardListenConfig("tcp", addr, multi)
+	return cfg.Listen(ctx, network, addr)
 }
 
 // dialLocal connects to the local service on port: 127.0.0.1, and [::1] once when that is refused, for a service
@@ -2998,6 +3039,8 @@ func matchSourceForCarrier(src string, pool []string, peer string, v4Only bool) 
 			} else {
 				wantV6 = true
 			}
+		} else if host != "" && src == "" && len(pool) > 0 {
+			return pool[0]
 		}
 	}
 	pickPool := func(v6 bool) string {

@@ -3740,14 +3740,45 @@ func (o *fileScepterOps) BackupExport() (map[string]any, int) {
 	return map[string]any{"logs": []string{string(doc)}}, wat.CodeOK
 }
 
-// AuditTail (audit.tail {n}) reads the two audit sources — .pairing.audit (the Kharej console's credential
-// audit, "<RFC3339> <event> <detail>" lines) and .pairing.journal (the scepter command journal, journalRec
-// JSON lines) — and returns the last n of each as raw lines. Parse-free on purpose: the audit's schema is
-// the manager's, and re-encoding it here would couple the engine to it. Two newline-free JSON docs, one per
-// source, in the chunked-logs convention (the cockpit parses logs[0]/logs[1]).
+// The journal retains complete responses for idempotent retries. Audit readers
+// only get a sanitized copy, including when parameters contain nested results.
+func redactJournalParams(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, value := range x {
+			switch strings.ToLower(k) {
+			case "watp1", "key", "token", "claim":
+				delete(x, k)
+			default:
+				redactJournalParams(value)
+			}
+		}
+	case []any:
+		for _, value := range x {
+			redactJournalParams(value)
+		}
+	}
+}
+
+// AuditTail returns the console audit and the sanitized command journal as
+// separate JSON documents in the chunked-logs convention.
 func (o *fileScepterOps) AuditTail(n int) (map[string]any, int) {
 	a := tailFile(filepath.Join(o.conf, ".pairing.audit"), n, 2<<20)
-	j := tailFile(filepath.Join(o.conf, ".pairing.journal"), n, 2<<20)
+	lines := tailFile(filepath.Join(o.conf, ".pairing.journal"), n, 2<<20)
+	j := make([]string, 0, len(lines))
+	for _, line := range lines {
+		var rec map[string]any
+		dec := json.NewDecoder(strings.NewReader(line))
+		dec.UseNumber() // preserve uint64 sequence numbers
+		if dec.Decode(&rec) != nil || rec == nil {
+			continue // never forward a malformed or partially written line verbatim
+		}
+		resp, _ := rec["resp"].(map[string]any)
+		redactJournalParams(resp["params"])
+		if b, err := json.Marshal(rec); err == nil {
+			j = append(j, string(b))
+		}
+	}
 	da, _ := json.Marshal(map[string]any{"src": "audit", "entries": a})
 	dj, _ := json.Marshal(map[string]any{"src": "journal", "entries": j})
 	return map[string]any{"logs": []string{string(da), string(dj)}}, wat.CodeOK

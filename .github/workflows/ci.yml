@@ -14,10 +14,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - run: go build ./...
       - run: go vet ./...
       - name: gofmt
         run: test -z "$(gofmt -l cmd internal wat testbench)"
+      - name: JS syntax check
+        run: for f in cmd/wattun/panel/web/*.js; do node --check "$f"; done
       - run: go test -count=1 ./internal/...
       - run: go test -count=1 ./cmd/...
       - run: bash -n install.sh

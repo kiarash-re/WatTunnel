@@ -99,6 +99,7 @@ func ResetBBRCache() {
 	bbrMu.Lock()
 	bbrAt = time.Time{}
 	bbrHasVal = false
+	bbrVerDone = false
 	bbrMu.Unlock()
 }
 

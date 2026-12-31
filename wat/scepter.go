@@ -161,7 +161,8 @@ func ParsePairingTokenField(field10 string, tokenKey []byte) (*PairingConfig, er
 	if len(tokenKey) == 32 {
 		copy(p.Key[:], tokenKey)
 	} else {
-		copy(p.Key[:], h[32:]) // a short token key is stretched to the 32-byte pairing key
+		kh := sha256.Sum256(append([]byte("wat-pairing-key:"), tokenKey...))
+		copy(p.Key[:], kh[:])
 	}
 	return &p, nil
 }
@@ -1159,11 +1160,11 @@ func (ss *ScepterState) document() map[string]any {
 	if len(ss.events) > 0 {
 		cursor = ss.events[len(ss.events)-1].Seq
 	}
-	pair := ss.pair
 	ss.mu.Unlock()
+	uuid, caps := ss.cred()
 	doc := map[string]any{
 		"v": scepterV, "ver": Version, "state_seq": seq, "uptime_s": up, "event_cursor": cursor,
-		"pair": map[string]any{"uuid": pair.UUIDString(), "caps": CapName(pair.Caps), "caps_mask": pair.Caps},
+		"pair": map[string]any{"uuid": uuid, "caps": CapName(caps), "caps_mask": caps},
 	}
 	if ss.src != nil {
 		doc["tunnels"] = ss.src.Tunnels()

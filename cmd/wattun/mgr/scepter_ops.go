@@ -251,15 +251,17 @@ func scepterRenderRows(p map[string]any) []string {
 // ======================================================================================
 
 // vScepterTag mirrors the engine's ValidScepterTag: a dotted version, optionally
-// v-prefixed; empty is the latest release (the engine's optional `to`). The
-// engine re-validates and refuses the running version and pre-3.5.0 targets
-// (those would come back without the cockpit channel).
+// v-prefixed and optionally followed by -custom.<digits> (e.g. v5.0.2-custom.18);
+// empty is the latest release (the engine's optional `to`). The engine
+// re-validates and refuses the running version and pre-3.5.0 targets (those
+// would come back without the cockpit channel).
 func vScepterTag(s string) bool {
 	if strings.TrimSpace(s) == "" {
 		return true
 	}
 	t := strings.TrimPrefix(strings.TrimSpace(s), "v")
-	fs := strings.Split(t, ".")
+	base, suffix, hasSuffix := strings.Cut(t, "-")
+	fs := strings.Split(base, ".")
 	if len(fs) == 3 {
 		ok := true
 		for _, f := range fs {
@@ -267,11 +269,17 @@ func vScepterTag(s string) bool {
 				ok = false
 			}
 		}
+		if ok && hasSuffix {
+			if rest, okCustom := strings.CutPrefix(suffix, "custom."); okCustom && isDigits(rest) && len(rest) <= 3 {
+				return true
+			}
+			ok = false
+		}
 		if ok {
 			return true
 		}
 	}
-	Err("Want a dotted version, optionally v-prefixed (v3.6.0).")
+	Err("Want a dotted version, optionally v-prefixed (v3.6.0 or v5.0.2-custom.18).")
 	return false
 }
 

@@ -7,7 +7,6 @@ package mgr
 
 import (
 	"fmt"
-	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -155,12 +154,49 @@ func TunnelOptions(n string) []Option {
 	return out
 }
 
+// parseBindList validates a comma-separated list of IPv4/IPv6 bind addresses,
+// unwrapping optional IPv6 brackets and rejecting empty tokens, invalid IPs, or
+// duplicate addresses.
+func parseBindList(s string) (string, bool) {
+	if strings.TrimSpace(s) == "" {
+		return "", false
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, raw := range parts {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			return "", false
+		}
+		norm, ok := sysutil.NormalizeSrcIP(tok)
+		if !ok || norm == "" {
+			return "", false
+		}
+		if seen[norm] {
+			return "", false
+		}
+		seen[norm] = true
+		out = append(out, norm)
+	}
+	return strings.Join(out, ","), true
+}
+
 // CheckOption says why VALUE is not a valid value of option O ("" = fine): one of its presets, or a custom value
 // inside its range.
 func CheckOption(o Option, value string) error {
 	if o.Key == "src-ip" {
 		if _, ok := sysutil.NormalizeSrcIP(value); !ok {
 			return fmt.Errorf("%s: enter an IPv4 or IPv6 address (or leave on Auto)", o.Label)
+		}
+		return nil
+	}
+	if o.Key == "bind" {
+		if strings.TrimSpace(value) == "" {
+			return nil
+		}
+		if _, ok := parseBindList(value); !ok {
+			return fmt.Errorf("%s: enter one or more comma-separated IPv4 or IPv6 addresses such as 10.0.0.5 or 10.0.0.5,2001:db8::1", o.Label)
 		}
 		return nil
 	}
@@ -174,8 +210,7 @@ func CheckOption(o Option, value string) error {
 		return fmt.Errorf("%s: pick one of the listed values", o.Label)
 	}
 	if cu.IP {
-		h := strings.TrimSuffix(strings.TrimPrefix(value, "["), "]")
-		if net.ParseIP(h) == nil {
+		if _, ok := parseBindList(value); !ok {
 			return fmt.Errorf("%s: enter an IPv4 or IPv6 address such as 10.0.0.5", o.Label)
 		}
 		return nil
@@ -220,6 +255,12 @@ func SetTunnelOptions(n string, set map[string]string) error {
 		v := set[k]
 		if k == "src-ip" {
 			v, _ = sysutil.NormalizeSrcIP(v)
+		} else if k == "bind" {
+			if strings.TrimSpace(v) == "" {
+				v = ""
+			} else if norm, ok := parseBindList(v); ok {
+				v = norm
+			}
 		}
 		if v == "" {
 			UnsetValue(n, k)

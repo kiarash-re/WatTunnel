@@ -9,6 +9,7 @@ package main
 // Both ends must run wattun >= 1.2.0 before a udp port is configured: an older peer ignores datagram frames.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -143,11 +144,20 @@ type udpListener struct {
 
 // listen binds addr (UDP) and forwards everything arriving there to server port target.
 func (c *dgramClient) listen(addr string, target int) (*udpListener, error) {
-	ua, err := net.ResolveUDPAddr("udp", addr)
+	return c.listenBind(context.Background(), addr, target, false)
+}
+
+func listenFwdUDP(ctx context.Context, addr string, multi bool) (*net.UDPConn, error) {
+	cfg, network := forwardListenConfig("udp", addr, multi)
+	pc, err := cfg.ListenPacket(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := net.ListenUDP("udp", ua)
+	return pc.(*net.UDPConn), nil
+}
+
+func (c *dgramClient) listenBind(ctx context.Context, addr string, target int, multi bool) (*udpListener, error) {
+	conn, err := listenFwdUDP(ctx, addr, multi)
 	if err != nil {
 		return nil, err
 	}

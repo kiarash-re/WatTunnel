@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
@@ -92,23 +93,27 @@ func TestRouteTable(t *testing.T) {
 			t.Fatalf("%s: a full route needs a body for the password and code", k)
 		}
 	}
-	// Deletion, restore, panel access and fleet updates require fresh credentials.
-	for _, r := range routes {
-		if k := r.method + " " + r.pattern; r.tier == tierFull && !map[string]bool{"POST tunnels/*/delete": true,
-			"POST kharej/*/delete": true, "POST kharej/*/remove": true, "POST entries/update-all": true, "POST entries/add": true, "POST entries/token": true, "POST entries/*/remove": true, "POST entries/revoke": true, "POST restore": true, "PUT settings/panel": true}[k] {
-			t.Fatalf("%s must not ask for the password", k)
-		}
+	// Sensitive routes require fresh credentials. Check both additions and removals.
+	full := map[string]bool{
+		"POST entries/update-all": true, "POST entries/add": true, "POST entries/token": true,
+		"POST entries/*/remove": true, "POST entries/revoke": true,
+		"POST tunnels/*/delete": true, "POST tunnels/*/token": true,
+		"POST kharej/*/delete": true, "POST kharej/*/remove": true, "POST kharej/*/token": true,
+		"POST kharej/*/update": true, "POST kharej/*/daemon": true, "POST kharej/*/backup": true,
+		"POST update": true, "POST update-all": true, "POST rollback": true,
+		"POST backups/*/download": true, "POST restore": true, "POST pairing": true,
+		"PUT settings/panel": true, "POST settings/username": true, "POST settings/password": true,
+		"POST settings/2fa/setup": true, "POST settings/2fa/enable": true, "POST settings/2fa/disable": true,
 	}
-	for _, must := range []string{"POST entries/update-all", "POST entries/add", "POST entries/token", "POST entries/*/remove", "POST entries/revoke", "POST tunnels/*/delete", "POST kharej/*/delete", "POST kharej/*/remove", "POST restore", "PUT settings/panel"} {
-		found := false
-		for _, r := range routes {
-			if r.method+" "+r.pattern == must && r.tier == tierFull {
-				found = true
-			}
+	for _, r := range routes {
+		k := r.method + " " + r.pattern
+		if (r.tier == tierFull) != full[k] {
+			t.Errorf("%s: expected full tier = %v", k, full[k])
 		}
-		if !found {
-			t.Fatalf("%s must be full tier", must)
-		}
+		delete(full, k)
+	}
+	for k := range full {
+		t.Errorf("missing full-tier route %s", k)
 	}
 }
 
@@ -356,13 +361,13 @@ func TestSpeedTestStoppedTunnel(t *testing.T) {
 func TestUsernameChange(t *testing.T) {
 	s, c := newTestServer(t, "")
 	ck := signIn(t, s, "")
-	if w := do(s, "POST", api+"settings/username", `{"user":"boss","pass":"wrong"}`, xr, ck); w.Code != 401 {
+	if w := do(s, "POST", api+"settings/username", `{"user":"boss","password":"wrong"}`, xr, ck); w.Code != 403 {
 		t.Fatalf("wrong password: %d", w.Code)
 	}
-	if w := do(s, "POST", api+"settings/username", `{"user":"bad name","pass":"correct horse battery"}`, xr, ck); w.Code != 400 {
+	if w := do(s, "POST", api+"settings/username", `{"user":"bad name","password":"correct horse battery"}`, xr, ck); w.Code != 400 {
 		t.Fatalf("bad name: %d", w.Code)
 	}
-	if w := do(s, "POST", api+"settings/username", `{"user":"boss","pass":"correct horse battery"}`, xr, ck); w.Code != 200 {
+	if w := do(s, "POST", api+"settings/username", `{"user":"boss","password":"correct horse battery"}`, xr, ck); w.Code != 200 {
 		t.Fatalf("change: %d %s", w.Code, w.Body)
 	}
 	c2, err := LoadConfig(c.file)
@@ -616,5 +621,253 @@ func TestApiTunnelSettingsSrcIP(t *testing.T) {
 		if w := do(s, "PUT", api+"tunnels/t1/settings", body, xr, ck); w.Code != 200 || fakeLastSettings["src-ip"] != "" {
 			t.Fatalf("clear src-ip=%q: %d %s applied=%v", clear, w.Code, w.Body, fakeLastSettings)
 		}
+	}
+}
+
+const testSharedClaim = "watp1:1|00112233-4455-6677-8899-aabbccddeeff|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=|full"
+
+func TestAPIKharejAddClaims(t *testing.T) {
+	s, cfg := newTestServer(t, "")
+	s.jobs.useUnit = false
+	ck := signIn(t, s, "")
+	dir := t.TempDir()
+	t.Setenv("WAT_CONF", dir)
+	path := filepath.Join(dir, ".pairing.claims")
+	previous := strings.Replace(testSharedClaim, "00112233", "11223344", 1)
+	if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	add := func(claim string, code int) {
+		t.Helper()
+		w := do(s, "POST", api+"kharej-add", fmt.Sprintf(`{"token":"wat1:test","claim":%q}`, claim), xr, ck)
+		if w.Code != code {
+			t.Fatalf("add exit: %d %s, expected %d", w.Code, w.Body, code)
+		}
+	}
+	add(testSharedClaim, 200)
+	add(testSharedClaim, 200)
+	b, err := os.ReadFile(path)
+	if err != nil || string(b) != previous+"\n"+testSharedClaim+"\n" {
+		t.Fatalf("claims not preserved and deduplicated: %q, %v", b, err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("claims file permissions: %v, %v", fi, err)
+	}
+	fallback := filepath.Join(filepath.Dir(cfg.file), ".pairing.claims")
+	if _, err := os.Stat(fallback); !os.IsNotExist(err) {
+		t.Fatal("ignored WAT_CONF")
+	}
+	t.Setenv("WAT_CONF", "")
+	add(testSharedClaim, 200)
+	if b, err := os.ReadFile(fallback); err != nil || string(b) != testSharedClaim+"\n" {
+		t.Fatalf("config fallback: %q, %v", b, err)
+	}
+	before := len(s.jobs.ids())
+	add("invalid", 400)
+	t.Setenv("WAT_CONF", filepath.Join(dir, "missing"))
+	add(testSharedClaim, 500)
+	t.Setenv("WAT_CONF", t.TempDir())
+	if err := os.Mkdir(filepath.Join(os.Getenv("WAT_CONF"), ".pairing.claims"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	add(testSharedClaim, 500)
+	if got := len(s.jobs.ids()); got != before {
+		t.Fatalf("failed persistence started a job: %d -> %d", before, got)
+	}
+}
+
+func TestAPIKharejToken(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.kh = []Kharej{{Host: "192.0.2.1", Via: []string{"t1"}, Online: true}}
+	ck := signIn(t, s, "")
+	path := api + "kharej/192.0.2.1/token"
+	if w := do(s, "POST", path, `{}`, xr, ck); w.Code != 403 {
+		t.Fatalf("token without reauthentication: %d", w.Code)
+	}
+	defer func() { fakeKharejCall = nil }()
+	for _, tc := range []struct {
+		token, claim string
+		code         int
+	}{
+		{"wat1:test", testSharedClaim, 200},
+		{"wat1:test", "", 200},
+		{"", testSharedClaim, 502},
+	} {
+		fakeKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
+			if via != "t1" || cmd != "pairing.token" || args != nil {
+				t.Fatalf("unexpected call: %s %s %v", via, cmd, args)
+			}
+			return map[string]any{"token": tc.token, "claim": tc.claim}, "", nil
+		}
+		w := do(s, "POST", path, `{"password":"correct horse battery"}`, xr, ck)
+		var res map[string]string
+		if w.Code != tc.code || json.Unmarshal(w.Body.Bytes(), &res) != nil {
+			t.Fatalf("token: %d %s", w.Code, w.Body)
+		}
+		_, hasClaim := res["claim"]
+		if res["token"] != tc.token || hasClaim != (tc.code == 200 && tc.claim != "") || hasClaim && res["claim"] != tc.claim {
+			t.Errorf("unexpected response: %s", w.Body)
+		}
+	}
+}
+
+type actionTestBackend struct{ fakeBE }
+
+func (actionTestBackend) ManagerArgv(args ...string) []string {
+	fakeCalls = append(fakeCalls, "mgr "+strings.Join(args, " "))
+	return []string{"/bin/sh", "-c", "echo TUNNEL=created"}
+}
+
+func (actionTestBackend) ApplySettingsNote(string, map[string]string) (string, error) {
+	return "Saved MTU.", nil
+}
+
+func TestNewRollsBackOnIPFailure(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.be = actionTestBackend{}
+	ck := signIn(t, s, "")
+	defer RegisterTunnelIPConfig(readTunnelIPs, saveTunnelIPs)
+	RegisterTunnelIPConfig(nil, func(name string, v TunnelIPConfig) error {
+		return fmt.Errorf("cannot save IPs for %s", name)
+	})
+	for _, where := range []string{"here", "both"} {
+		s.kh = []Kharej{{Host: "192.0.2.1", Via: []string{"t1"}, Online: true}}
+		fakeCalls = nil
+		body := fmt.Sprintf(`{"where":%q,"token":"wat1:test","via":"192.0.2.1","carrier":"auto","map":"443","bind":"192.0.2.10"}`, where)
+		w := do(s, "POST", api+"new", body, xr, ck)
+		var res struct{ Job string }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &res) != nil {
+			t.Fatalf("%s: %d %s", where, w.Code, w.Body)
+		}
+		v := waitJobView(t, s.jobs, res.Job, func(v JobView) bool { return v.State != "running" })
+		if v.State != "failed" || !slices.Contains(fakeCalls, "mgr delete created --yes") ||
+			slices.Contains(fakeCalls, "kharej tunnel.delete") != (where == "both") {
+			t.Fatalf("%s: %+v, calls=%v", where, v, fakeCalls)
+		}
+	}
+}
+
+func TestSettingsCombinesNotes(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.be = actionTestBackend{}
+	defer RegisterTunnelIPConfig(readTunnelIPs, saveTunnelIPs)
+	RegisterTunnelIPConfig(nil, func(string, TunnelIPConfig) error { return nil })
+	w := do(s, "PUT", api+"tunnels/t1/settings", `{"set":{"mtu":"1200"},"bind":"192.0.2.1"}`, xr, signIn(t, s, ""))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Saved MTU. Tunnel IP settings saved and tunnel restarted.") {
+		t.Fatalf("notes: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestRunIntoLongOutput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var lines []int
+	say := func(f string, a ...any) { lines = append(lines, len(fmt.Sprintf(f, a...))) }
+	if err := runInto(ctx, []string{"/bin/sh", "-c", "head -c 131072 /dev/zero; echo; echo done"}, say); err != nil || !slices.Equal(lines, []int{131072, 4}) {
+		t.Fatalf("long output: %v, %v", lines, err)
+	}
+	if err := runInto(ctx, []string{"/bin/sh", "-c", "head -c 4194304 /dev/zero"}, say); err == nil || ctx.Err() != nil {
+		t.Fatalf("oversized line was not drained: %v, %v", err, ctx.Err())
+	}
+}
+
+func TestUpdateEndpointsRejectUpdateAll(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	id, err := s.jobs.doCtx("update-all", "test", "owner", func(ctx context.Context, say func(string, ...any)) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.jobs.ctl(id, "cancel")
+	for _, path := range []string{"update", "update-all", "rollback"} {
+		if w := do(s, "POST", api+path, `{"password":"correct horse battery"}`, xr, ck); w.Code != 409 {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+}
+
+type cancellingActionBackend struct {
+	fakeBE
+	download, release chan struct{}
+	directions        []string
+}
+
+func (b *cancellingActionBackend) SpeedTest(name, dir string, mb int) (Speed, error) {
+	b.directions = append(b.directions, dir)
+	if dir == "down" {
+		close(b.download)
+		<-b.release
+	}
+	return b.fakeBE.SpeedTest(name, dir, mb)
+}
+
+func (b *cancellingActionBackend) SwitchCarrierContext(ctx context.Context, name, carrier string, say func(string, ...any)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestCancelPanelActions(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	b := &cancellingActionBackend{download: make(chan struct{}), release: make(chan struct{})}
+	s.be = b
+	ck := signIn(t, s, "")
+	start := func(path, body string) string {
+		t.Helper()
+		w := do(s, "POST", api+path, body, xr, ck)
+		var res struct{ Job string }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &res) != nil {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		return res.Job
+	}
+	id := start("tunnels/t1/carrier", `{"carrier":"tcp"}`)
+	if err := s.jobs.ctl(id, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	checkJobCancelled(t, s.jobs, id)
+	id = start("tunnels/t1/speedtest", `{"mb":10}`)
+	select {
+	case <-b.download:
+	case <-time.After(3 * time.Second):
+		close(b.release)
+		t.Fatal("download did not start")
+	}
+	err := s.jobs.ctl(id, "cancel")
+	close(b.release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkJobCancelled(t, s.jobs, id)
+	if !slices.Equal(b.directions, []string{"down"}) {
+		t.Fatalf("ran upload after cancellation: %v", b.directions)
+	}
+}
+
+func TestCancelUpdateAllBeforeLocalUpdate(t *testing.T) {
+	s, _ := newTestServer(t, "")
+	s.kh = []Kharej{{Host: "192.0.2.1", Via: []string{"t1"}, Version: "1.0.0", Online: true}}
+	ck := signIn(t, s, "")
+	fakeCalls = nil
+	defer func() { fakeKharejCall = nil }()
+	fakeKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
+		return map[string]any{"to": "9.9.9"}, "", nil
+	}
+	w := do(s, "POST", api+"update-all", `{"password":"correct horse battery"}`, xr, ck)
+	var res struct{ Job string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &res) != nil {
+		t.Fatalf("update-all: %d %s", w.Code, w.Body)
+	}
+	waitJobView(t, s.jobs, res.Job, func(v JobView) bool {
+		return strings.Contains(strings.Join(v.Log, "\n"), "waiting for it to come back")
+	})
+	if err := s.jobs.ctl(res.Job, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	checkJobCancelled(t, s.jobs, res.Job)
+	if !slices.Equal(fakeCalls, []string{"kharej update.run"}) {
+		t.Fatalf("unexpected actions after cancellation: %v", fakeCalls)
 	}
 }

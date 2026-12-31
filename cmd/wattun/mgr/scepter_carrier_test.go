@@ -170,13 +170,13 @@ func TestScepterApplyLocalCarrier(t *testing.T) {
 	if strings.Contains(cfg, "listen") {
 		t.Errorf("listen leaked into the local yml:\n%s", cfg)
 	}
-	// a raw carrier answers no listen: the peer stays untouched
+	// a raw carrier answers no listen: the port is stripped from peer
 	if err := scepterApplyLocalCarrier("ir", "icmp", nil, 0); err != nil {
 		t.Fatalf("apply icmp: %v", err)
 	}
 	cfg = mustRead(filepath.Join(dir, "ir.yml"))
-	if !strings.Contains(cfg, "peer: 198.51.100.7:8443") || !strings.Contains(cfg, "carrier: icmp") {
-		t.Errorf("icmp change moved the peer or lost the carrier:\n%s", cfg)
+	if !strings.Contains(cfg, "peer: 198.51.100.7\n") || !strings.Contains(cfg, "carrier: icmp") {
+		t.Errorf("icmp change did not strip peer port or lost the carrier:\n%s", cfg)
 	}
 }
 

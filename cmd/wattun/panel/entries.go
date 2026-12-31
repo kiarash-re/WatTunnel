@@ -360,6 +360,7 @@ func (s *Server) apiEntryRevoke(c *call) {
 	e := &s.entries
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.reloadIfChanged()
 	cfg := e.config
 	cfg.Invite, cfg.Until, cfg.Incoming = nil, 0, ""
 	if e.save(cfg) != nil {
@@ -488,21 +489,28 @@ func (s *Server) apiEntryAdd(c *call) {
 		return
 	}
 	e := &s.entries
+	// Caller holds mu. Check both before using the single-use invitation and
+	// after the RPC, when the CLI may have replaced or reordered the peers.
+	check := func() (int, string) {
+		e.reloadIfChanged()
+		cfg := e.config
+		if cfg.ID == v.ID || e.err != nil || e.file == "" {
+			return -1, "Cannot add this entry here."
+		}
+		i := slices.IndexFunc(cfg.Peers, func(p entryPeer) bool { return p.ID == v.ID })
+		if i < 0 && len(cfg.Peers) >= maxEntries {
+			return -1, "Too many entries."
+		}
+		if e.labelTaken(v.ID, in.Label) {
+			return -1, "That entry name is taken."
+		}
+		return i, ""
+	}
 	e.mu.Lock()
-	cfg, unavailable := e.config, e.err != nil || e.file == ""
-	taken := e.labelTaken(v.ID, in.Label)
+	_, reason := check()
 	e.mu.Unlock()
-	if cfg.ID == v.ID || unavailable {
-		c.fail(409, "Cannot add this entry here.")
-		return
-	}
-	i := slices.IndexFunc(cfg.Peers, func(p entryPeer) bool { return p.ID == v.ID })
-	if i < 0 && len(cfg.Peers) >= maxEntries {
-		c.fail(409, "Too many entries.")
-		return
-	}
-	if taken {
-		c.fail(409, "That entry name is taken.")
+	if reason != "" {
+		c.fail(409, reason)
 		return
 	}
 	ctx, cancel := contextWithEntryTimeout(c.r.Context())
@@ -521,7 +529,12 @@ func (s *Server) apiEntryAdd(c *call) {
 	// Another route can change the configuration during the network call.
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	cfg = e.config
+	i, reason := check()
+	if reason != "" {
+		c.fail(409, reason)
+		return
+	}
+	cfg := e.config
 	cfg.Peers = slices.Clone(cfg.Peers)
 	if i >= 0 {
 		old := cfg.Peers[i]
@@ -553,6 +566,7 @@ func (s *Server) apiEntryRemove(c *call) {
 	e := &s.entries
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.reloadIfChanged()
 	cfg := e.config
 	for i, p := range cfg.Peers {
 		if p.ID != c.arg[0] {

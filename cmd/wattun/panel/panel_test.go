@@ -515,3 +515,107 @@ func TestStaticRevalidatesAndGzips(t *testing.T) {
 		t.Fatalf("repeat: %d len=%d", w.Code, w.Body.Len())
 	}
 }
+
+func Test2FARejectsOverwrite(t *testing.T) {
+	s, cfg := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	sec := NewTOTPSecret()
+	cfg.TOTP = sec
+	for i, action := range []string{"setup", "enable"} {
+		code := codeAt(sec, time.Now().Add(time.Duration(i)*30*time.Second))
+		body := fmt.Sprintf(`{"password":"correct horse battery","code":%q}`, code)
+		w := do(s, "POST", api+"settings/2fa/"+action, body, xr, ck)
+		if w.Code != http.StatusConflict || cfg.TOTP != sec || s.pendingTOTP != "" {
+			t.Fatalf("%s allowed replacing an active factor: %d", action, w.Code)
+		}
+	}
+}
+
+func Test2FADisableWithOneCode(t *testing.T) {
+	for _, factor := range []string{"totp", "recovery"} {
+		t.Run(factor, func(t *testing.T) {
+			s, cfg := newTestServer(t, "")
+			ck := signIn(t, s, "")
+			cfg.TOTP = NewTOTPSecret()
+			code := codeAt(cfg.TOTP, time.Now())
+			if factor == "recovery" {
+				plain, hashed := NewRecoveryCodes()
+				cfg.Recovery, code = hashed, plain[0]
+			}
+			body := fmt.Sprintf(`{"password":"correct horse battery","code":%q}`, code)
+			w := do(s, "POST", api+"settings/2fa/disable", body, xr, ck)
+			if w.Code != 200 || cfg.TOTP != "" || cfg.TOTPLast != 0 || len(cfg.Recovery) != 0 {
+				t.Fatalf("disable with %s: %d %s", factor, w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestAuthAccountFailuresCountTowardBan(t *testing.T) {
+	s, cfg := newTestServer(t, "")
+	ck := signIn(t, s, "")
+	// A correct tier password must not let failed handler checks bypass the ban.
+	for i := 0; i < maxFails; i++ {
+		path, fields := "username", `"user":"owner","pass":"wrong"`
+		switch i {
+		case 0:
+			path, fields = "password", `"old":"wrong","new":"a long enough password"`
+		case maxFails - 1:
+			cfg.TOTP = NewTOTPSecret()
+			path, fields = "2fa/disable", `"pass":"correct horse battery","code":"invalid"`
+		}
+		w := do(s, "POST", api+"settings/"+path, `{"password":"correct horse battery",`+fields+`}`, xr, ck)
+		if w.Code != 401 || s.g.recentFails(time.Now(), time.Minute) != i+1 {
+			t.Fatalf("%s failure %d: %d %s", path, i+1, w.Code, w.Body)
+		}
+	}
+	if w := do(s, "GET", api+"overview", "", nil, ck); w.Code != 404 {
+		t.Fatalf("banned client still reached the panel: %d", w.Code)
+	}
+}
+
+func TestAuthPasswordDropsOtherSessions(t *testing.T) {
+	s, cfg := newTestServer(t, "")
+	caller, other := signIn(t, s, ""), signIn(t, s, "")
+	ticket := s.g.newTicket("203.0.113.9")
+	w := do(s, "POST", api+"settings/password", `{"password":"correct horse battery","old":"correct horse battery","new":"replacement passphrase"}`, xr, caller)
+	if w.Code != 200 || !checkPassword(cfg, cfg.User, "replacement passphrase") || s.g.takeTicket(ticket, "203.0.113.9") {
+		t.Fatalf("password change: %d %s", w.Code, w.Body)
+	}
+	for _, srv := range []*Server{s, New(cfg, fakeBE{}, s.dataDir)} {
+		if do(srv, "GET", api+"overview", "", nil, other).Code != 401 || do(srv, "GET", api+"overview", "", nil, caller).Code != 200 {
+			t.Fatal("only the caller should stay signed in, including after a restart")
+		}
+	}
+}
+
+func TestAuthFailedSaveKeepsAccount(t *testing.T) {
+	s, cfg := newTestServer(t, "")
+	ck, other := signIn(t, s, ""), signIn(t, s, "")
+	cfg.file = filepath.Join(s.dataDir, "missing", "panel.conf")
+	post := func(path, fields string) {
+		t.Helper()
+		w := do(s, "POST", api+"settings/"+path, `{"password":"correct horse battery",`+fields+`}`, xr, ck)
+		if w.Code != 500 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	hash := cfg.PassHash
+	post("username", `"user":"newowner"`)
+	post("password", `"new":"replacement passphrase"`)
+	if cfg.User != "owner" || cfg.PassHash != hash || do(s, "GET", api+"overview", "", nil, other).Code != 200 {
+		t.Fatal("failed save changed the account or dropped a session")
+	}
+	sec := NewTOTPSecret()
+	s.pendingTOTP = sec
+	post("2fa/enable", fmt.Sprintf(`"code":%q`, codeAt(sec, time.Now())))
+	if cfg.TOTP != "" || cfg.TOTPLast != 0 || len(cfg.Recovery) != 0 || s.pendingTOTP != sec {
+		t.Fatal("failed enable changed the active or pending factor")
+	}
+	plain, hashed := NewRecoveryCodes()
+	cfg.TOTP, cfg.Recovery = sec, hashed
+	post("2fa/disable", fmt.Sprintf(`"code":%q`, plain[0]))
+	if cfg.TOTP != sec || len(cfg.Recovery) != len(hashed) || cfg.Recovery[0] != hashed[0] {
+		t.Fatal("failed disable removed the factor or spent a recovery code")
+	}
+}

@@ -247,7 +247,7 @@ func TestPairingPollerNotForConfigKeyPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(b)
-	if !strings.Contains(src, "if pairingFromFile {") || !strings.Contains(src, "startPairingPollerCtx(ctx, &pairingPoller{") {
+	if !strings.Contains(src, "if pairingFromFile {") || (!strings.Contains(src, "startPairingPollerCtx(ctx, &pairingPoller{") && !strings.Contains(src, "startPairingPollerCtx(runCtx, &pairingPoller{")) {
 		t.Fatal("the server path must start the poller only for file-backed pairings (pairingFromFile)")
 	}
 	if !strings.Contains(src, "static by definition") {

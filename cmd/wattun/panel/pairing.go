@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/JohnWatsoon/WatTunnel/wat"
 )
@@ -69,26 +70,63 @@ func (s *Server) apiKharejAdd(c *call) {
 		return
 	}
 	if claim := strings.TrimSpace(in.Claim); claim != "" {
-		if _, err := wat.ParsePairingLine(claim); err != nil {
+		if _, err := wat.ParsePairingLine(claim); err != nil || strings.ContainsAny(claim, "\r\n") {
 			c.fail(http.StatusBadRequest, "invalid shared pairing claim")
 			return
 		}
-		confDir := ""
-		if cf := s.conf(); cf != nil && cf.file != "" {
-			confDir = filepath.Dir(cf.file)
+		dir := os.Getenv("WAT_CONF")
+		if dir == "" {
+			dir = "/etc/wattun"
+			if cf := s.conf(); cf != nil && cf.file != "" {
+				dir = filepath.Dir(cf.file)
+			}
 		}
-		if confDir == "" {
-			confDir = "/etc/wattun"
-		}
-		p := filepath.Join(confDir, ".pairing.claims")
-		if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
-			_, _ = f.WriteString(claim + "\n")
-			_ = f.Close()
+		if err := savePairingClaim(dir, claim); err != nil {
+			c.fail(http.StatusInternalServerError, "Could not save the shared pairing claim: "+err.Error())
+			return
 		}
 	}
 	args := []string{"add-kharej", "--token", in.Token, "--yes"}
 	id, err := s.jobs.run("pair", "Add exit server", c.sess.User, s.be.ManagerArgv(args...))
 	s.jobReply(c, "add kharej", "", id, err)
+}
+
+// Serialize the read/merge/rename across concurrent panel requests.
+var pairingClaimsMu sync.Mutex
+
+func savePairingClaim(dir, claim string) error {
+	pairingClaimsMu.Lock()
+	defer pairingClaimsMu.Unlock()
+	path := filepath.Join(dir, ".pairing.claims")
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if strings.TrimSuffix(line, "\r") == claim {
+			return nil
+		}
+	}
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		data = append(data, '\n')
+	}
+	data = append(data, claim...)
+	data = append(data, '\n')
+	f, err := os.CreateTemp(dir, ".pairing.claims-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.Write(data)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // apiKharejRemove: drop the pairing link to HOST. The tunnels to it keep running.

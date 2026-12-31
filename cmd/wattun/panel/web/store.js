@@ -11,7 +11,7 @@ export let fleetScope=false;
 let autoScope=initial===null,scopeSeq=0;
 export const entryHeaders=(path,id=entryID)=>id&&!/^(?:login|2fa|logout|logout-all|me|overview|entries|settings)(?:$|[/?])/.test(path)?{'X-Entry':id}:{};
 function clearEntry(){
-  scopeSeq++;clearTimeout(jt);at={};
+  scopeSeq++;clearTimeout(jt);at={};inflight={};
   Object.assign(S,{ports:{},tr:null,trDays:0,tp:{},uptime:null,tests:null,lastTest:null,hosts:{},
     jobs:[],job:{},jobsAt:0,fresh:null,hist:{},busy:{},live:{}})}
 export function switchEntry(id,page){
@@ -52,7 +52,7 @@ export function fleetTotals(entries,live){
   return total}
 
 /* what other modules hand in, so that this one needs none of them */
-export const hooks={signedOut(){},overview(){},live(){},jobs(){},openJob(){},hosts(){}};
+export const hooks={signedOut(){},overview(){},live(){},jobs(){},openJob(){},hosts(){},clearBoot(){}};
 export async function api(path,o={}){
   const q={method:o.method||'GET',headers:{'X-Requested-With':'panel',...entryHeaders(path,o.entry!==undefined?o.entry:entryID)},credentials:'same-origin',cache:'no-store'};
   if(o.body!==undefined){q.headers['Content-Type']='application/json';q.body=JSON.stringify(o.body)}
@@ -128,13 +128,13 @@ export function fleetVersions(o=S.ov){
   const manual=[];
   for(const k of exits)if(old(k.version))(k.can_update?behind:manual).push(k.label||k.host);
   return {latest,behind,manual}}
-export const latest=()=>S.ov?.entries?fleetVersions().latest:S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(k=>k.version)].filter(Boolean).reduce((a,b)=>newer(b,a)?b:a,'');
+export const latest=()=>fleetScope&&S.ov?.entries?fleetVersions().latest:S.ov&&[S.ov.latest,S.ov.host.version,...S.ov.kharej.map(k=>k.version)].filter(Boolean).reduce((a,b)=>newer(b,a)?b:a,'');
 /* what the pairing lets this panel do on an exit server; one that does not say is not held back */
 const CAPS=['tunnel','create','manage','full'];export const may=(k,need)=>!CAPS.includes(k.caps)||CAPS.indexOf(k.caps)>=CAPS.indexOf(need);
 /* the servers with an older version that this panel can update */
 // Update targets depend on versions, even when an exit is named "this server".
-export const localBehind=()=>!!(!S.ov?.entries&&S.ov?.latest&&S.ov.host.version&&newer(S.ov.latest,S.ov.host.version));
-export const behind=()=>{if(S.ov?.entries)return fleetVersions().behind;if(entryID)return [];const o=S.ov,L=o&&o.latest;return L?[localBehind()&&(o.label||'this server'),...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
+export const localBehind=()=>!!(!fleetScope&&!entryID&&S.ov?.latest&&S.ov.host.version&&newer(S.ov.latest,S.ov.host.version));
+export const behind=()=>{if(fleetScope&&S.ov?.entries)return fleetVersions().behind;if(entryID)return [];const o=S.ov,L=o&&o.latest;return L?[localBehind()&&(o.label||'this server'),...o.kharej.filter(k=>k.online&&k.version&&newer(L,k.version)&&may(k,'full')).map(k=>cityOf(k.host)||k.host)].filter(Boolean):[]};
 /* ---- live: one sample a second, five minutes kept per tunnel ---- */
 const KEEP=320;
 export async function seed(n){if(S.hist[n]&&S.hist[n].seeded)return;const a=S.hist[n]=S.hist[n]||[];a.seeded=true;const d=await get('tunnels/'+enc(n)+'/history'),t=tun(n);if(!Array.isArray(d)||d.length<2||d.some(x=>x.bytes_in===undefined))return; // an engine before 4.0.1 kept no byte totals
@@ -155,8 +155,8 @@ export function sample(d){
 export function series(names,key,n,step){const out=new Array(n).fill(0),now=Math.floor((S.t||0)/step);
   names.forEach(m=>{const s=new Array(n).fill(0),c=new Array(n).fill(0);(S.hist[m]||[]).forEach(x=>{const i=n-1-(now-Math.floor(x.t/step));if(i>=0&&i<n){s[i]+=x[key]||0;c[i]++}});let p=-1;for(let i=0;i<n;i++){if(!c[i])continue;s[i]/=c[i];/* the server's own samples are 5 s apart: draw a line between them */if(p<0?i*step<=20:(i-p)*step<=12)for(let k=p+1;k<i;k++)s[k]=p<0?s[i]:s[p]+(s[i]-s[p])*(k-p)/(i-p);else if(p>=0)s.fill(s[p],p+1,i);p=i}if(p>=0)s.fill(s[p],p+1);s.forEach((x,i)=>out[i]+=x)});return out}
 export const liveSum=k=>sum(tunnels(),t=>(S.live[t.name]||{})[k]||0);
-export function openLive(){if(S.es)S.es.close();const es=S.es=new EventSource('api/live');const st=v=>{if(S.on!==v){S.on=v;hooks.live(true)}};
-  es.onopen=()=>st(true);es.onerror=()=>{st(false);api('me').catch(()=>{})};
+export function openLive(){if(S.es)S.es.close();const es=S.es=new EventSource('api/live');const st=v=>{if(S.on!==v){S.on=v;hooks.live(true)}};let wasDown=false;
+  es.onopen=()=>{const off=!S.on;st(true);if(off){if(wasDown)S.jobsAt=0;wasDown=false;loadOverview();pollJobs()}};es.onerror=()=>{wasDown=true;st(false);api('me').catch(()=>{})};
   es.onmessage=m=>{let d;try{d=JSON.parse(m.data)}catch(e){return}if(d.refresh)return loadOverview();if(d.ov_seq&&S.ov&&d.ov_seq!==S.ovSeq)loadOverview();if(!d.tunnels)return;const had=JSON.stringify(tunnels().map(statusOf));sample(d);hooks.live(had!==JSON.stringify(tunnels().map(statusOf)));if(!document.hidden)tickLive()}}
 export function closeLive(){if(S.es)S.es.close();S.es=null;S.on=false}
 /* a page kept for the Back button would hold its connection open, and a browser allows six to one server */
@@ -184,7 +184,7 @@ export const jobTunnel=j=>j.tunnel||(tunnels().find(t=>(' '+j.title+' ').include
 /* the running job of a tunnel, of one kind or of any */
 export const jobOf=(n,k)=>running().find(j=>jobTunnel(j)===n&&(!k||j.kind===k));
 export const lastJob=(n,k)=>S.jobs.find(j=>j.state!=='running'&&j.kind===k&&jobTunnel(j)===n);
-export function stopStore(){closeLive();clearEntry();S.me=null;S.rawOv=null;S.ov=null;fleetScope=S.fleetScope=false;S.network=[];S.total=null;S.fleetLive={}}
+export function stopStore(){closeLive();clearEntry();hooks.clearBoot?.();S.me=null;S.rawOv=null;S.ov=null;fleetScope=S.fleetScope=false;S.network=[];S.total=null;S.fleetLive={}}
 /* ---- speed tests kept by the server, newest first ---- */
 export async function loadTests(){const j=await get('speedtests');if(j)S.tests=j.rows||[];return S.tests||[]}
 export const testsOf=n=>(S.tests||[]).filter(r=>(!n||r.name===n)&&(r.down||r.up));
@@ -192,16 +192,18 @@ export const testsOf=n=>(S.tests||[]).filter(r=>(!n||r.name===n)&&(r.down||r.up)
 export function usual(n,k='down',before=Infinity){const a=testsOf(n).filter(r=>r.t<before&&r[k]>0).slice(0,10).map(r=>r[k]).sort((x,y)=>x-y);return a.length>1?a[Math.floor(a.length/2)]:0}
 export const toastErr=m=>toast(m,true);
 /* ---- slower data shared by the pages: per-port use, traffic totals, the chart's longer ranges ---- */
-S.ports={};S.tr=null;S.tp={};S.uptime=null;let at={};
-const every=(k,ms,f)=>{const n=Date.now();if(at[k]&&n-at[k]<ms)return Promise.resolve(false);at[k]=n;return f().then(()=>true)};
-export const stale=k=>{delete at[k]};
-export const loadPorts=(n,ms=15000)=>every('p:'+n,ms,async()=>{const j=await get('tunnels/'+enc(n)+'/ports');if(j)S.ports[n]=j.ports||[]});
+S.ports={};S.tr=null;S.tp={};S.uptime=null;let at={},inflight={};
+const every=(k,ms,f)=>{const n=Date.now();if(at[k]&&n-at[k]<ms)return Promise.resolve(false);if(inflight[k])return inflight[k];const seq=scopeSeq;
+  const p=f().then(ok=>{if(inflight[k]===p)delete inflight[k];if(ok==null||seq!==scopeSeq)return false;at[k]=Date.now();return true},()=>{if(inflight[k]===p)delete inflight[k];return false});
+  return inflight[k]=p};
+export const stale=k=>{delete at[k];delete inflight[k]};
+export const loadPorts=(n,ms=15000)=>every('p:'+n,ms,async()=>{const j=await get('tunnels/'+enc(n)+'/ports');if(j)S.ports[n]=j.ports||[];return j});
 export const loadAllPorts=()=>Promise.all(tunnels().filter(t=>t.active).map(t=>loadPorts(t.name))).then(a=>a.some(Boolean));
-export const loadTraffic=(d=30,ms=60000)=>every('tr'+d,ms,async()=>{const j=await get('traffic?days='+d);if(j){S.tr=j;S.trDays=d}});
-export const loadRange=h=>every('tp'+h,h>1?60000:15000,async()=>{const j=await get('throughput?h='+h);if(j)S.tp[h]=j});
+export const loadTraffic=(d=30,ms=60000)=>every('tr'+d,ms,async()=>{const j=await get('traffic?days='+d);if(j){S.tr=j;S.trDays=d}return j});
+export const loadRange=h=>every('tp'+h,h>1?60000:15000,async()=>{const j=await get('throughput?h='+h);if(j)S.tp[h]=j;return j});
 /* the hour-by-hour record of every server: CPU, memory, disk and network */
-export const loadHosts=(h=24)=>every('hosts'+h,9000,async()=>{const j=await get('hosts?h='+h);if(j){S.hosts[h]=j;hooks.hosts()}});
-export const loadUptime=()=>every('up',60000,async()=>{const j=await get('uptime?days=30');if(j)S.uptime=(j.outages||[]).map(o=>o.open?{...o,now:true}:o)});
+export const loadHosts=(h=24)=>every('hosts'+h,9000,async()=>{const j=await get('hosts?h='+h);if(j){S.hosts[h]=j;hooks.hosts()}return j});
+export const loadUptime=()=>every('up',60000,async()=>{const j=await get('uptime?days=30');if(j)S.uptime=(j.outages||[]).map(o=>o.open?{...o,now:true}:o);return j});
 export const todayOf=n=>{const x=S.tr&&S.tr.totals&&S.tr.totals[n];return x&&x.today?x.today[0]+x.today[1]:0};
-export const portsOf=t=>(t.ports||[]).map(raw=>{const s=String(raw).trim(),m=/^(\d+)(?:(?::|→|->)(\d+))?(?:\/(\w+))?$/.exec(s);const here=m?m[1]:s,udp=m&&m[3]==='udp',u=(S.ports[t.name]||[]).find(p=>p.port===here||p.port===here+'/udp');return{raw:s,here,exit:(m&&m[2])||here,udp,u:u||null}});
+export const portsOf=t=>(t.ports||[]).map(raw=>{const s=String(raw).trim(),m=/^(\d+)(?:(?::|→|->)(\d+))?(?:\/(\w+))?$/.exec(s);const here=m?m[1]:s,udp=m&&m[3]==='udp',list=S.ports[t.name]||[],u=udp?(list.find(p=>p.port===here+'/udp')||list.find(p=>p.port===here)):list.find(p=>p.port===here);return{raw:s,here,exit:(m&&m[2])||here,udp,u:u||null}});
 export const usedPorts=()=>{const s=new Set();tunnels().forEach(t=>portsOf(t).forEach(p=>s.add(p.here+(p.udp?'/udp':''))));return s};

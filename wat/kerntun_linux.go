@@ -209,6 +209,7 @@ func (k *kernTun) create(me int, local, remote net.IP, port int) error {
 	}
 	if err != nil {
 		_ = kernIP("link", "del", "dev", k.dev)
+		k.fw.clear()
 	}
 	return err
 }

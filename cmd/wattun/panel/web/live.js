@@ -1,7 +1,7 @@
 // The live pieces several pages share: the speed card, latency lanes, the uptime card, the start-up overlay.
 import {led} from './matrix.js';
 import {h,sum,live,onLeave,small,card,btn,seg,tb,spl,dur,bytes,rateVal,rateStr,rateUnit} from './ui.js';
-import {S,series,seed,loadRange,tunnels,tun,colOf,isUp,act,enc,loadOverview,hooks} from './store.js';
+import {S,entryID,series,seed,loadRange,tunnels,tun,colOf,isUp,act,enc,loadOverview,hooks} from './store.js';
 import {ribbons} from './charts.js';
 import {plot} from './plot.js';
 import {go} from './app.js';
@@ -41,9 +41,16 @@ export function upCard(cls){const all=(S.ov.watchdog||[]).slice(),W=[...all].sor
   return card(cls,['Uptime',small('last 24 h')],btn('History','',()=>go('traffic/uptime')),!all.length?h('p.mut.pe',null,'Watching starts with the first tunnel.'):[h('div.upt',null,h('div.mid',null,seen.length?spl(Math.floor(avg*100)/100,'%'):'–'),h('div.facts2.n',null,h('span',null,h('b',null,n),n===1?' outage':' outages'),n?h('span',null,'longest ',h('b',null,dur(lg))):h('span',null,'nothing was cut'))),ribbons(shown,{col:colOf}),all.length>5&&h('p.hint',null,'The 5 with the most downtime of '+all.length+'.')])}
 export const ribbonOf=(n,o)=>{const w=wdOf(n);return w?ribbons([{...w,off:!(tun(n)||{}).active}],{names:false,axis:true,...o}):h('p.mut.pe',null,'Not watched yet.')};
 /* ---- start, stop, restart: the state follows what the stream really says ---- */
-const BOOT={};export const boots=()=>BOOT;const STAGES=[['Asking the engine',0],['Opening the port and the carrier',1.2],['Dialing the other side',3],['Waiting for the link',7]];
+const BOOT={};export const boots=()=>BOOT;
+const bootKey=(n,id=entryID)=>(id||'')+':'+n;
+export function clearBoot(){for(const k in BOOT)delete BOOT[k]}
+hooks.clearBoot=clearBoot;
+const STAGES=[['Asking the engine',0],['Opening the port and the carrier',1.2],['Dialing the other side',3],['Waiting for the link',7]];
 export async function unit(n,verb){const t=tun(n);if(!t||S.busy[n])return;if(verb==='stop'){const l=S.live[n]||{};const r=await act('tunnels/'+enc(n)+'/stop',{title:'Stop '+n+'?',confirm:(l.conns?l.conns+' connections run through it right now. ':'')+'It stays stopped until you start it.',danger:true,ok:'Stop it'});if(r)await loadOverview();return r}
-  S.busy[n]=verb==='start'?'Starting':'Restarting';const b=BOOT[n]={t0:Date.now(),verb,fail:''};hooks.live(true);const r=await act('tunnels/'+enc(n)+'/'+verb);const t1=S.t,done=(m)=>{delete S.busy[n];if(m){b.fail=m;setTimeout(()=>{if(BOOT[n]===b){delete BOOT[n];hooks.live(true)}},6000)}else{b.ok=true;setTimeout(()=>{if(BOOT[n]===b)delete BOOT[n];hooks.live(true)},700)}loadOverview();hooks.live(true)};
-  if(!r)return done('The '+verb+' was refused');const from=Date.now();let gone=verb==='start';const iv=setInterval(()=>{const l=S.live[n],s=(Date.now()-from)/1000;if(!l||!l.alive)gone=true;if(l&&l.metrics&&l.alive&&S.t>t1+1&&(gone||s>4)){clearInterval(iv);done('')}else if(s>45){clearInterval(iv);done('No link after 45 s. The log says why')}},250);return r}
+  const eid=entryID,me=S.me,bk=bootKey(n,eid);
+  S.busy[n]=verb==='start'?'Starting':'Restarting';const b=BOOT[bk]={t0:Date.now(),verb,fail:''};hooks.live(true);const r=await act('tunnels/'+enc(n)+'/'+verb);
+  if(entryID!==eid||S.me!==me){if(BOOT[bk]===b)delete BOOT[bk];return r}
+  const t1=S.t,done=(m)=>{if(entryID===eid)delete S.busy[n];if(m){b.fail=m;setTimeout(()=>{if(BOOT[bk]===b){delete BOOT[bk];hooks.live(true)}},6000)}else{b.ok=true;setTimeout(()=>{if(BOOT[bk]===b){delete BOOT[bk];hooks.live(true)}},700)}if(S.me===me&&entryID===eid){loadOverview();hooks.live(true)}};
+  if(!r)return done('The '+verb+' was refused');const from=Date.now();let gone=verb==='start';const iv=setInterval(()=>{if(entryID!==eid||S.me!==me||BOOT[bk]!==b){clearInterval(iv);if(BOOT[bk]===b)delete BOOT[bk];return}const l=S.live[n],s=(Date.now()-from)/1000;if(!l||!l.alive)gone=true;if(l&&l.metrics&&l.alive&&S.t>t1+1&&(gone||s>4)){clearInterval(iv);done('')}else if(s>45){clearInterval(iv);done('No link after 45 s. The log says why')}},250);return r}
 export function bootView(n){const mx=h('div.bm',{'aria-hidden':'true'},Array.from({length:84},(_,i)=>h('i',{css:{'--x':i%28}}))),l=h('b'),s=h('span.mut.n'),e=h('div.boot',{hidden:true,role:'status'},mx,h('div',null,l,s));
-  const f=()=>{const b=BOOT[n];e.hidden=!b;if(!b)return;const x=(Date.now()-b.t0)/1000,k=STAGES.filter(q=>x>=q[1]).length-1;l.textContent=b.fail||(b.ok?n+' is up':(b.verb==='start'?'Starting ':'Restarting ')+n);s.textContent=b.fail?'':b.ok?'':STAGES[k][0]+', '+Math.floor(x)+' s';e.classList.toggle('bad',!!b.fail);const p=b.ok?28:Math.min(27,28*(1-Math.exp(-x/4)));[...mx.children].forEach((d,i)=>d.classList.toggle('on',i%28<p))};f();const iv=setInterval(f,120);onLeave(()=>clearInterval(iv));return e}
+  const f=()=>{const b=BOOT[bootKey(n)];e.hidden=!b;if(!b)return;const x=(Date.now()-b.t0)/1000,k=STAGES.filter(q=>x>=q[1]).length-1;l.textContent=b.fail||(b.ok?n+' is up':(b.verb==='start'?'Starting ':'Restarting ')+n);s.textContent=b.fail?'':b.ok?'':STAGES[k][0]+', '+Math.floor(x)+' s';e.classList.toggle('bad',!!b.fail);const p=b.ok?28:Math.min(27,28*(1-Math.exp(-x/4)));[...mx.children].forEach((d,i)=>d.classList.toggle('on',i%28<p))};f();const iv=setInterval(f,120);onLeave(()=>clearInterval(iv));return e}

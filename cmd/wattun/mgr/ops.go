@@ -6,6 +6,8 @@ package mgr
 // signature `openssl dgst -sha256 -verify` checks) with the pinned key.
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -65,6 +67,23 @@ kOz6RCGwu95l2iwrxbK1MdkCAwEAAQ==
 -----END PUBLIC KEY-----`
 
 func repo() string { return envOr("WAT_REPO", "kiarash-re/WatTunnel") }
+
+// sigPubOverride returns the PEM public key configured via WAT_SIG_PUB (either
+// inline PEM or a path to a PEM file), or "" to use the pinned sigPub.
+func sigPubOverride() string {
+	v := strings.TrimSpace(os.Getenv("WAT_SIG_PUB"))
+	if v == "" {
+		return ""
+	}
+	if strings.Contains(v, "-----BEGIN ") {
+		return v
+	}
+	b, err := os.ReadFile(v)
+	if err != nil {
+		return v // non-empty invalid PEM so sumsVerify fails closed
+	}
+	return string(b)
+}
 
 // sumsVerify checks sig over the SHA256SUMS file with the pinned key (or pubPEM).
 func sumsVerify(sums, sig []byte, pubPEM string) bool {
@@ -314,7 +333,7 @@ func update(args []string) bool {
 				Err("Offline bundle '" + from + "' is missing SHA256SUMS or SHA256SUMS.sig.")
 				return false
 			}
-			if !sumsVerify(sums, sig, "") {
+			if !sumsVerify(sums, sig, sigPubOverride()) {
 				Err("Signature verification failed on the bundle's SHA256SUMS.")
 				return false
 			}
@@ -329,7 +348,7 @@ func update(args []string) bool {
 		ienv = append(ienv, "WAT_OFFLINE_DIR="+dir)
 	case os.Getenv("WAT_ALLOW_UNSIGNED_UPDATE") == "1":
 		Warn("WAT_ALLOW_UNSIGNED_UPDATE=1: fetching the installer without a signature check (only if you trust the source).")
-		u := uURLPrefix + "https://raw.githubusercontent.com/" + repo() + "/main/install.sh"
+		u := uURLPrefix + "https://raw.githubusercontent.com/" + repo() + "/custom/install.sh"
 		if err := spin("Downloading the installer", func() error { return download(inst, u) }); err != nil || !startsWithShebang(inst) {
 			Err("Update failed (could not download the installer). If GitHub is blocked: " + P.Self + " update --from <bundle.tar.gz> or set an update proxy in Settings.")
 			return false
@@ -356,7 +375,7 @@ func update(args []string) bool {
 			if dlErr == nil {
 				sums, _ := os.ReadFile(sumsP)
 				sig, _ := os.ReadFile(sigP)
-				verified = sumsVerify(sums, sig, "") && sumsHas(sums, "install.sh", fileSHA(inst))
+				verified = sumsVerify(sums, sig, sigPubOverride()) && sumsHas(sums, "install.sh", fileSHA(inst))
 			}
 			if verified {
 				if pre != uURLPrefix { // the installer fetches the binaries through the same mirror
@@ -423,6 +442,7 @@ func update(args []string) bool {
 		Ok("Manager updated.")
 	}
 	restartStale()
+	panelRestartIfOn()
 	return true
 }
 
@@ -451,6 +471,113 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return os.Rename(tmp, dst)
 }
 
+// extractTarSafe extracts a .tar or .tar.gz archive into dst using Go's
+// archive/tar, validating every entry before writing and rejecting absolute
+// paths, path traversal (".."), symlinks, hardlinks, device nodes, and FIFOs.
+func extractTarSafe(src, dst string) error {
+	const (
+		maxFileSize  = 256 << 20 // 256 MiB per file
+		maxTotalSize = 512 << 20 // 512 MiB total
+	)
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	var magic [2]byte
+	n, _ := io.ReadFull(f, magic[:])
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+
+	var r io.Reader = f
+	if n == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return err
+		}
+		defer gz.Close()
+		r = gz
+	}
+
+	dstClean := filepath.Clean(dst)
+	tr := tar.NewReader(r)
+	var total int64
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if h.Typeflag == tar.TypeXGlobalHeader || h.Typeflag == tar.TypeXHeader {
+			continue
+		}
+		switch h.Typeflag {
+		case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
+		default:
+			return fmt.Errorf("unsafe archive entry type %q for %q", h.Typeflag, h.Name)
+		}
+		if h.Name == "" || strings.HasPrefix(h.Name, "/") || strings.HasPrefix(h.Name, "\\") || filepath.IsAbs(h.Name) {
+			return fmt.Errorf("unsafe absolute path in archive: %q", h.Name)
+		}
+		for _, part := range strings.FieldsFunc(h.Name, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if part == ".." {
+				return fmt.Errorf("unsafe path traversal in archive: %q", h.Name)
+			}
+		}
+		rel := filepath.Clean(filepath.FromSlash(h.Name))
+		if rel == "." {
+			if h.Typeflag == tar.TypeDir {
+				continue
+			}
+			return fmt.Errorf("unsafe archive entry path: %q", h.Name)
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return fmt.Errorf("unsafe path traversal in archive: %q", h.Name)
+		}
+		target := filepath.Join(dstClean, rel)
+		if !strings.HasPrefix(target, dstClean+string(filepath.Separator)) {
+			return fmt.Errorf("archive entry escapes destination: %q", h.Name)
+		}
+
+		if h.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if h.Size < 0 || h.Size > maxFileSize {
+			return fmt.Errorf("archive entry %q exceeds size limit", h.Name)
+		}
+		total += h.Size
+		if total > maxTotalSize {
+			return fmt.Errorf("archive exceeds total size limit")
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		mode := (os.FileMode(h.Mode) & 0o755) | 0o600
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			return err
+		}
+		written, copyErr := io.Copy(out, io.LimitReader(tr, maxFileSize+1))
+		closeErr := out.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if written > maxFileSize {
+			return fmt.Errorf("archive entry %q exceeds size limit", h.Name)
+		}
+	}
+}
+
 // resolveOfflineBundle returns the directory holding install.sh: the path
 // itself, or the archive extracted under dst.
 func resolveOfflineBundle(src, dst string) (string, bool) {
@@ -461,15 +588,17 @@ func resolveOfflineBundle(src, dst string) (string, bool) {
 		return src, true
 	}
 	if fileExists(src) && os.MkdirAll(dst, 0o700) == nil {
-		if exec.Command("tar", "-xzf", src, "-C", dst).Run() == nil || exec.Command("tar", "-xf", src, "-C", dst).Run() == nil {
-			if dirHasInstaller(dst) {
-				return dst, true
-			}
-			ds, _ := os.ReadDir(dst)
-			for _, d := range ds {
-				if p := filepath.Join(dst, d.Name()); d.IsDir() && dirHasInstaller(p) {
-					return p, true
-				}
+		if err := extractTarSafe(src, dst); err != nil {
+			Err("Invalid offline bundle '" + src + "': " + err.Error())
+			return "", false
+		}
+		if dirHasInstaller(dst) {
+			return dst, true
+		}
+		ds, _ := os.ReadDir(dst)
+		for _, d := range ds {
+			if p := filepath.Join(dst, d.Name()); d.IsDir() && dirHasInstaller(p) {
+				return p, true
 			}
 		}
 	}
@@ -563,9 +692,19 @@ func rollback(yes bool) {
 		return
 	}
 	rb := P.Bin + ".rb"
-	if copyFile(P.Bin, rb, 0o755) != nil || os.Rename(prev, P.Bin) != nil || os.Rename(rb, prev) != nil {
+	if copyFile(P.Bin, rb, 0o755) != nil {
+		_ = os.Remove(rb)
 		Err("Roll back failed; check " + P.Bin + " and " + prev + ".")
 		return
+	}
+	if os.Rename(prev, P.Bin) != nil {
+		_ = os.Remove(rb)
+		Err("Roll back failed; check " + P.Bin + " and " + prev + ".")
+		return
+	}
+	if err := os.Rename(rb, prev); err != nil {
+		_ = os.Remove(rb)
+		Warn("Rolled back " + P.Bin + ", but could not save previous copy to " + prev + ": " + err.Error())
 	}
 	if P.EngineBin != "" && P.EngineBin != P.Bin && fileExists(P.EngineBin+".prev") {
 		eprev := P.EngineBin + ".prev"
@@ -626,7 +765,7 @@ func bundleCmd(arch, out string) bool {
 	}
 	sums, _ := os.ReadFile(filepath.Join(sub, "SHA256SUMS"))
 	sig, _ := os.ReadFile(filepath.Join(sub, "SHA256SUMS.sig"))
-	if !sumsVerify(sums, sig, "") {
+	if !sumsVerify(sums, sig, sigPubOverride()) {
 		Err("Signature check on SHA256SUMS failed; refusing to create an unverified bundle.")
 		return false
 	}

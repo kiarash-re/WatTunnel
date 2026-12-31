@@ -4,59 +4,6 @@ import {S,entryID,fleetScope,switchEntry,fleetRows,act,tunnels,khOf,exitLabel,ci
 import {newTunnel} from './wizard.js';
 import {go} from './app.js';
 
-const STYLE_ID='wt-cmdk-css';
-const CSS=`
-dialog.wt-cmdk{padding:0;margin:min(14vh,110px) auto auto;width:min(560px,calc(100vw - 24px));max-height:min(560px,calc(100dvh - 48px));border-radius:18px;background:var(--card);color:var(--fg);border:1px solid var(--line2);box-shadow:0 24px 70px rgba(0,0,0,.55);overflow:hidden;display:flex;flex-direction:column}
-dialog.wt-cmdk:not([open]){display:none}
-dialog.wt-cmdk::backdrop{background:rgba(8,8,9,.62);backdrop-filter:blur(12px)}
-.wt-cmdk-top{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
-.wt-cmdk-top svg{width:16px;height:16px;color:var(--dim);flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.wt-cmdk-in{flex:1;min-width:0;border:0;background:none;color:var(--fg);font:400 15px/1.3 var(--sans);outline:none;padding:2px 0}
-.wt-cmdk-in::placeholder{color:var(--dim)}
-.wt-cmdk-kbd{font:500 11px var(--mono);color:var(--dim);background:var(--well);border:1px solid var(--line2);border-radius:6px;padding:2px 6px;line-height:1.3;flex:none}
-.wt-cmdk-list{overflow-y:auto;padding:6px;max-height:min(410px,56vh);scrollbar-width:thin}
-.wt-cmdk-grp{font:500 11px var(--sans);letter-spacing:.04em;text-transform:uppercase;color:var(--dim);padding:10px 10px 4px}
-.wt-cmdk-grp:first-child{padding-top:4px}
-.wt-cmdk-it{display:flex;align-items:center;gap:11px;width:100%;border:0;border-radius:11px;background:none;color:var(--fg);padding:8px 10px;text-align:left;cursor:pointer;transition:background .12s}
-.wt-cmdk-it:hover,.wt-cmdk-it.on{background:var(--hover)}
-.wt-cmdk-ic{width:22px;height:22px;border-radius:7px;background:var(--well);display:grid;place-items:center;flex:none;color:var(--mut)}
-.wt-cmdk-it.on .wt-cmdk-ic{background:var(--line2);color:var(--fg)}
-.wt-cmdk-ic .i{width:14px;height:14px}
-.wt-cmdk-ic .d{width:7px;height:7px}
-.wt-cmdk-tx{flex:1;min-width:0;display:grid;gap:1px}
-.wt-cmdk-t{font-size:13.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wt-cmdk-s{font-size:12px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wt-cmdk-hl{background:none;color:var(--greenT);font-weight:600}
-.wt-cmdk-meta{font-size:12px;color:var(--dim);white-space:nowrap;flex:none;display:inline-flex;align-items:center;gap:6px}
-.wt-cmdk-badge{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--well);color:var(--mut)}
-.wt-cmdk-badge.up{background:var(--greenB);color:var(--greenT)}
-.wt-cmdk-badge.down{background:var(--redB);color:var(--redT)}
-.wt-cmdk-badge.slow{background:var(--orangeB);color:var(--orangeT)}
-.wt-cmdk-empty{padding:30px 16px;text-align:center;color:var(--dim);font-size:13px}
-.wt-cmdk-foot{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:8px 14px;border-top:1px solid var(--line);font-size:11.5px;color:var(--dim)}
-.wt-cmdk-foot span{display:inline-flex;align-items:center;gap:5px}
-`;
-
-let sheetDone=false;
-function ensureStyle(){
-  if(typeof document==='undefined')return;
-  if(!document.getElementById?.(STYLE_ID)){
-    const st=document.createElement('style');
-    st.id=STYLE_ID;
-    st.textContent=CSS;
-    const host=document.head||document.body;
-    if(host&&typeof host.append==='function')host.append(st);
-  }
-  if(!sheetDone&&typeof CSSStyleSheet==='function'&&'adoptedStyleSheets' in document){
-    sheetDone=true;
-    try{
-      const sh=new CSSStyleSheet();
-      sh.replaceSync(CSS);
-      document.adoptedStyleSheets=[...document.adoptedStyleSheets,sh];
-    }catch(e){}
-  }
-}
-
 /* fuzzy matcher: scores exact / prefix / word-boundary / subsequence matches and returns matched indices in title */
 function fuzzyMatch(query,text){
   const q=query.toLowerCase(),t=String(text||'').toLowerCase();
@@ -151,9 +98,12 @@ async function checkUpdates(){
   loadOverview();
 }
 
+const PAGES=new Set(['overview','tunnels','servers','traffic','jobs','activity','settings']);
 function scopePageForSwitch(){
-  const p=(location.hash||'').replace(/^#/,'').split('/')[0];
-  return p==='tunnels'?'tunnels':undefined;
+  let raw='';
+  try{raw=decodeURIComponent((location.hash||'').replace(/^#/,'').split('/')[0])}catch(e){}
+  const p={kharej:'servers',system:'servers'}[raw]||raw;
+  return PAGES.has(p)?p:'overview';
 }
 
 function buildItems(){
@@ -272,23 +222,26 @@ export function closeCmdk(){
 export function openCmdk(){
   if(!S.me||!S.ov||typeof document==='undefined')return;
   if(activeDlg){closeCmdk();return}
-  ensureStyle();
   const prevFocus=document.activeElement;
   const all=buildItems();
   let shown=[],sel=0,query='';
+  const listId='wt-cmdk-list';
 
   const searchSvg=sv('svg',{viewBox:'0 0 24 24','aria-hidden':'true'},sv('circle',{cx:'11',cy:'11',r:'7'}),sv('path',{d:'M20 20l-3.5-3.5'}));
   const inp=h('input.wt-cmdk-in',{
     type:'text',
+    role:'combobox',
+    'aria-expanded':'true',
+    'aria-controls':listId,
+    'aria-autocomplete':'list',
     placeholder:'Jump to entry, tunnel, or action…',
     'aria-label':'Command palette',
     autocomplete:'off',
-    spellcheck:'false',
-    css:{flex:'1','min-width':'0',border:'0',background:'none',color:'var(--fg)',outline:'none'}
+    spellcheck:'false'
   });
-  const list=h('div.wt-cmdk-list',{role:'listbox','aria-label':'Commands',css:{'overflow-y':'auto',padding:'6px','max-height':'min(410px,56vh)'}});
+  const list=h('div.wt-cmdk-list',{id:listId,role:'listbox','aria-label':'Commands'});
   const isMac=typeof navigator!=='undefined'&&/Mac|iPhone|iPad/i.test(navigator.platform||navigator.userAgent||'');
-  const foot=h('div.wt-cmdk-foot',{css:{display:'flex','align-items':'center',gap:'14px',padding:'8px 14px','border-top':'1px solid var(--line)','font-size':'11.5px',color:'var(--dim)'}},
+  const foot=h('div.wt-cmdk-foot',null,
     h('span',null,h('kbd.wt-cmdk-kbd',null,'↑↓'),'navigate'),
     h('span',null,h('kbd.wt-cmdk-kbd',null,'↵'),'select'),
     h('span',null,h('kbd.wt-cmdk-kbd',null,'esc'),'close'),
@@ -297,7 +250,6 @@ export function openCmdk(){
 
   const d=h('dialog.wt-cmdk',{
     'aria-label':'Command palette',
-    css:{padding:'0',margin:'min(14vh,110px) auto auto',width:'min(560px,calc(100vw - 24px))','border-radius':'18px',background:'var(--card)',color:'var(--fg)',border:'1px solid var(--line2)',overflow:'hidden'},
     onpointerdown:e=>{if(e.target===d)closeCmdk()},
     onclose:()=>{
       if(activeDlg===d)activeDlg=null;
@@ -306,7 +258,7 @@ export function openCmdk(){
       if(prevFocus&&prevFocus.isConnected&&typeof prevFocus.focus==='function')prevFocus.focus({preventScroll:true});
     }
   },
-    h('div.wt-cmdk-top',{css:{display:'flex','align-items':'center',gap:'10px',padding:'12px 14px','border-bottom':'1px solid var(--line)'}},searchSvg,inp,h('kbd.wt-cmdk-kbd',null,'ESC')),
+    h('div.wt-cmdk-top',null,searchSvg,inp,h('kbd.wt-cmdk-kbd',null,'ESC')),
     list,
     foot
   );
@@ -326,6 +278,8 @@ export function openCmdk(){
       b.setAttribute('aria-selected',String(on));
       if(on&&scroll&&typeof b.scrollIntoView==='function')b.scrollIntoView({block:'nearest'});
     });
+    if(shown.length)inp.setAttribute('aria-activedescendant','wt-cmdk-opt-'+sel);
+    else inp.removeAttribute('aria-activedescendant');
   };
 
   const paint=()=>{
@@ -343,6 +297,7 @@ export function openCmdk(){
     if(sel>=shown.length)sel=Math.max(0,shown.length-1);
 
     if(!shown.length){
+      inp.removeAttribute('aria-activedescendant');
       list.replaceChildren(h('div.wt-cmdk-empty',null,'No matches for “'+q+'”.'));
       return;
     }
@@ -360,6 +315,7 @@ export function openCmdk(){
         ?h('span.wt-cmdk-ic',null,ico(item.icon))
         :h('span.wt-cmdk-ic',null,h('i.d',{css:{color:item.dot||'var(--dim)'}}));
       const row=h('button.wt-cmdk-it'+(idx===sel?'.on':''),{
+        id:'wt-cmdk-opt-'+idx,
         type:'button',
         role:'option',
         'aria-selected':idx===sel,
@@ -379,6 +335,7 @@ export function openCmdk(){
       nodes.push(row);
     });
     list.replaceChildren(...nodes);
+    inp.setAttribute('aria-activedescendant','wt-cmdk-opt-'+sel);
   };
 
   inp.addEventListener('input',()=>{query=inp.value;sel=0;paint()});
@@ -411,16 +368,16 @@ function isTypingTarget(el){
   return tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||!!el.isContentEditable;
 }
 
-/* auto-register global Cmd+K / Ctrl+K listener on load (capture phase so it supersedes app.js's bubble listener) */
+/* auto-register global Cmd+K / Ctrl+K listener on load (capture phase) */
 if(!globalThis.__wtCmdkInit){
   globalThis.__wtCmdkInit=true;
   globalThis.addEventListener?.('keydown',e=>{
-    if(!(e.metaKey||e.ctrlKey)||e.altKey||e.key?.toLowerCase()!=='k')return;
+    if(!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey||e.key?.toLowerCase()!=='k')return;
     if(!S.me||!S.ov)return;
     if(activeDlg){
       e.preventDefault();
-      e.stopImmediatePropagation();
-      e.stopPropagation();
+      e.stopImmediatePropagation?.();
+      e.stopPropagation?.();
       closeCmdk();
       return;
     }
@@ -428,8 +385,8 @@ if(!globalThis.__wtCmdkInit){
     // Always open on Cmd+K; on Ctrl+K open when not typing in an input
     if(!e.metaKey&&isTypingTarget(e.target))return;
     e.preventDefault();
-    e.stopImmediatePropagation();
-    e.stopPropagation();
+    e.stopImmediatePropagation?.();
+    e.stopPropagation?.();
     openCmdk();
   },true);
 }

@@ -1,6 +1,6 @@
 // The panel's two charts: a line that flows with the clock (plot) and columns that grow from the ground (bars).
 // A chart keeps its picture between redraws of a page: new numbers move it, nothing starts over.
-import {RM,h,cv,tipAt,tipOff,tb,hm,hms,rateUnit} from './ui.js';
+import {RM,h,cv,tipAt,tipOff,tb,hm,hms,onLeave,rateUnit} from './ui.js';
 import {mount,rgb,fit,fresh} from './matrix.js';
 export const nice=v=>{if(!(v>0))return 1;const p=10**Math.floor(Math.log10(v));return [1,1.5,2,3,4,5,6,8,10].map(x=>x*p).find(x=>x>=v*.999)};
 const ease=t=>t<=0?0:t>=1?1:1-(1-t)**3,MEM={};
@@ -43,7 +43,7 @@ export function plot(get,o){const c=h('canvas',{'aria-hidden':'true'}),pulse=h('
       if(!o.bare){const s=D.span>172800?o.day(t):D.span>7200?hm(t):hms(t);x.font='500 11.5px '+cv('--sans');const w=x.measureText(s).width+16,cx=Math.max(l+w/2,Math.min(W-w/2,px));x.globalAlpha=ha;x.fillStyle=`rgb(${fg})`;x.beginPath();x.roundRect(cx-w/2,H-20,w,19,9.5);x.fill();x.fillStyle=`rgb(${cd})`;x.textAlign='center';x.fillText(s,cx,H-6.5);x.globalAlpha=1}
       if(on&&(Math.abs(px-saidX)>.4||now-said>500)){said=now;saidX=px;const r=box.getBoundingClientRect(),V=F.map(f=>f(t)),y=Y(Math.max(...cols.map(at)));tipAt(box,r.left+px,r.top+y,r.bottom,o.tip?o.tip(t,V,D):tb(D.series[0].n||'Download',val(V[0]),D.rows?D.rows(t):[],D.series[1]?(D.series[1].n||'Upload')+' '+val(V[1]):''))}}
     return D.live||!!from||dirty||m.fast});
-  const ro=new ResizeObserver(()=>{const w=box.clientWidth,k=box.clientHeight;if(w&&(w!==W||k!==H)){x=fit(c,W=w,H=k);dirty=true;m.wake()}});ro.observe(box);
+  const ro=new ResizeObserver(()=>{const w=box.clientWidth,k=box.clientHeight;if(w&&(w!==W||k!==H)){x=fit(c,W=w,H=k);dirty=true;m.wake()}});ro.observe(box);onLeave(()=>ro.disconnect());
   if(!o.quiet){const mv=e=>{const p=e.clientX-box.getBoundingClientRect().left;ht=Math.max(L(),Math.min(W-R(),p));if(!on&&ha<.05)hx=ht;on=true;m.wake()};box.addEventListener('pointermove',mv);box.addEventListener('pointerdown',mv);box.addEventListener('pointerleave',()=>{on=false;tipOff(box);m.wake()})}
   load();box.redraw=()=>{load();m.wake()};return box}
 /* one tile of the lattice per colour and size, moved by a transform */

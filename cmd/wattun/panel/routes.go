@@ -94,7 +94,7 @@ var routes = []route{
 	{"POST", "tunnels/*/diagnose", tierManage, 0, (*Server).apiDiagnose},
 	{"POST", "tunnels/*/bond-mode", tierManage, 0, (*Server).apiBondMode},
 	{"POST", "tunnels/*/mute", tierManage, 0, (*Server).apiMute},
-	{"POST", "tunnels/*/token", tierManage, 0, (*Server).apiToken},
+	{"POST", "tunnels/*/token", tierFull, 0, (*Server).apiToken},
 	{"POST", "tunnels/*/delete", tierFull, 0, (*Server).apiDelete},
 	{"GET", "tunnels/*/ports", tierRead, 0, (*Server).apiTunnelPorts},
 	{"POST", "tunnels/*/quota-reset", tierManage, 0, (*Server).apiQuotaReset},
@@ -104,14 +104,14 @@ var routes = []route{
 	{"POST", "kharej/*/remove", tierFull, 0, (*Server).apiKharejRemove},
 	{"POST", "kharej-add", tierManage, 0, (*Server).apiKharejAdd},
 	{"GET", "pairing", tierRead, 0, (*Server).apiPairing},
-	{"POST", "pairing", tierManage, 0, (*Server).apiPairingMake},
+	{"POST", "pairing", tierFull, 0, (*Server).apiPairingMake},
 	{"POST", "new", tierManage, 0, (*Server).apiNew},
 	{"POST", "kharej/*/tunnel", tierManage, 0, (*Server).apiKharejUnit},
 	{"POST", "kharej/*/keyrotate", tierManage, 0, (*Server).apiKharejKeyRotate},
-	{"POST", "kharej/*/update", tierManage, 0, (*Server).apiKharejUpdate},
-	{"POST", "kharej/*/daemon", tierManage, 0, (*Server).apiKharejDaemon},
-	{"POST", "kharej/*/backup", tierManage, 0, (*Server).apiKharejBackup},
-	{"POST", "kharej/*/token", tierManage, 0, (*Server).apiKharejToken},
+	{"POST", "kharej/*/update", tierFull, 0, (*Server).apiKharejUpdate},
+	{"POST", "kharej/*/daemon", tierFull, 0, (*Server).apiKharejDaemon},
+	{"POST", "kharej/*/backup", tierFull, 0, (*Server).apiKharejBackup},
+	{"POST", "kharej/*/token", tierFull, 0, (*Server).apiKharejToken},
 	{"GET", "kharej/*/status", tierRead, 0, (*Server).apiKharejStatus},
 	{"GET", "kharej/*/procs", tierRead, 0, (*Server).apiKharejProcs},
 	{"GET", "procs", tierRead, 0, (*Server).apiProcs},
@@ -121,13 +121,13 @@ var routes = []route{
 	{"POST", "ipv6/test", tierRead, 0, (*Server).apiIPv6Test},
 	{"GET", "hosts", tierRead, 0, (*Server).apiHosts},
 	{"GET", "kharej/*/audit", tierRead, 0, (*Server).apiKharejAudit},
-	{"POST", "update", tierManage, 0, (*Server).apiUpdateHere},
-	{"POST", "update-all", tierManage, 0, (*Server).apiUpdateAll},
+	{"POST", "update", tierFull, 0, (*Server).apiUpdateHere},
+	{"POST", "update-all", tierFull, 0, (*Server).apiUpdateAll},
 	{"POST", "update-check", tierManage, 0, (*Server).apiUpdateCheck},
-	{"POST", "rollback", tierManage, 0, (*Server).apiRollback},
+	{"POST", "rollback", tierFull, 0, (*Server).apiRollback},
 	{"GET", "backups", tierRead, 0, (*Server).apiBackups},
 	{"POST", "backups", tierManage, 0, (*Server).apiBackupNow},
-	{"POST", "backups/*/download", tierManage, 0, (*Server).apiBackupGet},
+	{"POST", "backups/*/download", tierFull, 0, (*Server).apiBackupGet},
 	{"POST", "backups/*/delete", tierManage, 0, (*Server).apiBackupDel},
 	{"POST", "restore", tierFull, 12 << 20, (*Server).apiRestore},
 	{"POST", "restore/preview", tierManage, 12 << 20, (*Server).apiRestorePreview},
@@ -159,11 +159,11 @@ var routes = []route{
 	{"GET", "settings/random-port", tierRead, 0, (*Server).apiRandomPort},
 	{"GET", "settings/sessions", tierRead, 0, (*Server).apiSessions},
 	{"POST", "settings/sessions/*/drop", tierManage, 0, (*Server).apiSessionDrop},
-	{"POST", "settings/2fa/setup", tierRead, 0, (*Server).api2FASetupR},
-	{"POST", "settings/2fa/enable", tierRead, 0, (*Server).api2FAEnableR},
-	{"POST", "settings/2fa/disable", tierRead, 0, (*Server).api2FADisableR},
-	{"POST", "settings/password", tierRead, 0, (*Server).apiPasswordR},
-	{"POST", "settings/username", tierRead, 0, (*Server).apiUsernameR},
+	{"POST", "settings/2fa/setup", tierFull, 0, (*Server).api2FASetupR},
+	{"POST", "settings/2fa/enable", tierFull, 0, (*Server).api2FAEnableR},
+	{"POST", "settings/2fa/disable", tierFull, 0, (*Server).api2FADisableR},
+	{"POST", "settings/password", tierFull, 0, (*Server).apiPasswordR},
+	{"POST", "settings/username", tierFull, 0, (*Server).apiUsernameR},
 }
 
 // match reports whether PATH fits PATTERN and returns the * segments.
@@ -212,7 +212,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request, path, ip strin
 			}
 			c.body = b
 		}
-		if rt.tier == tierFull && !s.reauth(c) {
+		if rt.tier == tierFull && !s.reauth(c, rt.pattern) {
 			return
 		}
 		if id := r.Header.Get("X-Entry"); id != "" {
@@ -233,7 +233,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request, path, ip strin
 // asked for a code the owner never set up (3.6.1: it refused outright, so the panel's own buttons were dead). Failures count toward the ban
 // like a failed sign-in (a stolen cookie must not brute-force the password here) and answer 403, not 401, so
 // the page asks again instead of signing out.
-func (s *Server) reauth(c *call) bool {
+func (s *Server) reauth(c *call, pattern string) bool {
 	var in struct {
 		Pass string `json:"password"`
 		Code string `json:"code"`
@@ -242,7 +242,9 @@ func (s *Server) reauth(c *call) bool {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	cfg := s.cfg
-	if cfg.TOTP == "" {
+	// Disable verifies the second factor (including recovery codes) under
+	// cfgMu in the same transaction that removes it. Do not spend it twice.
+	if cfg.TOTP == "" || pattern == "settings/2fa/disable" {
 		if !checkPassword(cfg, cfg.User, in.Pass) {
 			s.g.fail(c.ip)
 			s.audit(c, "reauth", "", "refused")
@@ -258,7 +260,11 @@ func (s *Server) reauth(c *call) bool {
 		writeJSON(c.w, http.StatusForbidden, map[string]any{"error": "Password or code is wrong.", "reauth": true})
 		return false
 	}
-	cfg.TOTPLast = step
-	cfg.Save()
+	next := *cfg
+	next.TOTPLast = step
+	if err := s.saveAccountLocked(next); err != nil {
+		c.fail(http.StatusInternalServerError, "Could not save the two-step sign-in state.")
+		return false
+	}
 	return true
 }

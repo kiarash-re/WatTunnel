@@ -140,7 +140,11 @@ func ip6Tidy(n string) {
 		return
 	}
 	for _, l := range strings.Split(mustRead(filepath.Join(P.Conf, n+".yml")), "\n") {
-		if k := yamlKey(l); (k == "peer" || strings.HasPrefix(k, "peer-")) && swapHost(Cfg(n, k), v6, "") != Cfg(n, k) {
+		k := yamlKey(l)
+		if k == "peer-v4" || k == "peer-v6" {
+			continue
+		}
+		if (k == "peer" || strings.HasPrefix(k, "peer-")) && swapHost(Cfg(n, k), v6, "") != Cfg(n, k) {
 			return
 		}
 	}
@@ -491,6 +495,8 @@ func ipv6Off(n, note string) error {
 		return err
 	}
 	if err := ip6Restart(n); err != nil {
+		_, _ = ip6Swap(n, old, addr)
+		setOrUnsetSrcIP(n, prevSrc)
 		return err
 	}
 	up := ip6Link(n, 25)

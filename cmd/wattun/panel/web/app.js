@@ -10,17 +10,20 @@ import {serversPage,updateAll,quickHere,quickExit} from './servers.js';
 import {trafficPage} from './traffic.js';
 import {activityPage,needs} from './activity.js';
 import {settingsPage} from './settings.js';
+import {openCmdk} from './cmdk.js';
+void openCmdk;
 /* ================= router: #page/part/part ================= */
 const activityKey=()=>JSON.stringify([(S.ov.alerts||[]).map(a=>a.key),(S.ov.watchdog||[]).map(w=>[w.outages,w.ongoing_since]),S.ov.twofa]);
 /* page: [build, key, loads]. A page made of parts has no key: it is built again with every overview, and only the parts
    whose data changed are swapped. loads is what it reads besides the overview. */
+const onlineLoads=f=>()=>entryID&&!S.ov.online?[]:f();
 const localLoads=f=>()=>fleetScope||entryID&&!S.ov.online?[]:f();
 const PG={
   overview:[()=>overviewPage(fleetScope?undefined:'entry'),null,localLoads(()=>[loadAllPorts(),loadTraffic(30),loadTests()])],
   tunnels:[tunnelsPage,null,localLoads(()=>[loadAllPorts(),loadTraffic(30)])],
   servers:[(view,host)=>serversPage(fleetScope?undefined:'entry',view==='entry'?host:undefined),null,localLoads(()=>[loadHosts()])],
-  traffic:[trafficPage,null,()=>[loadTraffic(30),loadUptime(),loadAllPorts(),loadTests(),loadRange(24)]],
-  jobs:[jobsPage,()=>''+jobsKnown(),()=>[firstJob()]],activity:[activityPage,activityKey,()=>[loadUptime()]],settings:[settingsPage,()=>JSON.stringify([S.me&&S.me.twofa,!!S.rawOv?.entries]),()=>[]]},ORDER=Object.keys(PG);
+  traffic:[trafficPage,null,onlineLoads(()=>[loadTraffic(30),loadUptime(),loadAllPorts(),loadTests(),loadRange(24)])],
+  jobs:[jobsPage,()=>''+jobsKnown(),onlineLoads(()=>[firstJob()])],activity:[activityPage,activityKey,onlineLoads(()=>[loadUptime()])],settings:[settingsPage,()=>JSON.stringify([S.me&&S.me.twofa,!!S.rawOv?.entries]),()=>[]]},ORDER=Object.keys(PG);
 let page='',parts=[],shownAt='',key='',switching=false,late=false,turn=0,endT=0;
 export const go=p=>{closeAll();const x='#'+p.split('/').map(encodeURIComponent).join('/');if(location.hash===x)route();else location.hash=x};
 const parse=()=>{let a;try{a=location.hash.slice(1).split('/').map(decodeURIComponent)}catch(e){a=[]}const p={kharej:'servers',system:'servers'}[a[0]]||a[0];return[PG[p]?p:'overview',PG[p]?a.slice(1).filter(Boolean):[]]};
@@ -56,12 +59,13 @@ function scopeSwitcher(){
   const row=e=>[e.id==='all'?ico('stack'):h('i.d'+(e.online?'.ok':''),{title:e.online?'Online':'Unreachable'}),
     h('span.esw-name',null,e.label),h('span.n',null,e.count)];
   const label=e=>e.label+(e.id==='all'?'':e.online?', online':', unreachable')+', '+e.count+(e.count===1?' tunnel':' tunnels');
-  const active=rows.find(e=>e.id===current);
+  const active=rows.find(e=>e.id===current)||rows[0];
   const summary=h('summary',{'aria-label':'Server scope, '+label(active),title:label(active)},row(active),ico('chev'));
   const box=h('details.esw',{onkeydown:e=>{if(e.key==='Escape'){box.open=false;summary.focus()}}},summary,
     h('div.esw-list',null,rows.map(e=>h('button',{type:'button','aria-pressed':e===active,'aria-label':label(e),title:label(e),
       onclick:()=>{box.open=false;summary.focus();if(e!==active)switchEntry(e.id,page)}},row(e),e===active&&ico('check')))));
   return box}
+document.addEventListener('pointerdown',e=>{$$('details.esw[open]').forEach(d=>{if(!d.contains(e.target))d.open=false})});
 function syncScope(){
   const entries=S.rawOv?.entries;
   const key=entries?.length>1?JSON.stringify([fleetScope,entryID,entries.map(e=>[e.id,e.label,e.online,e.tunnels?.length])]):'';
@@ -105,7 +109,6 @@ function quick(){if(entryID&&!S.ov.online)return go('servers');const X=S.ov.khar
   const sel=h('div.qsel',{role:'group','aria-label':'For what'},mk,row('Servers',0,n),row('Tunnels',n,L.length)),mark2=()=>{const b=sel.querySelectorAll('.qt')[cur];mk.style.width=b.offsetWidth+'px';mk.style.height=b.offsetHeight+'px';mk.style.transform='translate('+b.offsetLeft+'px,'+b.offsetTop+'px)'};
   const fill=dir=>{box.replaceChildren(...L[cur][3]().map(([i,a,b,f,off],k)=>h('button.tile'+(dir?dir>0?'.in-r':'.in-l':''),{type:'button',disabled:!!off,css:{'--w':k%4+(k>3?1:0)},onclick:()=>{d.close();f()}},ico(i),h('span',null,a,h('span',null,b)))))};
   const d=dlg('q',h('div.qw',null,sel,box));fill(0);mk.style.transition='none';mark2();requestAnimationFrame(()=>{mark2();void mk.offsetWidth;mk.style.transition=''})}
-addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&S.me&&!modal()){e.preventDefault();quick()}});
 /* ================= theme ================= */
 export const themeNow=()=>store.get('wt-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');
 const themeIcon=()=>{if(SB){SB.th.replaceChildren(ico(themeNow()==='light'?'moon':'sun'));SB.th.setAttribute('aria-label',themeNow()==='light'?'Dark theme':'Light theme')}};

@@ -921,8 +921,15 @@ func (ps *pathSet) eval(now time.Time) {
 		if !ps.witness(i, p.firstUnacked) {
 			continue
 		}
-		if ps.mode == "active-backup" && i == 0 && (silent > 100*time.Millisecond || p.lossRun >= 3) {
-			p.state, p.gap, p.nextProbe = pDead, ps.cfg.ProbeFirst, now.Add(ps.cfg.ProbeFirst)
+		if ps.mode == "active-backup" && i == 0 {
+			// Give the primary at least two measured round trips to answer.
+			abThr := max(2*p.srtt, min(ps.cfg.Silence, 500*time.Millisecond))
+			if abThr == 0 || ps.cfg.Silence == 0 {
+				abThr = 500 * time.Millisecond
+			}
+			if silent > abThr || p.lossRun >= 3 {
+				p.state, p.gap, p.nextProbe = pDead, ps.cfg.ProbeFirst, now.Add(ps.cfg.ProbeFirst)
+			}
 			continue
 		}
 		switch {

@@ -49,15 +49,22 @@ type JobView struct {
 }
 
 type jobs struct {
-	dir     string
-	mu      sync.Mutex
-	running map[string]bool // in-process jobs of this panel run
-	groups  map[string]int  // process group leaders of local commands
-	useUnit bool            // systemd-run available (Linux, root)
+	dir        string
+	mu         sync.Mutex
+	running    map[string]bool       // in-process jobs of this panel run
+	groups     map[string]int        // process group leaders of local commands
+	reaped     map[string]chan error // status write result after Wait
+	cancelling map[string]bool
+	cancels    map[string]context.CancelFunc
+	useUnit    bool // systemd-run available (Linux, root)
 }
 
 func newJobs(dir string) *jobs {
-	j := &jobs{dir: dir, running: map[string]bool{}, groups: make(map[string]int)}
+	j := &jobs{
+		dir: dir, running: make(map[string]bool), groups: make(map[string]int),
+		reaped: make(map[string]chan error), cancelling: make(map[string]bool),
+		cancels: make(map[string]context.CancelFunc),
+	}
 	if dir != "" {
 		os.MkdirAll(dir, 0o700)
 		j.prune()
@@ -82,6 +89,9 @@ func (j *jobs) writeMeta(m jobMeta) error {
 	return os.WriteFile(j.path(m.ID, "json"), b, 0o600)
 }
 
+// systemd-run diagnostics can quote the command line or environment.
+var jobToken = regexp.MustCompile(`wat[pe]?1:\S+`)
+
 // run starts ARGV as a job. env adds KEY=VALUE pairs (plus every WAT_* of the panel, so a sandbox prefix carries).
 func (j *jobs) run(kind, title, user string, argv []string, env ...string) (string, error) {
 	j.prune()
@@ -103,11 +113,12 @@ func (j *jobs) run(kind, title, user string, argv []string, env ...string) (stri
 			a = append(a, "--setenv="+e)
 		}
 		// argv goes through "$@": nothing user-typed is ever parsed by the shell
-		a = append(a, "--", "/bin/sh", "-c", `l=$1; r=$2; shift 2; "$@" >"$l" 2>&1 </dev/null; echo $? >"$r"`, "sh", logf, rcf)
+		a = append(a, "--", "/bin/sh", "-c", `l=$1; r=$2; shift 2; "$@" >"$l" 2>&1 </dev/null; rc=$?; [ -e "$r" ] || echo $rc >"$r"`, "sh", logf, rcf)
 		a = append(a, argv...)
 		if out, err := exec.Command("systemd-run", a...).CombinedOutput(); err != nil {
 			os.Remove(j.path(m.ID, "json"))
-			return "", fmt.Errorf("could not start the job: %v %s", err, strings.TrimSpace(string(out)))
+			msg := fmt.Sprintf("could not start the job: %v %s", err, strings.TrimSpace(string(out)))
+			return "", fmt.Errorf("%s", jobToken.ReplaceAllString(msg, "[redacted]"))
 		}
 		return m.ID, nil
 	}
@@ -130,6 +141,7 @@ func (j *jobs) run(kind, title, user string, argv []string, env ...string) (stri
 	j.mu.Lock()
 	j.running[m.ID] = true
 	j.groups[m.ID] = cmd.Process.Pid
+	j.reaped[m.ID] = make(chan error, 1)
 	j.mu.Unlock()
 	go func() {
 		err := cmd.Wait()
@@ -141,25 +153,61 @@ func (j *jobs) run(kind, title, user string, argv []string, env ...string) (stri
 				rc = ee.ExitCode()
 			}
 		}
-		j.mu.Lock()
-		// Once cancellation owns the group, it also owns the final status.
-		if _, ok := j.groups[m.ID]; ok {
-			os.WriteFile(rcf, []byte(strconv.Itoa(rc)+"\n"), 0o600)
-			delete(j.groups, m.ID)
-			delete(j.running, m.ID)
-		}
-		j.mu.Unlock()
+		j.finish(m.ID, rc)
 	}()
 	return m.ID, nil
 }
 
-// do runs FN inside the panel as a job; FN writes its progress lines through say. An error fails the job.
-func (j *jobs) do(kind, title, user string, fn func(say func(format string, a ...any)) error) (string, error) {
+// finish is the sole writer of the final status of local jobs, including after
+// a signal error or timeout. Never mark a job finished before its cleanup runs.
+func (j *jobs) finish(id string, rc int) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.cancelling[id] {
+		rc = 130
+	}
+	err := os.WriteFile(j.path(id, "rc"), []byte(strconv.Itoa(rc)+"\n"), 0o600)
+	delete(j.running, id)
+	if done := j.reaped[id]; done != nil {
+		delete(j.groups, id)
+		delete(j.reaped, id)
+		done <- err
+		close(done)
+	} else {
+		delete(j.cancels, id)
+		delete(j.cancelling, id)
+	}
+}
+
+// Legacy jobs cannot observe cancellation. Only advertise it for context-aware callbacks.
+func (j *jobs) do(kind, title, user string, fn func(say func(string, ...any)) error) (string, error) {
 	return j.doID(kind, title, user, func(_ string, say func(string, ...any)) error { return fn(say) })
 }
 
-// doID is do for a job that passes its ID on (the carrier test's control file is named after it).
-func (j *jobs) doID(kind, title, user string, fn func(id string, say func(format string, a ...any)) error) (string, error) {
+func (j *jobs) doID(kind, title, user string, fn func(string, func(string, ...any)) error) (string, error) {
+	return j.startCallback(kind, title, user, fn, nil)
+}
+
+func (j *jobs) doCtx(kind, title, user string, fn func(context.Context, func(string, ...any)) error) (string, error) {
+	return j.doIDCtx(kind, title, user, func(ctx context.Context, _ string, say func(string, ...any)) error {
+		return fn(ctx, say)
+	})
+}
+
+// Jobs outlive the HTTP request. Pass the ID for jobs using a carrier test control file.
+func (j *jobs) doIDCtx(kind, title, user string, fn func(context.Context, string, func(string, ...any)) error) (string, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	id, err := j.startCallback(kind, title, user, func(id string, say func(string, ...any)) error {
+		defer cancel()
+		return fn(ctx, id, say)
+	}, cancel)
+	if err != nil {
+		cancel()
+	}
+	return id, err
+}
+
+func (j *jobs) startCallback(kind, title, user string, fn func(string, func(string, ...any)) error, cancel context.CancelFunc) (string, error) {
 	j.prune()
 	m := j.newMeta(kind, title, user)
 	if err := j.writeMeta(m); err != nil {
@@ -169,7 +217,12 @@ func (j *jobs) doID(kind, title, user string, fn func(id string, say func(format
 	if err != nil {
 		return "", err
 	}
-	j.setRunning(m.ID, true)
+	j.mu.Lock()
+	j.running[m.ID] = true
+	if cancel != nil {
+		j.cancels[m.ID] = cancel
+	}
+	j.mu.Unlock()
 	go func() {
 		var mu sync.Mutex
 		say := func(format string, a ...any) {
@@ -191,8 +244,7 @@ func (j *jobs) doID(kind, title, user string, fn func(id string, say func(format
 			}
 		}()
 		f.Close()
-		os.WriteFile(j.path(m.ID, "rc"), []byte(strconv.Itoa(rc)+"\n"), 0o600)
-		j.setRunning(m.ID, false)
+		j.finish(m.ID, rc)
 	}()
 	return m.ID, nil
 }
@@ -209,7 +261,7 @@ func (j *jobs) setRunning(id string, on bool) {
 
 func (j *jobs) isRunning(id string) bool {
 	j.mu.Lock()
-	on := j.running[id]
+	on := j.running[id] || j.cancelling[id]
 	j.mu.Unlock()
 	return on
 }
@@ -235,59 +287,118 @@ func (j *jobs) ctl(id, line string) error {
 	return err
 }
 
-// cancel targets only groups started by this runner or the job's own transient unit.
-// A Go callback shares the panel process and cannot safely be signalled.
+// Claim cancellation under the same lock used by finish. A second request
+// must not signal a group again or race a unit's final status write.
 func (j *jobs) cancel(v JobView) error {
 	id := v.ID
+	j.mu.Lock()
+	if j.cancelling[id] {
+		j.mu.Unlock()
+		return fmt.Errorf("job cancellation already in progress")
+	}
+	if cancel := j.cancels[id]; cancel != nil {
+		j.cancelling[id] = true
+		j.mu.Unlock()
+		cancel() // finish clears the flag when the callback actually returns
+		return nil
+	}
+	pid, done := j.groups[id], j.reaped[id]
 	if v.Unit != "" {
 		if v.Unit != "panel-job-"+id {
+			j.mu.Unlock()
 			return fmt.Errorf("invalid job unit")
 		}
-		signal := func(sig string) error {
-			ctx, done := context.WithTimeout(context.Background(), 3*time.Second)
-			defer done()
-			return exec.CommandContext(ctx, "systemctl", "kill", "--signal="+sig, v.Unit).Run()
-		}
-		if err := signal("SIGTERM"); err != nil {
-			return fmt.Errorf("could not stop job unit: %w", err)
-		}
-		time.Sleep(2 * time.Second)
-		// A unit that exited on TERM may already have been collected.
-		if err := signal("SIGKILL"); err != nil {
-			ctx, done := context.WithTimeout(context.Background(), 3*time.Second)
-			defer done()
-			cmd := exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", v.Unit)
-			if cmd.Run() == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() < 3 {
-				return fmt.Errorf("could not confirm job stopped: %w", err)
-			}
+		if _, err := os.Stat(j.path(id, "rc")); !os.IsNotExist(err) {
+			j.mu.Unlock()
+			return fmt.Errorf("that job is not running")
 		}
 	} else {
-		j.mu.Lock()
-		pid := j.groups[id]
 		if pid <= 0 {
 			j.mu.Unlock()
-			return fmt.Errorf("this job has no separate process to stop")
+			return fmt.Errorf("this job does not support cancellation")
 		}
-		err := syscall.Kill(-pid, syscall.SIGTERM)
-		if err != nil && err != syscall.ESRCH {
+		if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
 			j.mu.Unlock()
 			return err
 		}
-		delete(j.groups, id)
+	}
+	j.cancelling[id] = true
+	j.mu.Unlock()
+	defer func() {
+		j.mu.Lock()
+		delete(j.cancelling, id)
 		j.mu.Unlock()
-		defer j.setRunning(id, false)
-		deadline := time.Now().Add(2 * time.Second)
-		for syscall.Kill(-pid, 0) != syscall.ESRCH {
-			if time.Now().After(deadline) {
-				if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-					return err
-				}
-				break
+	}()
+
+	if v.Unit != "" {
+		if err := stopJobUnit(v.Unit); err != nil {
+			return err
+		}
+		return os.WriteFile(j.path(id, "rc"), []byte("130\n"), 0o600)
+	}
+
+	// The leader may exit on TERM while a child still needs KILL.
+	deadline := time.Now().Add(2 * time.Second)
+	for syscall.Kill(-pid, 0) != syscall.ESRCH {
+		if time.Now().After(deadline) {
+			if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+				return err
 			}
-			time.Sleep(25 * time.Millisecond)
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(3 * time.Second):
+		return fmt.Errorf("could not confirm job stopped")
+	}
+}
+
+func stopJobUnit(unit string) error {
+	signal := func(sig string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "systemctl", "kill", "--signal="+sig, unit).Run()
+	}
+	stopped := func(wait time.Duration) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		for {
+			cmd := exec.CommandContext(ctx, "systemctl", "is-active", unit)
+			out, err := cmd.Output()
+			if err != nil && cmd.ProcessState != nil {
+				switch cmd.ProcessState.ExitCode() {
+				case 3, 4: // inactive, failed or already collected
+					switch strings.TrimSpace(string(out)) {
+					case "inactive", "failed", "unknown", "":
+						return true
+					}
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(100 * time.Millisecond):
+			}
 		}
 	}
-	return os.WriteFile(j.path(id, "rc"), []byte("130\n"), 0o600)
+	if err := signal("SIGTERM"); err != nil {
+		return fmt.Errorf("could not stop job unit: %w", err)
+	}
+	if stopped(2 * time.Second) {
+		return nil
+	}
+	// The unit may have been collected between the last poll and KILL.
+	err := signal("SIGKILL")
+	if stopped(3 * time.Second) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("could not stop job unit: %w", err)
+	}
+	return fmt.Errorf("could not confirm job unit stopped")
 }
 
 func validJobID(id string) bool {
@@ -313,7 +424,17 @@ func (j *jobs) get(id string) (JobView, bool) {
 		return v, false
 	}
 	v.Log, v.Result = tailLog(j.path(id, "log"), 400)
-	if rc, err := os.ReadFile(j.path(id, "rc")); err == nil {
+	j.mu.Lock()
+	if j.cancelling[id] {
+		j.mu.Unlock()
+		v.State = "running"
+		return v, true
+	}
+	mine := j.running[id]
+	cancellable := v.Unit != "" || j.groups[id] > 0 || j.cancels[id] != nil
+	j.mu.Unlock()
+	rc, err := os.ReadFile(j.path(id, "rc"))
+	if err == nil && len(rc) != 0 {
 		v.RC, _ = strconv.Atoi(strings.TrimSpace(string(rc)))
 		if fi, err := os.Stat(j.path(id, "rc")); err == nil {
 			v.Ended = fi.ModTime().Unix()
@@ -328,17 +449,14 @@ func (j *jobs) get(id string) (JobView, bool) {
 		return v, true
 	}
 	v.State = "running"
-	j.mu.Lock()
-	mine := j.running[id]
-	v.Cancellable = v.Unit != "" || j.groups[id] > 0
-	j.mu.Unlock()
+	v.Cancellable = cancellable
 	if !mine && time.Since(time.Unix(v.Started, 0)) > 10*time.Second {
 		alive := false
 		if v.Unit != "" {
 			alive = exec.Command("systemctl", "is-active", "--quiet", v.Unit).Run() == nil
 		}
 		if !alive {
-			v.State, v.RC = "lost", -1 // the panel restarted under an in-process job, or the unit died without a code
+			v.State, v.RC, v.Cancellable = "lost", -1, false // the panel restarted under an in-process job, or the unit died without a code
 		}
 	}
 	return v, true
@@ -465,10 +583,16 @@ func (j *jobs) ids() []string {
 	return ids
 }
 
-// running reports whether a job of KIND is still running (one update or restore at a time).
+// busy reports whether a job of KIND is still running (one update or restore at a time).
 func (j *jobs) busy(kind string) bool {
-	for _, v := range j.list() {
-		if v.Kind == kind && v.State == "running" {
+	// An active job may be older than the visible list after pruning.
+	for _, id := range j.ids() {
+		if !j.isRunning(id) {
+			if _, err := os.Stat(j.path(id, "rc")); err == nil {
+				continue
+			}
+		}
+		if v, ok := j.get(id); ok && v.Kind == kind && v.State == "running" {
 			return true
 		}
 	}
@@ -483,6 +607,11 @@ func (j *jobs) prune() {
 	for i := 0; i < len(ids)-jobsKeep; i++ {
 		if j.isRunning(ids[i]) {
 			continue
+		}
+		if _, err := os.Stat(j.path(ids[i], "rc")); os.IsNotExist(err) {
+			if v, ok := j.get(ids[i]); ok && v.State == "running" {
+				continue
+			}
 		}
 		for _, ext := range []string{"json", "log", "rc", "ctl"} {
 			os.Remove(j.path(ids[i], ext))

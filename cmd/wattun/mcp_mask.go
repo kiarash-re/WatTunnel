@@ -184,8 +184,11 @@ func redactIPString(s string) (string, bool) {
 
 var (
 	// WatTunnel tokens and pairing strings.
-	reWatToken   = regexp.MustCompile(`\bwat1:[A-Za-z0-9+/=_.:-]+\b`)
-	reWatPairing = regexp.MustCompile(`\bwatp1:[A-Za-z0-9+/=_.:|-]+\b`)
+	reWatToken   = regexp.MustCompile(`\bwat1:[A-Za-z0-9+/=_.:-]+`)
+	reWatPairing = regexp.MustCompile(`\bwatp1:[A-Za-z0-9+/=_.:|-]+`)
+	reWatEntry   = regexp.MustCompile(`\bwate1:[A-Za-z0-9+/=_-]+`)
+	// Bot API URLs place the token immediately after /bot.
+	reTelegram = regexp.MustCompile(`\b(bot)?\d{6,15}:[A-Za-z0-9_-]{30,}`)
 
 	// Authorization headers/fields: covers Basic, Bearer, Token, Digest, or bare credential.
 	reAuthHeader = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*"?(?:(?:bearer|basic|token|digest)\s+)?)[^\s,;"]+`)
@@ -198,7 +201,8 @@ var (
 
 	// Candidate IPv4 and IPv6 tokens (validated with netip.ParseAddr before redacting).
 	reIPv4 = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
-	reIPv6 = regexp.MustCompile(`(?i)(\[[0-9a-f:]+:[0-9a-f:]+\]|\b[0-9a-f]{0,4}:[0-9a-f:]*:[0-9a-f]{0,4}\b)`)
+	// Match the address inside any brackets, including a dotted IPv4 tail and zone.
+	reIPv6 = regexp.MustCompile(`(?i)(?:\b[0-9a-f]{1,4}:[0-9a-f:]*:|::)[0-9a-f:]*(?:(?:\.\d{1,3}){3})?(?:%[a-z0-9_.-]+)?`)
 )
 
 // MaskText redacts secrets, known tunnel names, known hostnames, and IPv4/IPv6 addresses
@@ -208,9 +212,11 @@ func (m *mcpMasker) MaskText(s string) string {
 		return s
 	}
 
-	// 1. Redact WatTunnel tokens and pairing lines.
+	// 1. Redact WatTunnel and Telegram credentials.
 	s = reWatToken.ReplaceAllString(s, "wat1:[REDACTED]")
 	s = reWatPairing.ReplaceAllString(s, "watp1:[REDACTED]")
+	s = reWatEntry.ReplaceAllString(s, "wate1:[REDACTED]")
+	s = reTelegram.ReplaceAllString(s, "${1}[REDACTED]")
 
 	// 2. Redact Authorization headers, JSON-quoted secrets, and key=value secrets.
 	s = reAuthHeader.ReplaceAllString(s, "${1}[REDACTED]")
@@ -243,48 +249,14 @@ func (m *mcpMasker) MaskText(s string) string {
 		s = re.ReplaceAllString(s, "${1}"+p.alias+"${2}")
 	}
 
-	// 4. Redact valid IPv4 addresses.
-	s = reIPv4.ReplaceAllStringFunc(s, func(tok string) string {
+	// Parse IPv6 first so a mapped address still has its complete IPv4 tail.
+	// ParseAddr rejects timestamps such as 12:34:56.
+	maskIP := func(tok string) string {
 		if redacted, ok := redactIPString(tok); ok {
 			return redacted
 		}
 		return tok
-	})
-
-	// 5. Redact valid IPv6 addresses (leaving timestamps like 12:34:56 untouched).
-	s = reIPv6.ReplaceAllStringFunc(s, func(tok string) string {
-		bracketed := strings.HasPrefix(tok, "[") && strings.HasSuffix(tok, "]")
-		inner := tok
-		if bracketed {
-			inner = tok[1 : len(tok)-1]
-		}
-		if !isLikelyIPv6(inner) {
-			return tok
-		}
-		if redacted, ok := redactIPString(inner); ok {
-			if bracketed {
-				return "[" + redacted + "]"
-			}
-			return redacted
-		}
-		return tok
-	})
-
-	return s
-}
-
-// isLikelyIPv6 filters out non-IPv6 colon strings (like HH:MM:SS timestamps) before ParseAddr.
-func isLikelyIPv6(s string) bool {
-	if strings.Count(s, ":") < 2 {
-		return false
 	}
-	// Reject bare HH:MM:SS timestamps (3 colon-separated decimal pairs with no ::).
-	if !strings.Contains(s, "::") {
-		parts := strings.Split(s, ":")
-		if len(parts) < 4 {
-			return false
-		}
-	}
-	addr, err := netip.ParseAddr(s)
-	return err == nil && addr.Is6()
+	s = reIPv6.ReplaceAllStringFunc(s, maskIP)
+	return reIPv4.ReplaceAllStringFunc(s, maskIP)
 }

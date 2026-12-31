@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
@@ -225,6 +227,10 @@ type speedRun struct {
 }
 
 func (s *Server) runSpeedTest(t Tunnel, mb int, auto bool, say func(string, ...any)) error {
+	return s.runSpeedTestCtx(context.Background(), t, mb, auto, say)
+}
+
+func (s *Server) runSpeedTestCtx(ctx context.Context, t Tunnel, mb int, auto bool, say func(string, ...any)) error {
 	run := speedRun{T: time.Now().Unix(), Name: t.Name, Carrier: t.Carrier, MB: mb, Auto: auto}
 	// a stopped or unlinked tunnel cannot be measured: say so now instead of after a minute of "connection refused"
 	if !t.Active {
@@ -235,10 +241,16 @@ func (s *Server) runSpeedTest(t Tunnel, mb int, auto bool, say func(string, ...a
 	}
 	var errs []string
 	for _, dir := range []string{"down", "up"} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		say("%s: %d MB %s ...", t.Name, mb, map[string]string{"down": "download", "up": "upload"}[dir])
 		end := s.speedProgress(t.Name, dir, say)
 		r, err := s.be.SpeedTest(t.Name, dir, mb)
 		end()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil || !r.OK {
 			// the usual cause of "session closed" / "connection refused" mid-test: the tunnel was stopped or restarted
 			if now, ok := s.tunnel(t.Name); ok && !now.Active {
@@ -333,8 +345,8 @@ func (s *Server) apiSpeedTest(c *call) {
 		c.fail(http.StatusBadRequest, "The speed test runs on the entry tunnels of this server.")
 		return
 	}
-	id, err := s.jobs.do("speedtest", "Speed test of "+t.Name, c.sess.User, func(say func(string, ...any)) error {
-		return s.runSpeedTest(t, mb, false, say)
+	id, err := s.jobs.doCtx("speedtest", "Speed test of "+t.Name, c.sess.User, func(ctx context.Context, say func(string, ...any)) error {
+		return s.runSpeedTestCtx(ctx, t, mb, false, say)
 	})
 	s.jobReply(c, "speed test", t.Name, id, err)
 }
@@ -489,8 +501,15 @@ func (s *Server) apiCarrier(c *call) {
 		err error
 	)
 	if sw, ok := s.be.(interface {
+		SwitchCarrierContext(context.Context, string, string, func(string, ...any)) error
+	}); ok {
+		id, err = s.jobs.doCtx("carrier", title, c.sess.User, func(ctx context.Context, say func(string, ...any)) error {
+			return sw.SwitchCarrierContext(ctx, t.Name, in.Carrier, say)
+		})
+	} else if sw, ok := s.be.(interface {
 		SwitchCarrier(name, carrier string, say func(string, ...any)) error
 	}); ok {
+		// This backend must complete the two-sided switch or its rollback atomically.
 		id, err = s.jobs.do("carrier", title, c.sess.User, func(say func(string, ...any)) error {
 			return sw.SwitchCarrier(t.Name, in.Carrier, say)
 		})
@@ -597,7 +616,7 @@ func (s *Server) apiTunnelSettingsSet(c *call) {
 		keys = append(keys, "tunnel IPs")
 		err = v.apply(c.arg[0])
 		if err == nil {
-			note = "Tunnel IP settings saved and tunnel restarted."
+			note = strings.TrimSpace(note + " Tunnel IP settings saved and tunnel restarted.")
 			s.ovSeq.Add(1)
 		}
 	}
@@ -1013,19 +1032,36 @@ func (s *Server) apiNew(c *call) {
 		}
 		return append(a, "--yes")
 	}
-	createHere := func(id, tok string, say func(string, ...any)) (string, error) {
+	createHere := func(ctx context.Context, id, tok string, say func(string, ...any)) error {
 		here := in.Name
-		err := runInto(s.be.ManagerArgv(iranArgs(tok)...), func(f string, a ...any) {
+		err := runInto(ctx, s.be.ManagerArgv(iranArgs(tok)...), func(f string, a ...any) {
 			l := fmt.Sprintf(f, a...)
 			if n, ok := strings.CutPrefix(l, "TUNNEL="); ok {
 				here = strings.TrimSpace(n)
 			}
 			say("%s", l)
 		}, "WAT_AT_CTL="+s.jobs.path(id, "ctl"))
-		if err == nil && !in.TunnelIPConfig.empty() {
-			err = in.TunnelIPConfig.apply(here)
+		// Only a successful create gives us ownership. The tunnel cache may
+		// still be stale, so never consult it to decide whether to roll back.
+		createdHere := err == nil
+		if createdHere {
+			err = ctx.Err()
+			if err == nil && !in.TunnelIPConfig.empty() {
+				err = in.TunnelIPConfig.apply(here)
+			}
+			if err == nil {
+				err = ctx.Err()
+			}
+			if err != nil && nameRe.MatchString(here) {
+				say("Removing the new tunnel %s here ...", here)
+				cleanup, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				if derr := runInto(cleanup, s.be.ManagerArgv("delete", here, "--yes"), say); derr != nil {
+					say("Could not delete %s here (%v): delete it by hand.", here, derr)
+				}
+			}
 		}
-		return here, err
+		return err
 	}
 	switch in.Where {
 	case "here":
@@ -1039,9 +1075,8 @@ func (s *Server) apiNew(c *call) {
 		if in.TunnelIPConfig.empty() {
 			id, err = s.jobs.run("create", "New tunnel from a token", c.sess.User, s.be.ManagerArgv(iranArgs(in.Token)...))
 		} else {
-			id, err = s.jobs.doID("create", "New tunnel from a token", c.sess.User, func(id string, say func(string, ...any)) error {
-				_, err := createHere(id, in.Token, say)
-				return err
+			id, err = s.jobs.doIDCtx("create", "New tunnel from a token", c.sess.User, func(ctx context.Context, id string, say func(string, ...any)) error {
+				return createHere(ctx, id, in.Token, say)
 			})
 		}
 		s.jobReply(c, "new tunnel (token)", in.Name, id, err)
@@ -1069,7 +1104,10 @@ func (s *Server) apiNew(c *call) {
 				kports = append(kports, p)
 			}
 		}
-		id, err := s.jobs.doID("create", "New tunnel on the exit server and here", c.sess.User, func(id string, say func(string, ...any)) error {
+		id, err := s.jobs.doIDCtx("create", "New tunnel on the exit server and here", c.sess.User, func(ctx context.Context, id string, say func(string, ...any)) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			kcar := in.Carrier
 			if kcar == "udp-hop" {
 				kcar = "udp" // udp-hop is a client-side flag on top of the udp server carrier
@@ -1084,13 +1122,9 @@ func (s *Server) apiNew(c *call) {
 				return err
 			}
 			say("The exit server made it. Writing this side and starting it ...")
-			here, err := createHere(id, tok, say)
+			err = createHere(ctx, id, tok, say)
 			if err != nil {
-				// undo both halves, so the same name can be tried again (a kept half blocked it: "already used")
-				say("This side failed: removing the tunnel here and %s on the exit server again ...", far)
-				if _, ok := s.tunnel(here); ok {
-					_ = runInto(s.be.ManagerArgv("delete", here, "--yes"), say)
-				}
+				say("This side failed: removing %s on the exit server again ...", far)
 				if _, refused, derr := s.be.KharejCall(viaName, "tunnel.delete", map[string]any{"name": far, "confirm": far}); derr != nil || refused != "" {
 					say("Could not delete %s on the exit server (%v %s): delete it there by hand.", far, derr, refused)
 				}
@@ -1105,8 +1139,11 @@ func (s *Server) apiNew(c *call) {
 }
 
 // runInto runs ARGV unattended and copies its output lines through say.
-func runInto(argv []string, say func(string, ...any), env ...string) error {
-	cmd := exec.Command(argv[0], argv[1:]...)
+func runInto(ctx context.Context, argv []string, say func(string, ...any), env ...string) error {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	// A child inheriting stdout could otherwise keep the scanner blocked after cancellation.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = append(append(os.Environ(), "NONINTERACTIVE=1", "NO_COLOR=1", "WAT_NO_ANIM=1"), env...)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1117,10 +1154,17 @@ func runInto(argv []string, say func(string, ...any), env ...string) error {
 		return err
 	}
 	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		say("%s", sc.Text())
 	}
-	return cmd.Wait()
+	if sc.Err() != nil {
+		io.Copy(io.Discard, out)
+	}
+	if err := cmd.Wait(); err != nil {
+		return err
+	}
+	return sc.Err()
 }
 
 // ---- Kharej ----
@@ -1347,7 +1391,9 @@ func (s *Server) apiKharejAudit(c *call) {
 // ---- updates of this server ----
 
 func (s *Server) apiUpdateHere(c *call) {
-	if s.jobs.busy("update") {
+	s.entries.update.Lock()
+	defer s.entries.update.Unlock()
+	if s.jobs.busy("update") || s.jobs.busy("update-all") {
 		c.fail(http.StatusConflict, "An update is already running.")
 		return
 	}
@@ -1372,11 +1418,13 @@ type updateWaitTarget struct {
 // version before starting this server's update (4.6.1: restarting both ends simultaneously interrupted Kharej's
 // rollback watchdog and dropped tunnels mid-swap).
 func (s *Server) apiUpdateAll(c *call) {
-	if s.jobs.busy("update") {
+	s.entries.update.Lock()
+	defer s.entries.update.Unlock()
+	if s.jobs.busy("update") || s.jobs.busy("update-all") {
 		c.fail(http.StatusConflict, "An update is already running.")
 		return
 	}
-	id, err := s.jobs.do("update-all", "Update every server", c.sess.User, func(say func(string, ...any)) error {
+	id, err := s.jobs.doCtx("update-all", "Update every server", c.sess.User, func(ctx context.Context, say func(string, ...any)) error {
 		latest := strings.TrimPrefix(s.refreshLatest(time.Now()), "v") // fresh, not the 6-hourly cache
 		if latest == "" {
 			return fmt.Errorf("the newest version is not known: GitHub did not answer and no exit server reported one")
@@ -1385,6 +1433,9 @@ func (s *Server) apiUpdateAll(c *call) {
 		say("Newest release: %s.", latest)
 		waiting := map[string]updateWaitTarget{}
 		for _, k := range s.kharejSnap() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			kver := strings.TrimPrefix(k.Version, "v")
 			switch {
 			case !k.Online:
@@ -1417,7 +1468,14 @@ func (s *Server) apiUpdateAll(c *call) {
 			return nil
 		}
 		if len(waiting) > 0 && updateWaitMax > 0 {
-			s.waitKharejUpdated(waiting, say)
+			s.waitKharejUpdated(ctx, waiting, say)
+		}
+		// Keep the handoff from update-all to update atomic with the entry
+		// points' two busy checks.
+		s.entries.update.Lock()
+		defer s.entries.update.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		say("This server updates now; the page reconnects by itself.")
 		_, err := s.jobs.run("update", "Update this server", c.sess.User, s.be.ManagerArgv("update"))
@@ -1429,8 +1487,8 @@ func (s *Server) apiUpdateAll(c *call) {
 // waitKharejUpdated polls update.status on every exit server that accepted update.run until each reports the
 // target version with a finished mailbox phase (applied or no mailbox) — or a terminal failed/rolled_back for
 // this run — or updateWaitMax elapses.
-func (s *Server) waitKharejUpdated(waiting map[string]updateWaitTarget, say func(string, ...any)) {
-	waitExitUpdates(waiting, say, func(h string) map[string]any {
+func (s *Server) waitKharejUpdated(ctx context.Context, waiting map[string]updateWaitTarget, say func(string, ...any)) {
+	waitExitUpdatesCtx(ctx, waiting, say, func(h string) map[string]any {
 		via, _, _ := s.viaOf(h)
 		if via == "" {
 			return nil
@@ -1441,13 +1499,21 @@ func (s *Server) waitKharejUpdated(waiting map[string]updateWaitTarget, say func
 		}
 		return p
 	})
-	s.refreshKharej()
+	if ctx.Err() == nil {
+		s.refreshKharej()
+	}
 }
 
 func waitExitUpdates(waiting map[string]updateWaitTarget, say func(string, ...any), status func(string) map[string]any) (failed int) {
+	return waitExitUpdatesCtx(context.Background(), waiting, say, status)
+}
+
+func waitExitUpdatesCtx(ctx context.Context, waiting map[string]updateWaitTarget, say func(string, ...any), status func(string) map[string]any) (failed int) {
 	deadline := time.Now().Add(updateWaitMax)
-	if updateWaitInitial > 0 {
-		time.Sleep(updateWaitInitial)
+	select {
+	case <-ctx.Done():
+		return len(waiting)
+	case <-time.After(updateWaitInitial):
 	}
 	for len(waiting) > 0 {
 		hosts := make([]string, 0, len(waiting))
@@ -1456,6 +1522,9 @@ func waitExitUpdates(waiting map[string]updateWaitTarget, say func(string, ...an
 		}
 		sort.Strings(hosts)
 		for _, h := range hosts {
+			if ctx.Err() != nil {
+				return failed + len(waiting)
+			}
 			want := waiting[h]
 			p := status(h)
 			if p == nil {
@@ -1486,7 +1555,11 @@ func waitExitUpdates(waiting map[string]updateWaitTarget, say func(string, ...an
 		if len(waiting) == 0 || !time.Now().Before(deadline) {
 			break
 		}
-		time.Sleep(updateWaitPoll)
+		select {
+		case <-ctx.Done():
+			return failed + len(waiting)
+		case <-time.After(updateWaitPoll):
+		}
 	}
 	if len(waiting) > 0 {
 		rem := make([]string, 0, len(waiting))
@@ -1517,7 +1590,9 @@ func (s *Server) apiUpdateCheck(c *call) {
 }
 
 func (s *Server) apiRollback(c *call) {
-	if s.jobs.busy("update") {
+	s.entries.update.Lock()
+	defer s.entries.update.Unlock()
+	if s.jobs.busy("update") || s.jobs.busy("update-all") {
 		c.fail(http.StatusConflict, "An update is running.")
 		return
 	}
@@ -1688,7 +1763,7 @@ func (s *Server) apiRestore(c *call) {
 		for _, n := range files {
 			say("  %s", n)
 		}
-		return runInto(argv, say)
+		return runInto(context.Background(), argv, say)
 	})
 	s.jobReply(c, "restore", filepath.Base(f), id, err)
 }

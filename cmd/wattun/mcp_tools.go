@@ -542,6 +542,10 @@ func (s *mcpServer) toolStatus() (any, error) {
 		if t.Paired {
 			pairedCount++
 		}
+		ports := make([]string, len(t.Ports))
+		for i, port := range t.Ports {
+			ports[i] = s.mask.MaskText(port)
+		}
 		list = append(list, tunnelOut{
 			Name:     s.mask.MaskTunnel(t.Name),
 			Role:     t.Role,
@@ -554,7 +558,7 @@ func (s *mcpServer) toolStatus() (any, error) {
 			Uptime:   t.Uptime,
 			Restarts: t.Restarts,
 			Peer:     s.mask.MaskAddr(t.Peer),
-			Ports:    t.Ports,
+			Ports:    ports,
 		})
 	}
 	if list == nil {
@@ -879,7 +883,7 @@ func (s *mcpServer) toolLogs(rawArgs json.RawMessage) (any, error) {
 		rawLines, err = s.data.DaemonLogs(lines)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s", s.mask.MaskText(err.Error()))
+		return nil, err
 	}
 
 	if len(rawLines) > mcpMaxLogLines {
@@ -961,7 +965,7 @@ func (s *mcpServer) toolExits() (any, error) {
 			e.Tunnels = append(e.Tunnels, remoteTunOut{
 				Name:    s.mask.MaskTunnel(rt.Name),
 				Carrier: rt.Carrier,
-				Ports:   rt.Ports,
+				Ports:   s.mask.MaskText(rt.Ports),
 				State:   rt.State,
 				Health:  rt.Health,
 			})

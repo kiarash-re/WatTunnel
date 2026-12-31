@@ -1,8 +1,18 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/JohnWatsoon/WatTunnel/wat"
 )
 
 func TestBindList(t *testing.T) {
@@ -38,6 +48,7 @@ func TestSrcPoolRoutes(t *testing.T) {
 		}
 	}
 }
+
 func TestSrcPoolMode(t *testing.T) {
 	for _, mode := range []string{"active-backup", "adaptive", "balanced"} {
 		if err := validateSrcPoolMode(mode); err != nil {
@@ -64,5 +75,128 @@ func TestMatchSourceForCarrier(t *testing.T) {
 	}
 	if got := matchSourceForCarrier("193.228.168.149", pool, "[2a0a:4cc0:2000:a29f::1]:15564", false); got != "2a14:ec00:4:3::a8d:f3c7" {
 		t.Fatalf("v6 peer with v4 src got %q want 2a14:ec00:4:3::a8d:f3c7", got)
+	}
+}
+
+func TestSrcPoolHostname(t *testing.T) {
+	pool := []string{"127.0.0.1"}
+	if got := matchSourceForCarrier("", pool, "localhost:443", false); got != pool[0] {
+		t.Fatalf("hostname source = %q, want %q", got, pool[0])
+	}
+	if got := matchSourceForCarrier("127.0.0.2", pool, "localhost", false); got != "127.0.0.2" {
+		t.Fatalf("explicit hostname source overridden: %q", got)
+	}
+	for _, udp := range []bool{false, true} {
+		want := "localhost:443"
+		if udp {
+			want = "127.0.0.1:443"
+		}
+		got := sourceRoutes(pool, "[::1]:443", "localhost", "", udp)
+		if !slices.Equal(got, []sourceRoute{{pool[0], want}}) {
+			t.Errorf("udp=%t: routes %v, want peer %q", udp, got, want)
+		}
+	}
+}
+
+func TestBindDualStack(t *testing.T) {
+	for _, binds := range []string{"0.0.0.0,::", "::,127.0.0.1"} {
+		t.Run(binds, func(t *testing.T) {
+			tcpPort, udpPort := "0", "0"
+			for _, host := range parseBindList(binds) {
+				ln, err := listenFwdTCP(t.Context(), net.JoinHostPort(host, tcpPort), true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ln.Close()
+				tcpPort = strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+				ul, err := listenFwdUDP(t.Context(), net.JoinHostPort(host, udpPort), true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ul.Close()
+				udpPort = strconv.Itoa(ul.LocalAddr().(*net.UDPAddr).Port)
+				for _, addr := range []net.Addr{ln.Addr(), ul.LocalAddr()} {
+					got, _, err := net.SplitHostPort(addr.String())
+					if err != nil || got != host {
+						t.Fatalf("bound %v, want host %s", addr, host)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestBindReleasedOnStartupFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		args       []string
+	}{
+		{"partial client bond", "udp socket", []string{"-mode", "client", "-reverse", "-carrier", "tcp+udp", "-listen-udp", "bad"}},
+		{"partial server bond", "udp socket", []string{"-mode", "server", "-carrier", "tcp+udp", "-listen-udp", "bad"}},
+		{"carrier", "pairing:", []string{"-mode", "server", "-carrier", "tcp", "-pairing", "watp1:bad"}},
+		{"server", "bad -kernel-forward", []string{"-mode", "server", "-carrier", "tcp", "-kernel-forward", "bad"}},
+		{"client", "bad -map", []string{"-mode", "client", "-carrier", "tcp", "-reverse", "-map", "bad"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t))
+			args := append([]string{"-key", "retry-test", "-listen", addr, "-pairing", "false"}, tc.args...)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			err := runTunnel(ctx, args, tunnelRunOpts{daemonMode: true, logf: func(string, ...any) {}})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("startup error = %v, want %q", err, tc.want)
+			}
+			ln, err := net.Listen("tcp4", addr)
+			if err != nil {
+				t.Fatalf("retry while daemon context is still live: %v", err)
+			}
+			ln.Close()
+		})
+	}
+}
+
+func TestSrcPoolSessionSetup(t *testing.T) {
+	for _, tc := range []struct {
+		src, pool, peer string
+		sessions, conns int
+	}{
+		{"auto", "127.0.0.1", "127.0.0.1", 2, wat.HostProfile().ConnsFor(2)},
+		{"[::1]", "", "::1", 2, wat.HostProfile().ConnsFor(2)},
+		{"::1", "127.0.0.1", "127.0.0.1", 2, wat.HostProfile().ConnsFor(2)},
+		{"", "127.0.0.1,::1", "127.0.0.1", 1, wat.HostProfile().DefaultPoolConns / 2},
+	} {
+		t.Run(tc.src+"-"+tc.pool, func(t *testing.T) {
+			peer, err := net.ListenPacket("udp", net.JoinHostPort(tc.peer, "0"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			args := []string{"-mode", "client", "-carrier", "udp", "-key", "test-key", "-peer", peer.LocalAddr().String(),
+				"-sessions", "2", "-src-ip", tc.src, "-src-pool", tc.pool, "-pairing", "false", "-map", "bad"}
+			var startup string
+			err = runTunnel(t.Context(), args, tunnelRunOpts{daemonMode: true, logf: func(f string, a ...any) {
+				if strings.HasPrefix(f, "wattun %s up") {
+					startup = fmt.Sprintf(f, a...)
+				}
+			}})
+			want := fmt.Sprintf("conns %d, sessions %d)", tc.conns, tc.sessions)
+			if err == nil || !strings.Contains(err.Error(), "bad -map") || !strings.Contains(startup, want) {
+				t.Fatalf("startup = %q, err = %v, want %q before map validation", startup, err, want)
+			}
+		})
+	}
+}
+
+func TestPairingClaimLatestOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "claims")
+	first, rotated := testPairingLine("full"), testPairingLine("manage")
+	for _, line := range []string{first, first, rotated, rotated, first} {
+		if err := addClaim(path, line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != strings.Join([]string{first, rotated, first, ""}, "\n") {
+		t.Fatalf("expected just the three credential changes, read error %v", err)
 	}
 }

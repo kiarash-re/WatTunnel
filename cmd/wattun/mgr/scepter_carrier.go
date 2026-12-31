@@ -255,25 +255,75 @@ func scepterRestoreLocal(name string, saved []scepterLocalSave) error {
 }
 
 // scepterLocalKeys are the keys scepterApplyLocalCarrier may change, for the revert.
-var scepterLocalKeys = []string{"carrier", "peer", "path", "sni", "sessions", "conns"}
+var scepterLocalKeys = []string{"carrier", "peer", "path", "sni", "host", "udp-dns", "icmp-type", "src-ip", "sessions", "conns"}
+
+func carrierUsesKey(carrier, key string) bool {
+	for _, leg := range strings.Split(carrier, "+") {
+		c := CarrierLegBase(leg)
+		switch key {
+		case "path", "host":
+			switch c {
+			case "ws", "wss", "h2", "h2c", "grpc":
+				return true
+			}
+		case "sni":
+			switch c {
+			case "tls", "wss", "h2", "grpc":
+				return true
+			}
+		case "udp-dns":
+			if c == "udp" {
+				return true
+			}
+		case "icmp-type":
+			if c == "icmp" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // scepterApplyLocalCarrier mirrors a carrier.change on the local yml: the
 // carrier itself, the peer port from the response's listen (listen is Kharej's
 // bind — what Iran dials), and every param that was sent except listen, so
-// both sides hold exactly the same keys. A 0 listenPort (raw carriers bind no
-// port) leaves the peer alone.
+// both sides hold exactly the same keys. When listenPort is 0 and carrier is a
+// raw-IP carrier, any :port suffix on peer is stripped. Stale carrier-specific
+// keys not used by the new carrier (and not in params) are unset.
 func scepterApplyLocalCarrier(name, carrier string, params map[string]string, listenPort int) error {
 	if err := SetValue(name, "carrier", carrier); err != nil {
 		return err
 	}
-	if v4, v6 := ip6Pair(name); v6 != "" && !carrierIPv6(carrier) { // the new carrier is IPv4 only
-		if err := SetValue(name, "peer", swapHost(Cfg(name, "peer"), v6, v4)); err != nil {
-			return err
+	if !carrierIPv6(carrier) { // the new carrier is IPv4 only
+		if v4, v6 := ip6Pair(name); v6 != "" {
+			if err := SetValue(name, "peer", swapHost(Cfg(name, "peer"), v6, v4)); err != nil {
+				return err
+			}
+		}
+		if _, inParams := params["src-ip"]; !inParams {
+			if src := Cfg(name, "src-ip"); src != "" && (isIPv6(src) || strings.Contains(src, ":")) {
+				if err := UnsetValue(name, "src-ip"); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if listenPort > 0 {
 		if host := scepterPeerHost(name); host != "" {
 			if err := SetValue(name, "peer", JoinHP(host, strconv.Itoa(listenPort))); err != nil {
+				return err
+			}
+		}
+	} else if IsRawCarrier(carrier) {
+		if host, port := SplitHP(Cfg(name, "peer")); host != "" && port != "" {
+			if err := SetValue(name, "peer", host); err != nil {
+				return err
+			}
+		}
+	}
+	for _, k := range []string{"path", "sni", "host", "udp-dns", "icmp-type"} {
+		if _, inParams := params[k]; !inParams && !carrierUsesKey(carrier, k) && Cfg(name, k) != "" {
+			if err := UnsetValue(name, k); err != nil {
 				return err
 			}
 		}

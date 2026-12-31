@@ -1,104 +1,7 @@
 // Outbound multi-IP strategy picker (Single IP, Priority Failover, Load Balance)
-// and User Listen IP (bind) chip picker. Injects its own idempotent styles matching
-// the panel's dark and light design tokens.
+// and User Listen IP (bind) chip picker. Styles live in app.css.
 import {h, ico, btn, pickOne, small, ask} from './ui.js';
 import {S, api} from './store.js';
-
-const CSS_ID = 'wt-srcpool-css';
-const CSS = `
-.wt-sp{display:grid;gap:10px;margin-top:10px}
-.wt-sp-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.wt-sp-hd>div{min-width:0;flex:1}
-.wt-sp-hd b{font-weight:500;font-size:13.5px;display:inline-flex;align-items:center;gap:6px}
-.wt-sp-hd p{color:var(--mut);font-size:12.5px;margin-top:2px;line-height:1.45}
-.wt-sp-hd .btn{height:30px;padding:0 11px;font-size:12.5px}
-.wt-sp-bar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:3px;border-radius:12px;background:var(--well);border:1px solid var(--line)}
-.wt-sp-bar button{border:0;background:none;color:var(--mut);height:32px;padding:0 8px;border-radius:9px;font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .15s,color .15s,box-shadow .15s}
-.wt-sp-bar button:hover{color:var(--fg)}
-.wt-sp-bar button[aria-pressed=true]{background:var(--hover);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.18)}
-:root[data-theme=light] .wt-sp-bar button[aria-pressed=true]{background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.1)}
-.wt-sp-sub{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;border-radius:11px;background:var(--well);border:1px solid var(--line);font-size:12px}
-.wt-sp-sub-tabs{display:inline-flex;gap:3px;padding:2px;border-radius:999px;background:var(--card);border:1px solid var(--line)}
-.wt-sp-sub-tabs button{border:0;background:none;color:var(--mut);height:24px;padding:0 10px;border-radius:999px;font-size:12px;font-weight:500;transition:background .15s,color .15s}
-.wt-sp-sub-tabs button:hover{color:var(--fg)}
-.wt-sp-sub-tabs button[aria-pressed=true]{background:var(--hover);color:var(--fg)}
-:root[data-theme=light] .wt-sp-sub-tabs button[aria-pressed=true]{background:var(--fg);color:var(--bg)}
-.wt-sp-sub-desc{color:var(--mut);font-size:12px;line-height:1.35}
-.wt-sp-presets{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--dim)}
-.wt-sp-preset{height:26px;padding:0 10px;border:1px solid var(--line2);border-radius:999px;background:var(--card);color:var(--fg);font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:5px;transition:background .15s,border-color .15s}
-.wt-sp-preset:hover{background:var(--hover);border-color:var(--dim)}
-.wt-sp-list{display:grid;gap:6px}
-.wt-sp-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:12px;background:var(--well);border:1px solid var(--line);min-width:0;transition:border-color .15s,background .15s}
-.wt-sp-item.pri{border-color:color-mix(in srgb,var(--green) 38%,var(--line))}
-.wt-sp-item-l{display:flex;align-items:center;gap:8px;min-width:0;flex:1;flex-wrap:wrap}
-.wt-sp-rank{font-size:11.5px;font-weight:500;padding:2px 7px;border-radius:999px;white-space:nowrap;flex:none;background:var(--hover);color:var(--mut)}
-.wt-sp-item.pri .wt-sp-rank{background:var(--greenB);color:var(--greenT)}
-.wt-sp-ip{font-family:var(--mono);font-size:12.5px;color:var(--fg);overflow-wrap:anywhere}
-.wt-sp-meta{font-size:11.5px;color:var(--dim);white-space:nowrap}
-.wt-sp-acts{display:flex;align-items:center;gap:2px;flex:none}
-.wt-sp-ic{width:26px;height:26px;border:0;border-radius:8px;background:none;color:var(--mut);display:grid;place-items:center;padding:0;font-size:13px;line-height:1;transition:background .15s,color .15s}
-.wt-sp-ic:hover:not(:disabled){background:var(--hover);color:var(--fg)}
-.wt-sp-ic.del:hover:not(:disabled){background:var(--redB);color:var(--redT)}
-.wt-sp-ic:disabled{opacity:.3;cursor:default}
-.wt-sp-tag{font:500 11px var(--sans);padding:1.5px 6px;border-radius:6px;white-space:nowrap;flex:none}
-.wt-sp-tag.v6{background:color-mix(in srgb,var(--violet) 16%,transparent);color:var(--violet)}
-.wt-sp-tag.v4{background:color-mix(in srgb,var(--blue) 14%,transparent);color:var(--blue)}
-.wt-sp-tag.tun{background:var(--greenB);color:var(--greenT)}
-.wt-sp-tag.usr{background:var(--orangeB);color:var(--orangeT)}
-.wt-sp-tag.mut{background:var(--hover);color:var(--mut)}
-.wt-sp-chips{display:flex;flex-wrap:wrap;gap:6px}
-.wt-sp-chip{min-height:30px;padding:4px 10px;border:1px solid var(--line2);border-radius:999px;background:var(--card);color:var(--mut);font-size:12.5px;display:inline-flex;align-items:center;gap:6px;max-width:100%;transition:background .15s,border-color .15s,color .15s}
-.wt-sp-chip:hover{background:var(--hover);color:var(--fg);border-color:var(--dim)}
-.wt-sp-chip[aria-pressed=true]{background:color-mix(in srgb,var(--green) 14%,var(--card));border-color:color-mix(in srgb,var(--green) 55%,var(--line2));color:var(--fg)}
-.wt-sp-chip.def[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
-.wt-sp-chip.add{border-style:dashed;color:var(--mut)}
-.wt-sp-chip .wt-sp-ip{font-size:12px}
-.wt-sp-chip[aria-pressed=true] .wt-sp-dot{background:var(--green)}
-.wt-sp-dot{width:6px;height:6px;border-radius:50%;background:var(--line2);flex:none}
-.wt-sp-warn{display:flex;align-items:flex-start;gap:8px;padding:8px 11px;border-radius:11px;background:var(--orangeB);color:var(--orangeT);font-size:12px;line-height:1.4}
-.wt-sp-warn .i{width:14px;height:14px;margin-top:1px;color:var(--orange)}
-.wt-sp-peers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:9px 10px;border-radius:11px;background:var(--well);border:1px solid var(--line)}
-.wt-sp-peers label{display:grid;gap:4px;font-size:11.5px;color:var(--mut)}
-.wt-sp-peers .in{height:32px;font-family:var(--mono);font-size:12px;background:var(--card)}
-.wt-sp-res{display:grid;gap:2px;padding:6px 10px;border-radius:11px;background:var(--well);border:1px solid var(--line);font-size:12.5px}
-.wt-sp-res .kv{min-height:30px;font-size:12.5px}
-.wt-sp-note{color:var(--dim);font-size:12px;line-height:1.4}
-.wt-bp{display:grid;gap:8px;margin-top:6px}
-.wt-bp-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.wt-bp-hd p{color:var(--mut);font-size:12.5px;line-height:1.4}
-.wt-hp-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;font-size:13px}
-.wt-hp-row+.wt-hp-row{border-top:1px solid var(--line)}
-.wt-hp-l{display:flex;align-items:center;gap:7px;min-width:0;flex:1;flex-wrap:wrap}
-.wt-hp-r{display:flex;align-items:center;gap:6px;flex:none}
-.wt-hp-b{display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px;border-radius:999px;font-size:11.5px;font-weight:500;white-space:nowrap}
-.wt-hp-b i{width:5.5px;height:5.5px;border-radius:50%;background:currentColor;flex:none}
-.wt-hp-b.act{background:var(--greenB);color:var(--greenT)}
-.wt-hp-b.stb{background:var(--well);color:var(--mut);border:1px solid var(--line2)}
-.wt-hp-b.qur{background:var(--orangeB);color:var(--orangeT)}
-.wt-hp-b.dwn{background:var(--redB);color:var(--redT)}
-.wt-hp-b.mut{background:var(--well);color:var(--dim)}
-@media(max-width:640px){.wt-sp-peers{grid-template-columns:1fr}.wt-sp-bar button{font-size:12px;padding:0 4px}}
-`;
-
-let sheetDone = false;
-export function ensureSrcPoolStyle() {
-  if (typeof document === 'undefined') return;
-  if (!document.getElementById?.(CSS_ID)) {
-    const st = document.createElement('style');
-    st.id = CSS_ID;
-    st.textContent = CSS;
-    const host = document.head || document.body;
-    if (host && typeof host.append === 'function') host.append(st);
-  }
-  if (!sheetDone && typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
-    sheetDone = true;
-    try {
-      const sh = new CSSStyleSheet();
-      sh.replaceSync(CSS);
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sh];
-    } catch (e) {}
-  }
-}
 
 const isV6 = ip => String(ip || '').includes(':');
 const cleanIP = ip => String(ip || '').trim().replace(/^\[(.*)\]$/, '$1');
@@ -171,7 +74,6 @@ function roleTag(role, context) {
  *  - Load Balance (adaptive auto-quarantine default vs balanced)
  */
 export function srcPoolPicker(opts = {}) {
-  ensureSrcPoolStyle();
   const roles = opts.ipRoles !== undefined ? opts.ipRoles : S.ov?.ip_roles;
   let ips = (opts.ips || []).map(x => ({
     ip: cleanIP(x.ip),
@@ -207,7 +109,7 @@ export function srcPoolPicker(opts = {}) {
   const help = opts.help || 'Which local IP address outbound tunnel traffic leaves from.';
   const root = h('div.wt-sp.ip-source');
   const body = h('div');
-  const warnBox = h('div');
+  const warnBox = h('div', {hidden: true, css: {display: 'grid', gap: '6px'}});
   const peerBox = h('div');
   const results = h('div.wt-sp-res', {hidden: true, role: 'status'});
 
@@ -309,19 +211,31 @@ export function srcPoolPicker(opts = {}) {
   }
 
   function renderWarn() {
+    const warns = [];
+    if (strategy !== 'single' && pool.length < 2) {
+      warns.push(h('div.wt-sp-warn', {role: 'alert'},
+        ico('warn'),
+        h('span', null,
+          'Select at least 2 source IPs for failover / load balancing' +
+          (pool.length === 1
+            ? ' (saving with 1 IP falls back to Single IP mode).'
+            : ' (saving with none falls back to Auto single IP).')
+        )
+      ));
+    }
     const activeIPs = strategy === 'single' ? (singleIP ? [singleIP] : []) : pool;
     const userOnly = activeIPs.filter(ip => roleOf(ip, roles) === 'user');
-    if (!userOnly.length) {
-      warnBox.replaceChildren();
-      return;
+    if (userOnly.length) {
+      warns.push(h('div.wt-sp-warn', {role: 'note'},
+        ico('warn'),
+        h('span', null,
+          (userOnly.length === 1 ? userOnly[0] + ' is' : userOnly.length + ' selected IPs are') +
+          ' marked as User-only. Prefer Tunnel-role IPs for outbound tunnel traffic when available.'
+        )
+      ));
     }
-    warnBox.replaceChildren(h('div.wt-sp-warn', {role: 'note'},
-      ico('warn'),
-      h('span', null,
-        (userOnly.length === 1 ? userOnly[0] + ' is' : userOnly.length + ' selected IPs are') +
-        ' marked as User-only. Prefer Tunnel-role IPs for outbound tunnel traffic when available.'
-      )
-    ));
+    warnBox.hidden = !warns.length;
+    warnBox.replaceChildren(...warns);
   }
 
   function renderPeers() {
@@ -416,9 +330,9 @@ export function srcPoolPicker(opts = {}) {
           r && h('span.wt-sp-meta.n', {css: {color: r.ok ? 'var(--greenT)' : 'var(--redT)'}}, outcome(r))
         ),
         h('div.wt-sp-acts', null,
-          h('button.wt-sp-ic', {type: 'button', disabled: idx === 0, 'aria-label': 'Move ' + ip + ' up', onclick: () => move(-1)}, '↑'),
-          h('button.wt-sp-ic', {type: 'button', disabled: idx === pool.length - 1, 'aria-label': 'Move ' + ip + ' down', onclick: () => move(1)}, '↓'),
-          h('button.wt-sp-ic.del', {type: 'button', 'aria-label': 'Remove ' + ip, onclick: remove}, '×')
+          h('button.wt-sp-ic', {type: 'button', css: {'min-width': '32px', 'min-height': '32px'}, disabled: idx === 0, 'aria-label': 'Move ' + ip + ' up', onclick: () => move(-1)}, '↑'),
+          h('button.wt-sp-ic', {type: 'button', css: {'min-width': '32px', 'min-height': '32px'}, disabled: idx === pool.length - 1, 'aria-label': 'Move ' + ip + ' down', onclick: () => move(1)}, '↓'),
+          h('button.wt-sp-ic.del', {type: 'button', css: {'min-width': '32px', 'min-height': '32px'}, 'aria-label': 'Remove ' + ip, onclick: remove}, '×')
         )
       );
     }));
@@ -440,11 +354,7 @@ export function srcPoolPicker(opts = {}) {
       h('button.wt-sp-chip.add', {type: 'button', onclick: () => askCustomIP(true)}, '+ Custom IP')
     );
 
-    const note = pool.length < 2
-      ? h('p.wt-sp-note', null, 'Select at least 2 IPs in priority order. If #1 fails or gets filtered, traffic fails over automatically to #2.')
-      : null;
-
-    body.replaceChildren(h('div', {css: {display: 'grid', gap: '8px'}}, presets, list, addRow, note));
+    body.replaceChildren(h('div', {css: {display: 'grid', gap: '8px'}}, presets, list, addRow));
   }
 
   function renderBalance() {
@@ -498,11 +408,7 @@ export function srcPoolPicker(opts = {}) {
       h('button.wt-sp-chip.add', {type: 'button', onclick: () => askCustomIP(true)}, '+ Custom IP')
     );
 
-    const note = pool.length < 2
-      ? h('p.wt-sp-note', null, 'Select at least 2 IPs to balance outbound traffic across them.')
-      : null;
-
-    body.replaceChildren(h('div', {css: {display: 'grid', gap: '8px'}}, sub, chips, note));
+    body.replaceChildren(h('div', {css: {display: 'grid', gap: '8px'}}, sub, chips));
   }
 
   let testBtn = null;
@@ -603,11 +509,10 @@ export function srcPoolPicker(opts = {}) {
 
 /**
  * Clean multi-select chip picker for User Listen IPs (`bind`):
- *  - Default: "Auto (User IPs)" when server IP roles exist, or "All IPs (0.0.0.0)".
+ *  - Default: "Auto (User IPs)" when server IP roles exist, or "All interfaces".
  *  - Toggleable IP chips clearly separated from outbound tunnel IPs.
  */
 export function bindIPPicker(opts = {}) {
-  ensureSrcPoolStyle();
   const roles = opts.ipRoles !== undefined ? opts.ipRoles : S.ov?.ip_roles;
   const ips = (opts.ips || []).map(x => ({
     ip: cleanIP(x.ip),
@@ -621,7 +526,7 @@ export function bindIPPicker(opts = {}) {
   const root = h('div.wt-bp');
   const uIPs = userRoleIPs(ips, roles);
   const rolesActive = hasAnyRoles(roles) && uIPs.length > 0;
-  const defaultLabel = rolesActive ? 'Auto (User IPs)' : 'All IPs (0.0.0.0)';
+  const defaultLabel = rolesActive ? 'Auto (User IPs)' : 'All interfaces';
 
   const value = () => selected.join(',');
   const emit = () => opts.onChange?.(value());
@@ -662,7 +567,7 @@ export function bindIPPicker(opts = {}) {
     const desc = isDefault
       ? (rolesActive
         ? 'Listening on server User IPs (' + uIPs.join(', ') + '), kept separate from outbound tunnel IPs.'
-        : 'Listening on all interfaces (0.0.0.0). Click specific IPs below to restrict where users connect.')
+        : 'Listening on all interfaces. Click specific IPs below to restrict where users connect.')
       : 'Users connect only on the ' + selected.length + ' selected ' + (selected.length === 1 ? 'IP' : 'IPs') + '.';
 
     const chips = h('div.wt-sp-chips', {role: 'group', 'aria-label': 'User listen IPs'},

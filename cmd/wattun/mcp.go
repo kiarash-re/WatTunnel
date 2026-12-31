@@ -339,7 +339,7 @@ func (s *mcpServer) handleToolsCall(req rpcRequest) *rpcResponse {
 	if err != nil {
 		r := makeResultResp(req.ID, map[string]any{
 			"content": []map[string]any{
-				{"type": "text", "text": err.Error()},
+				{"type": "text", "text": s.mask.MaskText(err.Error())},
 			},
 			"isError": true,
 		})

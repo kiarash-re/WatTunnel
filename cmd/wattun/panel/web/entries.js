@@ -1,10 +1,12 @@
 // Network views share the native cards, live chart, ribbons and dialogs.
 // Actions on a tunnel always open the owning Entry, even for namesakes.
 import {h,btn,ib,menu,head,card,small,serverName,live,part,pillOf,pickOne,info,ask,toast,dur,when,copy,rate,rateVal,rateStr,rateUnit} from './ui.js';
-import {S,api,act,entryID,switchEntry,loadOverview,fleetRows,fleetVersions,cityOf,exitLabel,toastErr} from './store.js';
+import {S,api,act,askMe,entryID,switchEntry,loadOverview,fleetRows,fleetVersions,cityOf,exitLabel,toastErr,jobStarted} from './store.js';
 import {ribbons} from './charts.js';
 import {plot} from './plot.js';
 import {hostBars} from './servers.js';
+import {openJob} from './jobs.js';
+import {openIPRoles,ipRolePill} from './iproles.js';
 import {go} from './app.js';
 
 const bbrTag=b=>b==='bbrv3'&&h('span.tag.bbr',null,'BBRv3');
@@ -15,7 +17,7 @@ const open=(e,page)=>switchEntry(e.id,page);
 const status=on=>pillOf(on?'up':'down',on?'Online':'Unreachable');
 const count=(n,what)=>n+' '+what+(n===1?'':'s');
 const entryNames=e=>(e.tunnels||[]).map(t=>t.name);
-const exitName=k=>k.label||cityOf(k.host)||k.host;
+const exitName=k=>{const o=S.rawOv||S.ov,lbl=o?.exit_labels?.[k.host];return k.label||(typeof lbl==='string'&&lbl)||o?.geo?.[k.host]?.city||cityOf(k.host)||k.host};
 // The native dot display needs a pixel ratio to size its canvas.
 const nameplate=(label,fallback)=>globalThis.devicePixelRatio?serverName(label,fallback):serverName(label||fallback);
 function tunnelLinks(e,names){
@@ -94,20 +96,46 @@ const download=(on,value)=>h('div.lrow',null,h('span.mut.sm13',null,'Download'),
 
 function entryCard(e){
   const host=()=>entry(e.id)?.host,up=h('span.n'),ip=e.host?.ip||e.host?.ip6;
+  const rolePill=ipRolePill(e.ip_roles,e.online?()=>openIPRoles(e.id,e.label):null);
   if(e.online)live(()=>{const t=host()?.uptime_s;up.textContent=t?(ip?' · ':'')+'up '+dur(t):''});
   return card('c6.srv',[e.id?'Entry server':'Primary entry',small(e.host?.version),bbrTag(e.host?.bbr)],status(e.online),
     h('div',null,nameplate(e.label,cityOf(e.host?.ip)||e.host?.name),h('p.mut.sm13',null,h('span.m',null,ip),up)),
     download(e.online,entrySpeed(e)),
     e.online?hostBars(host):h('p.mut',null,e.seen?'Last seen '+when(e.seen):'Waiting for the first reading.'),
     h('div.kv',null,h('span',null,'Tunnels'),tunnelLinks(e,entryNames(e))),
+    rolePill&&h('div.kv.ipr-kv',null,h('span',null,'IP roles'),rolePill),
     h('div.wb.end',null,e.online&&btn('Tunnels','',()=>open(e,'tunnels'),'route'),e.online&&btn('Manage','',()=>open(e,'servers/entry'),'gear'),
+      e.online&&btn('IP roles','ipr-act',()=>openIPRoles(e.id,e.label),'stack'),
       renameButton('entry',e.id,e.label),e.id&&ib('trash','Remove '+e.label,()=>remove(e))))}
+
+async function postEntry(path,body,entryId,title,auth){
+  const b={...(body||{}),...(auth||{})};
+  for(let i=0;i<4;i++){
+    const r=await api(path,{method:'POST',body:b,entry:entryId}).catch(()=>null);
+    if(!r)return {ok:false,err:'No answer from the server.'};
+    if(r.ok)return {ok:true,j:r.j};
+    if(r.status===403&&r.j?.reauth){
+      const v=await askMe(title||'Confirm',{full:true,err:r.j.error});
+      if(!v)return {ok:false,cancelled:true};
+      Object.assign(b,v);
+      if(auth)Object.assign(auth,v);
+      continue;
+    }
+    return {ok:false,err:r.j?.error||('Failed ('+r.status+').')};
+  }
+  return {ok:false,err:'Confirmation failed.'};
+}
+function trackJobs(list){
+  const jobs=list.filter(x=>x.ok&&x.job);
+  for(const x of jobs)if(x.entry===entryID)jobStarted(x.job);
+  return jobs;
+}
 
 function manageExit(button,k){
   const routes=k.routes.filter(r=>r.online),manage=r=>switchEntry(r.entry,'servers/entry/'+r.host);
   if(!routes.length)return go('servers');
   if(routes.length===1)return manage(routes[0]);
-  menu(button,routes.map(r=>['server','Manage via '+entry(r.entry).label,()=>manage(r)]))}
+  menu(button,routes.map(r=>['server','Manage via '+(entry(r.entry)?.label||r.entry||'Primary'),()=>manage(r)]))}
 async function linkExitToEntry(k){
   const paired=new Set(k.routes.filter(r=>r.online).map(r=>r.entry));
   const targets=entries().filter(e=>e.online&&!paired.has(e.id));
@@ -120,15 +148,26 @@ async function linkExitToEntry(k){
   if(!v)return;
   const picked=targets.filter((_,i)=>v['e'+i]);
   if(!picked.length)return toastErr('Select at least one entry server.');
-  const tr=await api('kharej/'+encodeURIComponent(via.host)+'/token',{method:'POST',entry:via.entry}).catch(()=>null);
-  if(!tr||!tr.ok||!tr.j?.token)return toastErr((tr&&tr.j&&tr.j.error)||'Could not fetch token from '+exitName(k)+' (update the exit server to custom.16+ first).');
+  const auth={};
+  const tr=await postEntry('kharej/'+encodeURIComponent(via.host)+'/token',{},via.entry,'Link '+exitName(k),auth);
+  if(tr.cancelled)return;
+  if(!tr.ok||!tr.j?.token)return toastErr(tr.err||'Could not fetch token from '+exitName(k)+' (update the exit server to custom.16+ first).');
   const {token,claim}=tr.j;
-  const res=await Promise.all(picked.map(async e=>{
-    const r=await api('kharej-add',{method:'POST',body:{token,claim:claim||''},entry:e.id}).catch(()=>null);
-    return {e,ok:!!(r&&r.ok),err:r&&r.j&&r.j.error}}));
+  const res=[];
+  for(const e of picked){
+    const r=await postEntry('kharej-add',{token,claim:claim||''},e.id,'Link '+exitName(k),auth);
+    if(r.cancelled)return;
+    res.push({e,entry:e.id,ok:r.ok,job:r.j?.job,err:r.err});
+  }
+  const jobs=trackJobs(res);
   const bad=res.filter(x=>!x.ok);
   if(bad.length===res.length)return toastErr(bad.map(x=>x.e.label+': '+(x.err||'failed')).join('; '));
-  toast(bad.length?'Linked on '+(res.length-bad.length)+' of '+res.length+' entries ('+bad.map(x=>x.e.label).join(', ')+' failed)':'Linking '+exitName(k)+' to '+res.length+' '+(res.length===1?'entry':'entries'),bad.length>0);
+  if(jobs.length===1&&!bad.length){
+    const x=jobs[0];
+    if(x.entry===entryID)openJob(x.job);else switchEntry(x.entry,'jobs/'+x.job);
+  }else{
+    toast(bad.length?'Linked on '+(res.length-bad.length)+' of '+res.length+' entries ('+bad.map(x=>x.e.label).join(', ')+' failed)':'Linking '+exitName(k)+' to '+res.length+' '+(res.length===1?'entry':'entries'),bad.length>0);
+  }
   loadOverview()}
 export async function linkExistingExitTo(targetEntryId,targetLabel){
   const allExits=S.rawOv?.exits||[];
@@ -140,15 +179,25 @@ export async function linkExistingExitTo(targetEntryId,targetLabel){
   if(!v)return;
   const picked=avail.filter((_,i)=>v['x'+i]);
   if(!picked.length)return toastErr('Select at least one exit server.');
-  const res=await Promise.all(picked.map(async k=>{
+  const auth={},res=[];
+  for(const k of picked){
     const via=k.routes.find(r=>r.online);
-    const tr=await api('kharej/'+encodeURIComponent(via.host)+'/token',{method:'POST',entry:via.entry}).catch(()=>null);
-    if(!tr||!tr.ok||!tr.j?.token)return {k,ok:false,err:(tr&&tr.j&&tr.j.error)||'token fetch failed'};
-    const r=await api('kharej-add',{method:'POST',body:{token:tr.j.token,claim:tr.j.claim||''},entry:targetEntryId}).catch(()=>null);
-    return {k,ok:!!(r&&r.ok),err:r&&r.j&&r.j.error}}));
+    const tr=await postEntry('kharej/'+encodeURIComponent(via.host)+'/token',{},via.entry,'Link '+exitName(k),auth);
+    if(tr.cancelled)return;
+    if(!tr.ok||!tr.j?.token){res.push({k,entry:targetEntryId,ok:false,err:tr.err||'token fetch failed'});continue}
+    const r=await postEntry('kharej-add',{token:tr.j.token,claim:tr.j.claim||''},targetEntryId,'Link '+exitName(k),auth);
+    if(r.cancelled)return;
+    res.push({k,entry:targetEntryId,ok:r.ok,job:r.j?.job,err:r.err});
+  }
+  const jobs=trackJobs(res);
   const bad=res.filter(x=>!x.ok);
   if(bad.length===res.length)return toastErr(bad.map(x=>exitName(x.k)+': '+(x.err||'failed')).join('; '));
-  toast(bad.length?'Linked '+(res.length-bad.length)+' of '+res.length+' ('+bad.map(x=>exitName(x.k)).join(', ')+' failed)':'Linking '+res.length+' exit '+(res.length===1?'server':'servers')+' to '+(targetLabel||'this entry'),bad.length>0);
+  if(jobs.length===1&&!bad.length){
+    const x=jobs[0];
+    if(x.entry===entryID)openJob(x.job);else switchEntry(x.entry,'jobs/'+x.job);
+  }else{
+    toast(bad.length?'Linked '+(res.length-bad.length)+' of '+res.length+' ('+bad.map(x=>exitName(x.k)).join(', ')+' failed)':'Linking '+res.length+' exit '+(res.length===1?'server':'servers')+' to '+(targetLabel||'this entry'),bad.length>0);
+  }
   loadOverview()}
 function exitCard(k,index){
   // The slot and its routes are keyed together, even when two exits share a dial host.
@@ -161,10 +210,10 @@ function exitCard(k,index){
       h('p.mut.sm13',null,h('span.m',null,k.host),k.version&&' · version '+k.version)),
     download(k.online,exitSpeed(k)),k.res&&hostBars(host),
     h('div.kts',null,k.routes.map(r=>{
-      const e=entry(r.entry);
+      const e=entry(r.entry),lbl=e?.label||r.entry||'Primary';
       return h('div.kv',null,h('span.lgn',{css:{'overflow-wrap':'anywhere'}},
-        h('i.d',{title:r.online?'Online':'Unreachable',css:{color:r.online?'var(--green)':'var(--red)'}}),e.label),
-        tunnelLinks(e,r.tunnels))})),
+        h('i.d',{title:r.online?'Online':'Unreachable',css:{color:r.online?'var(--green)':'var(--red)'}}),lbl),
+        e?tunnelLinks(e,r.tunnels):h('span.mut',null,'–'))})),
     h('div.wb.end',null,canLink&&btn('Link to entry','on-bg',()=>linkExitToEntry(k),'plus'),
       k.routes.some(r=>r.online)&&btn('Manage','',ev=>manageExit(ev.currentTarget,k),'gear'),
       renameButton('exit',k.host,label)))}
@@ -188,20 +237,29 @@ export async function addExitFleet(){
   if(!token)return toastErr('Paste the pairing token first.');
   const picked=online.filter((_,i)=>v['e'+i]);
   if(!picked.length)return toastErr('Select at least one entry server.');
-  const res=await Promise.all(picked.map(async e=>{
-    const r=await api('kharej-add',{method:'POST',body:{token},entry:e.id}).catch(()=>null);
-    return {e,ok:!!(r&&r.ok),err:r&&r.j&&r.j.error}}));
+  const auth={},res=[];
+  for(const e of picked){
+    const r=await postEntry('kharej-add',{token},e.id,'Add exit server',auth);
+    if(r.cancelled)return;
+    res.push({e,entry:e.id,ok:r.ok,job:r.j?.job,err:r.err});
+  }
+  const jobs=trackJobs(res);
   const bad=res.filter(x=>!x.ok);
   if(bad.length===res.length)return toastErr(bad.map(x=>x.e.label+': '+(x.err||'failed')).join('; '));
-  toast(bad.length?'Started on '+(res.length-bad.length)+' of '+res.length+' entries ('+bad.map(x=>x.e.label).join(', ')+' failed)':'Pairing started on '+res.length+' '+(res.length===1?'entry':'entries'),bad.length>0);
+  if(jobs.length===1&&!bad.length){
+    const x=jobs[0];
+    if(x.entry===entryID)openJob(x.job);else switchEntry(x.entry,'jobs/'+x.job);
+  }else{
+    toast(bad.length?'Started on '+(res.length-bad.length)+' of '+res.length+' entries ('+bad.map(x=>x.e.label).join(', ')+' failed)':'Pairing started on '+res.length+' '+(res.length===1?'entry':'entries'),bad.length>0);
+  }
   loadOverview()}
 const section=(title,n)=>h('div.srv-sec.c12',null,h('span.fl',{css:{margin:0}},title),small(n));
 // Only card structure belongs in the keys. Gauges and tunnel status read the latest snapshot on each tick.
 const entryKey=e=>[e.label,e.online,e.online?0:e.seen,e.host?.name,e.host?.ip,e.host?.ip6,cityOf(e.host?.ip),
-  e.host?.version,e.host?.bbr,entryNames(e)];
+  e.host?.version,e.host?.bbr,e.ip_roles,entryNames(e)];
 const exitKey=k=>[k.host,k.label,exitLabel(k.host),cityOf(k.host),k.online,k.version,!!k.res,k.res?.bbr,
   entries().filter(e=>e.online).map(e=>e.id),
-  k.routes.map(r=>[r.entry,entry(r.entry).label,r.host,r.online,r.tunnels])];
+  k.routes.map(r=>[r.entry,entry(r.entry)?.label||r.entry||'Primary',r.host,r.online,r.tunnels])];
 export function allServers(){
   const E=entries(),X=S.ov.exits||[],{latest,behind,manual}=fleetVersions(),n=behind.length;
   const summary=count(E.length,'entry server')+' · '+count(X.length,'exit server')+
@@ -249,7 +307,7 @@ function entrySummary(E){
 function exitSummary(X){
   return card('c12',['Exit servers',onlineCount(X)],btn('Add exit','',addExitFleet,'plus'),
     X.length?h('div.xs',null,X.map(k=>summaryRow(exitName(k),
-      [exitName(k)!==k.host&&k.host,k.routes.map(r=>entry(r.entry).label).join(', ')].filter(Boolean).join(' · '),
+      [exitName(k)!==k.host&&k.host,k.routes.map(r=>entry(r.entry)?.label||r.entry||'Primary').join(', ')].filter(Boolean).join(' · '),
       k.online,exitSpeed(k),ev=>manageExit(ev.currentTarget,k)))):h('p.mut',null,'No exit server paired yet.'))}
 export function allOverview(){
   const E=entries(),X=S.ov.exits||[],tunnelCount=E.reduce((n,e)=>n+(e.tunnels?.length||0),0);

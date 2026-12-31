@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -326,19 +327,29 @@ func buildScepterHostInfo(tun string) map[string]any {
 func init() {
 	engineTunnel.Store("")
 	wat.ScepterHostProcs = hostProcs
+	var pathsOnce sync.Once
+	var pathsErr error
 	wat.ScepterPairingToken = func() (string, string, error) {
-		if mgr.P.Conf == "" {
-			_ = mgr.InitPaths()
+		pathsOnce.Do(func() {
+			if mgr.P.Conf == "" {
+				pathsErr = mgr.InitPaths()
+			}
+		})
+		if pathsErr != nil {
+			return "", "", pathsErr
+		}
+		p, err := readPairingFile(filepath.Join(mgr.P.Conf, ".pairing"))
+		if errors.Is(err, errPairingRevoked) {
+			return "", "", err
 		}
 		tok := mgr.PairingTokenNow()
 		if tok == "" {
-			var err error
 			if tok, err = mgr.PairingToken(); err != nil {
 				return "", "", err
 			}
 		}
 		var claim string
-		if p, err := readPairingFile(filepath.Join(mgr.P.Conf, ".pairing")); err == nil && p != nil {
+		if p != nil {
 			claim = p.Line()
 		}
 		return tok, claim, nil

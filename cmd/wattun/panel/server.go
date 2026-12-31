@@ -68,8 +68,7 @@ type Server struct {
 	ovSeq   atomic.Int64
 	wd      *watchdog
 
-	pendingMu   sync.Mutex
-	pendingTOTP string // secret shown on the enrolment screen, not active until a code confirms it
+	pendingTOTP string // guarded by cfgMu until a code confirms enrolment
 
 	hub *hub
 
@@ -210,7 +209,8 @@ func localIPs() []net.IP {
 func (s *Server) conf() *Config {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	return s.cfg
+	cfg := *s.cfg
+	return &cfg
 }
 
 // StartPollers starts the live sampler, Kharej poller, Geo poller, and initial release check (they run until the process ends).
@@ -415,12 +415,19 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request, ip string) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Wrong username or password."})
 		return
 	}
-	if c.TOTP != "" {
+	// A password change must also invalidate logins still checking the old hash.
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if c.PassHash != s.cfg.PassHash || c.User != s.cfg.User {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Sign in again."})
+		return
+	}
+	if s.cfg.TOTP != "" {
 		writeJSON(w, http.StatusOK, map[string]any{"need2fa": true, "ticket": s.g.newTicket(ip)})
 		return
 	}
 	s.g.clear(ip)
-	setCookie(w, s.cookiePath(), s.g.newSession(c.User, r), 0)
+	setCookie(w, "/"+s.cfg.Path+"/", s.g.newSession(c.User, r), 0)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -430,11 +437,12 @@ func (s *Server) api2FA(w http.ResponseWriter, r *http.Request, ip string) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 	if !s.g.takeTicket(in.Ticket, ip) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Sign in again.", "restart": true})
 		return
 	}
-	s.cfgMu.Lock()
 	c := s.cfg
 	ok := false
 	if step, good := VerifyTOTP(c.TOTP, in.Code, time.Now(), c.TOTPLast); good {
@@ -446,7 +454,6 @@ func (s *Server) api2FA(w http.ResponseWriter, r *http.Request, ip string) {
 	if ok {
 		saveErr = c.Save()
 	}
-	s.cfgMu.Unlock()
 	if !ok {
 		s.g.fail(ip)
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Wrong code.", "restart": true,
@@ -457,17 +464,30 @@ func (s *Server) api2FA(w http.ResponseWriter, r *http.Request, ip string) {
 		log.Printf("panel: saving the 2FA replay guard: %v", saveErr)
 	}
 	s.g.clear(ip)
-	setCookie(w, s.cookiePath(), s.g.newSession(c.User, r), 0)
+	setCookie(w, "/"+s.cfg.Path+"/", s.g.newSession(c.User, r), 0)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// Caller holds cfgMu. A failed write must leave the active account intact.
+func (s *Server) saveAccountLocked(next Config) error {
+	if err := next.Save(); err != nil {
+		return err
+	}
+	*s.cfg = next
+	return nil
+}
+
 func (s *Server) api2FASetup(w http.ResponseWriter) {
+	s.cfgMu.Lock()
+	if s.cfg.TOTP != "" {
+		s.cfgMu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Two-step sign-in is already enabled."})
+		return
+	}
 	sec := NewTOTPSecret()
-	s.pendingMu.Lock()
 	s.pendingTOTP = sec
-	s.pendingMu.Unlock()
-	c := s.conf()
-	uri := TOTPURI(c.Title, c.User, sec)
+	uri := TOTPURI(s.cfg.Title, s.cfg.User, sec)
+	s.cfgMu.Unlock()
 	q, err := EncodeQR(uri)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -490,45 +510,49 @@ func (s *Server) api2FAEnable(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
-	s.pendingMu.Lock()
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if s.cfg.TOTP != "" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Two-step sign-in is already enabled."})
+		return
+	}
 	sec := s.pendingTOTP
-	s.pendingMu.Unlock()
 	step, ok := VerifyTOTP(sec, in.Code, time.Now(), 0)
 	if sec == "" || !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "That code does not match. Check the phone's time and try the next code."})
 		return
 	}
 	plain, hashed := NewRecoveryCodes()
-	s.cfgMu.Lock()
-	s.cfg.TOTP, s.cfg.TOTPLast, s.cfg.Recovery = sec, step, hashed
-	err := s.cfg.Save()
-	s.cfgMu.Unlock()
-	if err != nil {
+	next := *s.cfg
+	next.TOTP, next.TOTPLast, next.Recovery = sec, step, hashed
+	if err := s.saveAccountLocked(next); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not save: " + err.Error()})
 		return
 	}
-	s.pendingMu.Lock()
 	s.pendingTOTP = ""
-	s.pendingMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "recovery": plain})
 }
 
 func (s *Server) api2FADisable(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Pass, Code string }
+	var in struct{ Pass, Password, Code string }
 	if readJSON(r, &in) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
 	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	c := s.cfg
-	_, codeOK := VerifyTOTP(c.TOTP, in.Code, time.Now(), c.TOTPLast)
-	if !checkPassword(c, c.User, in.Pass) || !codeOK {
+	if in.Pass == "" {
+		in.Pass = in.Password
+	}
+	next := *s.cfg
+	_, codeOK := VerifyTOTP(next.TOTP, in.Code, time.Now(), next.TOTPLast)
+	if next.TOTP == "" || !checkPassword(&next, next.User, in.Pass) || (!codeOK && !useRecovery(&next, in.Code)) {
+		s.g.fail(clientIP(r))
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Password or code is wrong."})
 		return
 	}
-	c.TOTP, c.TOTPLast, c.Recovery = "", 0, nil
-	if err := c.Save(); err != nil {
+	next.TOTP, next.TOTPLast, next.Recovery = "", 0, nil
+	if err := s.saveAccountLocked(next); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -536,7 +560,7 @@ func (s *Server) api2FADisable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Old, New string }
+	var in struct{ Old, New, Password string }
 	if readJSON(r, &in) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
@@ -547,26 +571,48 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
+	if in.Old == "" {
+		in.Old = in.Password
+	}
 	if !checkPassword(s.cfg, s.cfg.User, in.Old) {
+		s.g.fail(clientIP(r))
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "The current password is wrong."})
 		return
 	}
 	h, err := HashPassword(in.New)
 	if err == nil {
-		s.cfg.PassHash = h
-		err = s.cfg.Save()
+		next := *s.cfg
+		next.PassHash = h
+		err = s.saveAccountLocked(next)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.g.dropOtherSessions(r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (g *guard) dropOtherSessions(r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	current := ""
+	if c, err := r.Cookie(cookieName); err == nil {
+		current = hashKey(c.Value)
+	}
+	for key := range g.sessions {
+		if key != current {
+			delete(g.sessions, key)
+		}
+	}
+	clear(g.tickets) // these logins proved only the old password
+	g.saveLocked()
 }
 
 // apiUsername changes the sign-in name (field report 2026-12-04: it could only be set at "panel on"). The
 // password confirms it; sessions stay signed in, they hold the name only for the audit log.
 func (s *Server) apiUsername(w http.ResponseWriter, r *http.Request) {
-	var in struct{ User, Pass string }
+	var in struct{ User, Pass, Password string }
 	if readJSON(r, &in) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request"})
 		return
@@ -577,12 +623,17 @@ func (s *Server) apiUsername(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
+	if in.Pass == "" {
+		in.Pass = in.Password
+	}
 	if !checkPassword(s.cfg, s.cfg.User, in.Pass) {
+		s.g.fail(clientIP(r))
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "The password is wrong."})
 		return
 	}
-	s.cfg.User = in.User
-	if err := s.cfg.Save(); err != nil {
+	next := *s.cfg
+	next.User = in.User
+	if err := s.saveAccountLocked(next); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}

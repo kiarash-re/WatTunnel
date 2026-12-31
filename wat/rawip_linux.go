@@ -251,11 +251,11 @@ func (r *RawIPIO) SendBatch(ps [][]byte, lanes []int) error {
 	return r.SendBatchTo(ps, lanes, r.dst)
 }
 
-func (r *RawIPIO) SendBatchTo(ps [][]byte, lanes []int, dst net.Addr) error {
+func (r *RawIPIO) SendBatchTo(ps [][]byte, _ []int, dst net.Addr) error {
 	if r.tx == nil {
 		var first error
-		for k, p := range ps {
-			if err := r.SendTo(p, lanes[k], dst); err != nil && first == nil {
+		for _, p := range ps {
+			if err := r.SendTo(p, 0, dst); err != nil && first == nil {
 				first = err
 			}
 		}

@@ -896,7 +896,7 @@ if [ "${#WARNINGS[@]}" -gt 0 ] || [ "$PREV_WARN" = 1 ]; then echo; fi
 
 # ---- web panel (3.6.0, opt-in; docs/TECHNICAL.md "Web panel") ----
 # An update restarts a running panel so it serves the new binary; it never turns the panel on or off.
-if systemctl is-active -q wattun-panel 2>/dev/null; then systemctl restart wattun-panel >/dev/null 2>&1 || true; fi
+if [ "${WAT_FROM_MANAGER:-0}" != 1 ] && systemctl is-active -q wattun-panel 2>/dev/null; then systemctl restart wattun-panel >/dev/null 2>&1 || true; fi
 # Non-interactive installs turn it on only when asked (WAT_PANEL=1); the interactive Iran wizard asks below.
 if [ "${WAT_PANEL:-0}" = 1 ] && ! [ -f "$CONF/panel.conf" ]; then "$BIN" panel on ${WAT_PANEL_DOMAIN:+--domain "$WAT_PANEL_DOMAIN"} || warn "Web panel could not start (wattun panel on)."; echo; fi
 

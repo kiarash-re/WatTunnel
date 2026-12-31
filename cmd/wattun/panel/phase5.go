@@ -581,7 +581,13 @@ func newer(a, b string) bool {
 		rev := 0
 		if has {
 			if _, n, ok := strings.Cut(suf, "."); ok {
-				rev, _ = strconv.Atoi(n)
+				end := 0
+				for end < len(n) && n[end] >= '0' && n[end] <= '9' {
+					end++
+				}
+				if end > 0 {
+					rev, _ = strconv.Atoi(n[:end])
+				}
 			}
 		}
 		return nums, rev
