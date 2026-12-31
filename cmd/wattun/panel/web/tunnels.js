@@ -37,12 +37,40 @@ const noLink=t=>{const s=(wdOf(t.name)||{}).ongoing_since,off=!t.active;return h
 const allowPorts=t=>act(P(t.name)+'/allow-ports').then(r=>{if(r){toast(r.note||'Allowed on the exit server');loadOverview()}});
 const toolOp=(t,op,title,confirm,body)=>act(P(t.name)+'/tool',{body:{op,...body},title,confirm,ok:'Start'});
 const REV=[['tls','tls','The usual choice'],['tcp','tcp','Plain TCP, fastest'],['wss','wss','WebSocket over TLS'],['ws','ws','WebSocket'],['h2','h2','HTTP/2 over TLS'],['h2c','h2c','HTTP/2 without TLS'],['grpc','grpc','gRPC']];
+const SWITCH_CARS=[
+  ['udp','udp','Fastest when UDP is open'],
+  ['tls','tls','TLS disguise, reliable'],
+  ['tcp','tcp','Plain TCP, low overhead'],
+  ['grpc','grpc','gRPC over HTTP/2'],
+  ['h2','h2','HTTP/2 over TLS'],
+  ['h2c','h2c','HTTP/2 without TLS'],
+  ['wss','wss','WebSocket over TLS'],
+  ['ws','ws','WebSocket'],
+  ['icmp','icmp','ICMP ping tunnel (IPv4)'],
+  ['gre','gre','Raw GRE (IPv4)'],
+  ['gre-plain','gre-plain','Unkeyed GRE (IPv4)'],
+  ['ipip','ipip','Raw IPIP (IPv4)'],
+  ['gre-tcp','gre-tcp','TCP inside GRE (IPv4)'],
+  ['gre-tcp-plain','gre-tcp-plain','TCP inside unkeyed GRE'],
+  ['ipip-tcp','ipip-tcp','TCP inside IPIP (IPv4)']
+];
+const switchCarrier=t=>{
+  const cur=t.carrier||'';
+  const opts=SWITCH_CARS.filter(c=>c[0]!==cur);
+  return act(P(t.name)+'/carrier',{
+    title:'Switch carrier of '+t.name,
+    fields:[{k:'carrier',label:'New carrier',cards:opts}],
+    confirm:t.name+' switches atomically on both servers (if paired) and rolls back automatically if the new carrier fails. Open connections drop for a few seconds.',
+    ok:'Switch carrier'
+  });
+};
 const addRev=t=>{const cur=(t.carrier||'').split('+').map(x=>x.replace(/:.*$/,''));return act(P(t.name)+'/tool',{title:(t.reverse?'Add a leg to ':'Add a reverse leg to ')+t.name,fields:[{k:'carrier',label:'Carrier of the new leg',cards:REV.filter(c=>!cur.includes(t.reverse?c[0]:c[0]+'-rev'))}],body:{op:'addrev'},confirm:t.reverse?'The exit server connects back to this server on a random free port for this carrier. Both restart, so open connections drop for a few seconds.':'The exit server connects back to this server for this leg, on a random free port. Both restart, so open connections drop for a few seconds.',ok:'Add the leg'})};
 const SHAPES=/^(sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct|ptcp|spray|gre-tcp-plain|gre-tcp|ipip-tcp)/;
 /* every tool of one tunnel, as data: the menu, the page and the "All tools" dialog all read this list */
 function toolsOf(t){const c=t.carrier||'',ir=iran(t),pool=/^(tcp|tls|ws|wss|h2|h2c|grpc)(\+(tcp|tls|ws|wss|h2|h2c|grpc))*$/.test(c),cdn=/^(ws|wss|h2|h2c|grpc)$/.test(c),bl=blockedOf(t.name),far=placeOf(t);return[
   bl&&['check','Allow '+bl+' there','The exit server refuses these ports; no restart',()=>allowPorts(t),'hot'],
   ir&&t.paired&&!SHAPES.test(c)&&['swap',t.reverse?'Add a leg':'Add a reverse leg',t.reverse?far+' connects back on another carrier too, so one blocked carrier is not the end':far+' also connects back here, so one blocked direction is not the end',()=>addRev(t)],
+  ir&&['swap','Switch carrier','Change the tunnel protocol atomically (with rollback)',()=>switchCarrier(t)],
   ir&&legs(t)>1&&['restart','Test the legs again','Adds back the ones that work now',()=>toolOp(t,'bondretest','Test the legs of '+t.name+' again','Every leg is tested, also the ones that failed before, and one that works again joins.')],
   ir&&!t.reverse&&pool&&['eye','Best anti-censorship','Tries every fake name, split and ECH mix',()=>toolOp(t,'acmatrix','Find the best anti-censorship for '+t.name,'Tests every fake name, desync mode and ECH mix on this route and applies the fastest. It takes a few minutes, and the tunnel restarts once at the end.')],
   ir&&!t.reverse&&cdn&&['bolt','Tune the Cloudflare path','Fastest edges for this tunnel’s domain',()=>toolOp(t,'cdntune','Tune the Cloudflare path of '+t.name,'Finds the edges that serve this tunnel’s domain, with ECH and TLS settings, and applies the best. The tunnel needs a domain for this.')],
@@ -361,30 +389,39 @@ function portsTable(t){const n=t.name,ir=iran(t),box=h('div'),tot=h('span.mut.n'
 const MODES=[['balanced','Balanced: every carrier works'],['adaptive','Adaptive: ride the best one'],['active-backup','Backup: the next only on failure'],['replicate','Replicate: every datagram on all, for games']];
 const shade=(n,i)=>i?'color-mix(in srgb,'+colOf(n)+' '+[100,62,38,24][Math.min(i,3)]+'%,var(--track))':colOf(n);
 const poolIPsOf=v=>Array.isArray(v)?v.filter(Boolean):String(v||'').split(',').map(x=>x.trim()).filter(Boolean);
-function pathHealth(p,i,mode){
+function pathHealth(p,i,mode,ps){
   const q=!!(p.quarantined||p.quarantine_secs>0||p.state==='quarantined');
   if(p.muted)return{cls:'mut',text:'Muted'};
   if(q)return{cls:'qur',text:'Quarantined'+(p.quarantine_secs>0?' · '+dur(p.quarantine_secs):'')};
   if(!p.alive||p.state==='down')return{cls:'dwn',text:'#'+(i+1)+' Down'};
+  if(p.state==='standby')return{cls:'stb',text:'#'+(i+1)+' Standby'};
   const one=mode==='active-backup'||mode==='adaptive';
-  if((one&&+(p.share||0)===0&&p.state!=='active')||p.state==='standby')return{cls:'stb',text:'#'+(i+1)+' Standby'};
+  if(one&&+(p.share||0)===0&&p.state!=='active')return{cls:'stb',text:'#'+(i+1)+' Standby'};
+  if(mode==='active-backup'&&Array.isArray(ps)){
+    const firstLive=ps.find(x=>x.alive&&!x.muted&&!(x.quarantined||x.quarantine_secs>0||x.state==='quarantined'));
+    if(firstLive&&firstLive!==p&&+(p.share||0)<=+(firstLive.share||0))return{cls:'stb',text:'#'+(i+1)+' Standby'};
+  }
   return{cls:'act',text:'#'+(i+1)+' Active'};
 }
 function linkCard(t){
   const n=t.name,poolList=poolIPsOf(t.src_pool),hasPool=poolList.length>1,box=h('div.lnkb');
   let multi=legs(t)>1||(!t.reverse&&hasPool);
-  const titleEl=h('span',null,!t.reverse&&hasPool&&legs(t)===1?'Outbound IP pool':multi?'Carriers together':'Carrier');
-  const renderMulti=j=>{
+  const titleEl=h('span',null,!t.reverse&&hasPool&&legs(t)===1?'Outbound IP pool · '+(t.carrier||'–'):multi?'Carriers together':'Carrier');
+  let lastCarData=null;
+  const loadLastCar=async()=>{if(!iran(t)||lastCarData!==null)return lastCarData;lastCarData=await get(P(n)+'/carriers')||{};return lastCarData};
+  const renderMulti=async j=>{
     if(!j)return box.replaceChildren(h('p.mut',null,'Could not read the paths.'));
     const ps=j.paths||[],mode=j.mode||t.src_pool_mode||'balanced',w=p=>p.alive&&!p.muted&&!p.quarantined?mode==='replicate'?1:+(p.share||0):0;
     const isMultiCarrier=legs(t)>1;
     const isPoolPaths=hasPool||ps.some(p=>p.src_ip||p.ip||p.quarantined||p.quarantine_secs>0||/@/.test(p.name||''));
-    if(isPoolPaths&&!isMultiCarrier)titleEl.textContent='Outbound IP pool';
+    if(isPoolPaths&&!isMultiCarrier)titleEl.textContent='Outbound IP pool · '+(t.carrier||'–');
+    const carRes=iran(t)?await loadLastCar():null;
+    const hasCarRes=!!(carRes&&Array.isArray(carRes.rows)&&carRes.rows.some(r=>r.startsWith('ok|')));
     box.replaceChildren(
       !ps.length?h('p.mut.pe',null,'The tunnel is not running, so there are no live numbers.'):
       h('div.legb',null,ps.map((p,i)=>w(p)>0&&tip(h('i',{css:{flex:w(p),background:shade(n,i)}}),()=>tb(isMultiCarrier?String(p.name||'').replace(/-rev(?:@.*)?$/,'').replace(/@.*$/,'')+(p.src_ip?' ('+p.src_ip+')':''):(p.src_ip||p.ip||p.name),(p.share||0)+' %',[{l:'Latency',v:fmtRtt(p.rtt)||'–'},{l:'Loss',v:fmtLoss(p.loss)}],'Share of this tunnel’s traffic.')))),
       ...ps.map((p,i)=>{
-        const s=+(p.share||0),hl=pathHealth(p,i,mode);
+        const s=+(p.share||0),hl=pathHealth(p,i,mode,ps);
         const baseName=String(p.name||'').replace(/-rev(?:@.*)?$/,'').replace(/@.*$/,'');
         const rawIP=p.src_ip||p.ip||(/[.:]/.test(p.name||'')?String(p.name).replace(/^[^@]+@/,''):'');
         const fam=rawIP?(rawIP.includes(':')?'v6':'v4'):'';
@@ -397,7 +434,7 @@ function linkCard(t){
           h('span.wt-hp-l',null,
             isMultiCarrier
               ?[h('span.lgn',null,h('b',null,baseName)),rawIP&&h('span.wt-sp-tag.'+fam,null,fam),rawIP&&h('span.wt-sp-ip',null,rawIP)]
-              :[h('span'+(rawIP?'.wt-sp-ip':'.lgn'),null,rawIP?dispName:h('b',null,dispName)),fam&&h('span.wt-sp-tag.'+fam,null,fam)],
+              :[h('span'+(rawIP?'.wt-sp-ip':'.lgn'),null,rawIP?dispName:h('b',null,dispName)),baseName&&rawIP&&h('span.wt-sp-tag.tun',null,baseName),fam&&h('span.wt-sp-tag.'+fam,null,fam)],
             /-rev(?:@|$)/.test(p.name||'')&&h('span.dim',null,'reverse'),
             badge
           ),
@@ -407,7 +444,7 @@ function linkCard(t){
           )
         );
       }),
-      !iran(t)?'':(()=>{const poolOnly=isPoolPaths&&!isMultiCarrier,choices=poolOnly?MODES.slice(0,3):MODES,curMode=poolOnly?(t.src_pool_mode||j.mode||'active-backup'):mode;return h('div.blk2',null,h('span.fl',null,'How they share the work'),pickOne(choices,curMode,m=>{const title=choices.find(x=>x[0]===m)[1].split(':')[0]+' mode?',confirm=n+' restarts with it, so open connections drop for a few seconds.';const req=poolOnly?act(P(n)+'/settings',{method:'PUT',body:{set:{'src-pool-mode':m}},title,confirm,ok:'Switch'}):act(P(n)+'/bond-mode',{body:{mode:m},title,confirm,ok:'Switch'});req.then(r=>{if(r){loadOverview();setTimeout(draw,poolOnly?2500:4000)}else draw()})},'How they share the work'))})()
+      !iran(t)?'':(()=>{const poolOnly=isPoolPaths&&!isMultiCarrier,choices=poolOnly?MODES.slice(0,3):MODES,curMode=poolOnly?(t.src_pool_mode||j.mode||'active-backup'):mode;return h('div.blk2',null,h('span.fl',null,'How they share the work'),pickOne(choices,curMode,m=>{const title=choices.find(x=>x[0]===m)[1].split(':')[0]+' mode?',confirm=n+' restarts with it, so open connections drop for a few seconds.';const req=poolOnly?act(P(n)+'/settings',{method:'PUT',body:{set:{'src-pool-mode':m}},title,confirm,ok:'Switch'}):act(P(n)+'/bond-mode',{body:{mode:m},title,confirm,ok:'Switch'});req.then(r=>{if(r){loadOverview();setTimeout(draw,poolOnly?2500:4000)}else draw()})},'How they share the work'),h('div.wb.mt',null,btn('Switch carrier','',()=>switchCarrier(t),'swap'),hasCarRes&&h('button.lk',{type:'button',onclick:()=>lastResults(n,carRes)},'Last test results')))})()
     );
   };
   const draw=async()=>{
@@ -427,7 +464,7 @@ function linkCard(t){
     if(!iran(t))return;
     const j=await get(P(n)+'/carriers'),rows=((j&&j.rows)||[]).map(r=>r.split('|')).filter(r=>r[0]==='ok').map(r=>({l:r[1],d:+r[2],u:+r[3],r:+r[4]})).sort((a,b)=>b.d-a.d),peak=Math.max(1,...rows.map(r=>r.d)),use=(j&&j.use)||[];
     if(rows.length)box.append(h('div.blk2',null,h('div.flr',null,h('span.fl',null,'Other ways'),h('span.dim.n',null,'tested '+ago(j.at))),rows.filter(r=>!use.includes(r.l)).slice(0,4).map(r=>h('div.ow',null,h('b',{title:r.l},r.l),h('div.trk',null,h('i',{css:{width:r.d/peak*100+'%'}})),h('span.n',null,speedStr(r.d)),btn('Use','',()=>useCarrier(n,[r.l])))),btn('All results','mt',()=>lastResults(n,j))));
-    else box.append(h('div.blk2.none',null,h('p.mut',null,'No carrier test on record. A test shows how fast every way to '+far+' is.'),btn('Test carriers','',()=>askTest(n),'swap')))};draw();const iv=setInterval(()=>!modal()&&multi&&draw(),15000);onLeave(()=>clearInterval(iv));
+    else box.append(h('div.blk2.none',null,h('p.mut',null,'No carrier test on record. A test shows how fast every way to '+far+' is.'),h('div.wb',null,btn('Test carriers','',()=>askTest(n),'swap'),btn('Switch carrier','',()=>switchCarrier(t),'swap'))))};draw();const iv=setInterval(()=>!modal()&&multi&&draw(),15000);onLeave(()=>clearInterval(iv));
   return card('lnkc',titleEl,iran(t)&&t.paired&&!SHAPES.test(t.carrier||'')?btn(t.reverse?'Add a leg':'Add a reverse leg','',()=>addRev(t),'plus'):null,box,kernRow(n))}
 /* Linux forwards the ports itself (a setting): only shown while the tunnel reports it */
 function kernRow(n){const v=h('span'),why=h('p.mut'),b=h('div.blk2',null,h('div.kv',null,h('span',null,'Linux forwarding'),v),why);live(()=>{const l=S.live[n]||{};b.hidden=!l.kf;v.textContent=l.kf||'';why.hidden=!l.kf_why;why.textContent=l.kf_why?l.kf_why[0].toUpperCase()+l.kf_why.slice(1)+'.':''});return b}
