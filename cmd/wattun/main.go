@@ -217,7 +217,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	tcpCC := fs.String("tcp-cc", wat.DefaultTCPCC, "tcp|tls|ws|wss|h2|h2c|grpc: TCP congestion control set on every pool socket, Linux (bbr ignores random loss, the kernel default cubic halves the window on it; 'system' keeps the kernel default; 2.4.18, before: system)")
 	nSess := fs.Int("sessions", 0, "client: independent sessions to the server (0 = auto-tuned from host CPU, 1-16), each with its own -conns pool, pacer and session id; new TCP streams go to the least loaded live one, UDP flows stick to one, /speedtest uses all; udp|tcp|tls|ws|wss|h2|h2c|grpc only (not icmp, bonded carriers or -reverse); each counts against the server's -max-sessions limit (client only, 2.3.0; server unchanged)")
 	maxSess := fs.Int("max-sessions", 128, "server: sessions admitted at once, 1-4096; every client -sessions slot counts one, and a handover runs two clients (3.3.5, before: fixed 32)")
-	maxConns := fs.Int("max-conns", maxPublicConns, "public TCP listeners: connections held at once in total, 1-1000000; one source IP holds at most 1024 or this, whichever is lower (3.3.5, before: fixed 4096)")
+	maxConns := fs.Int("max-conns", 0, "public TCP listeners: connections held at once in total, 0 = auto-tuned from host RAM (4096 <1.5GB, 16384 2GB, 32768 4GB+), or explicit 1-1000000; one source IP holds at most max(1024, max-conns/4)")
 	tlsCert := fs.String("tls-cert", "", "server, tls carrier: certificate file (empty = self-signed in memory)")
 	tlsKey := fs.String("tls-key", "", "server, tls carrier: private key file")
 	sni := fs.String("sni", "", "client, tls carrier: server name sent in the ClientHello")
@@ -704,6 +704,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	}
 	if *maxSess < 1 || *maxSess > 4096 {
 		return tunnelExitError{code: 2, msg: fmt.Sprintf("-max-sessions must be 1..4096, got %d", *maxSess)}
+	}
+	if *maxConns == 0 {
+		*maxConns = defaultMaxPublicConns(hp.TotalRAMMB)
 	}
 	if *maxConns < 1 || *maxConns > 1000000 {
 		return tunnelExitError{code: 2, msg: fmt.Sprintf("-max-conns must be 1..1000000, got %d", *maxConns)}
@@ -2140,6 +2143,17 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	}
 	reg.save()
 	return nil
+}
+
+func defaultMaxPublicConns(ramMB int) int {
+	switch {
+	case ramMB >= 3500:
+		return 32768
+	case ramMB >= 1500:
+		return 16384
+	default:
+		return maxPublicConns
+	}
 }
 
 // acceptLoop runs handle for every connection until the listener is closed. Public listeners are capped so one

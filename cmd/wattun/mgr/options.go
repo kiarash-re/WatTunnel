@@ -89,6 +89,8 @@ func TunnelOptions(n string) []Option {
 		Choices: optNums("", "auto", "1", "2", "4", "8"), Custom: &OptRange{Min: 1, Max: engMaxSessions}})
 	add(true, Option{Key: "conns", Label: "Connections", Group: g, Help: "Connections per pool on tcp, tls, ws, h2 and grpc carriers. More spread the load over flows a filter throttles one by one.",
 		Choices: optNums("", "auto", "2", "4", "8", "16", "32"), Custom: &OptRange{Min: 1, Max: engMaxConns}})
+	add(r == "Iran", Option{Key: "max-conns", Label: "Max user connections", Group: g, Help: "Total concurrent user TCP connections admitted across this tunnel's ports (auto: 4096 on <1.5 GB RAM, 16384 on 2 GB, 32768 on 4 GB+).",
+		Choices: optNums("", "auto", "4096", "16384", "32768", "65536"), Custom: &OptRange{Min: 1, Max: 1000000}})
 	hi := mtuMaxFor(cr)
 	mtus := optNums("B", "auto", "1200", "1400")
 	for len(mtus) > 1 && atoi(mtus[len(mtus)-1].Value) > hi { // icmp and a few carriers stop below 1400
