@@ -68,6 +68,22 @@ func MCPRPC(ctx context.Context, dataDir, entryQuery, method, apiPath string, bo
 	}
 	path, query, _ := strings.Cut(apiPath, "?")
 	path = strings.TrimPrefix(strings.TrimPrefix(path, "/"), "api/")
+	if method == "GET" && (path == "overview" || path == "live") {
+		cmd := "entry." + path
+		out, err := e.rpc(ctx, p, cmd, nil)
+		if err != nil {
+			return 0, nil, peer, err
+		}
+		var target any = out
+		if path == "overview" {
+			target = out["snapshot"]
+		}
+		raw, err = json.Marshal(target)
+		if err != nil {
+			return 0, nil, peer, err
+		}
+		return 200, raw, peer, nil
+	}
 	out, err := e.rpc(ctx, p, "entry.call", map[string]any{"method": method, "path": path, "query": query, "body": string(payload)})
 	if err != nil {
 		return 0, nil, peer, err
