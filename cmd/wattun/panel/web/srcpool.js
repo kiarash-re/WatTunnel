@@ -94,11 +94,13 @@ export function srcPoolPicker(opts = {}) {
 
   const isReverse = !!opts.isReverse;
   const hasReverseLeg = !!(opts.hasReverseLeg || opts.isReverse);
+  const isBonded = !!opts.isBonded;
 
   let strategy = 'single';
   let lbMode = 'adaptive';
   let singleIP = initSrc;
   let pool = [];
+  let spread = String(opts.src_pool_spread || '').toLowerCase() !== 'false';
   let peerV4 = isReverse ? '' : cleanIP(opts.peer_v4 || '');
   let peerV6 = isReverse ? '' : cleanIP(opts.peer_v6 || '');
   let checked = new Map();
@@ -131,6 +133,7 @@ export function srcPoolPicker(opts = {}) {
         src_ip: singleIP,
         src_pool: [],
         src_pool_mode: '',
+        src_pool_spread: '',
         peer_v4: '',
         peer_v6: ''
       };
@@ -143,6 +146,7 @@ export function srcPoolPicker(opts = {}) {
         src_ip: pool[0],
         src_pool: [],
         src_pool_mode: '',
+        src_pool_spread: '',
         peer_v4: '',
         peer_v6: ''
       };
@@ -151,6 +155,7 @@ export function srcPoolPicker(opts = {}) {
       src_ip: '',
       src_pool: pool.length >= 2 ? [...pool] : [],
       src_pool_mode: pool.length >= 2 ? mode : '',
+      src_pool_spread: (isBonded && strategy !== 'single' && pool.length >= 2 && !spread) ? 'false' : '',
       peer_v4: !isReverse && has4 ? peerV4 : '',
       peer_v6: !isReverse && has6 ? peerV6 : ''
     };
@@ -513,10 +518,24 @@ export function srcPoolPicker(opts = {}) {
 
     renderPeers();
     renderWarn();
+    const spreadRow = (isBonded && strategy !== 'single' && pool.length >= 2)
+      ? h('label.wt-sp-sub.wt-sp-spread', {css: {cursor: 'pointer', 'justify-content': 'flex-start', 'align-items': 'flex-start', gap: '10px', padding: '9px 11px'}},
+          h('input', {
+            type: 'checkbox',
+            checked: spread,
+            css: {'margin-top': '2px', 'accent-color': 'var(--green)', width: '15px', height: '15px', flex: 'none'},
+            onchange: e => { spread = !!e.target.checked; emit(); render(); }
+          }),
+          h('span', {css: {display: 'grid', gap: '2px'}},
+            h('b', {css: {'font-size': '12.5px', 'font-weight': '500', color: 'var(--fg)'}}, 'Spread primary IP across carriers (Recommended)'),
+            h('span.wt-sp-sub-desc', null, 'Each carrier starts on a different IP and keeps the rest as automatic backups.')
+          )
+        )
+      : null;
     const revNote = (isReverse || hasReverseLeg)
       ? h('p.wt-sp-note', null, 'For reverse legs, this ordered IP list is automatically synced to the exit server.')
       : null;
-    root.replaceChildren(head, bar, body, ...(revNote ? [revNote] : []), peerBox, warnBox, results);
+    root.replaceChildren(head, bar, body, ...(spreadRow ? [spreadRow] : []), ...(revNote ? [revNote] : []), peerBox, warnBox, results);
   }
 
   render();
