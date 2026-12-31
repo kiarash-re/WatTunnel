@@ -154,11 +154,12 @@ func (s *Server) entryRPC(w http.ResponseWriter, r *http.Request, ip string) {
 }
 
 // Only the listed operations are delegated, including a single Entry
-// update. Both ends check the table. Account changes, Entry backups,
-// enrollment and recursive forwarding are never available over this link.
+// update, server tools and backups. Both ends check the table. Account
+// changes, restore, enrollment and recursive forwarding are never
+// available over this link.
 func entryRoute(pattern string) bool {
 	switch pattern {
-	case "update", "update-check", "new", "bulk", "kharej-add", "local-ips", "ip-roles", "ipv6/test", "jobs", "jobs/*", "jobs/*/ctl", "traffic", "traffic.csv", "throughput", "uptime", "speedtests", "hosts", "procs", "alerts", "schedule", "audit":
+	case "update", "update-check", "new", "bulk", "kharej-add", "local-ips", "ip-roles", "ipv6/test", "jobs", "jobs/*", "jobs/*/ctl", "traffic", "traffic.csv", "throughput", "uptime", "speedtests", "hosts", "procs", "alerts", "schedule", "audit", "server-tool", "backups", "backups/*/download", "backups/*/delete":
 		return true
 	}
 	return strings.HasPrefix(pattern, "tunnels/*/") || strings.HasPrefix(pattern, "kharej/*/")
@@ -245,7 +246,7 @@ func (s *Server) proxyEntry(c *call, rt route, path, id string) {
 	}
 	// Never let a peer choose an executable content type on the primary.
 	switch rt.pattern {
-	case "traffic.csv", "kharej/*/backup":
+	case "traffic.csv", "kharej/*/backup", "backups/*/download":
 		if d, ok := out["disposition"].(string); ok && strings.HasPrefix(d, "attachment;") {
 			c.w.Header().Set("Content-Disposition", d)
 		}

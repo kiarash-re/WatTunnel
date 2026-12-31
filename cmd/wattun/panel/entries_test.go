@@ -452,12 +452,12 @@ func TestMakeEntryTokenAndHotReload(t *testing.T) {
 }
 
 func TestEntryUpdateRoutes(t *testing.T) {
-	for _, path := range []string{"update", "update-check"} {
+	for _, path := range []string{"update", "update-check", "server-tool", "backups", "backups/*/download", "backups/*/delete"} {
 		if !entryRoute(path) {
 			t.Errorf("missing delegated %s", path)
 		}
 	}
-	for _, path := range []string{"update-all", "entries/update-all", "entries/update-check", "rollback"} {
+	for _, path := range []string{"update-all", "entries/update-all", "entries/update-check", "rollback", "restore", "restore/preview"} {
 		if entryRoute(path) {
 			t.Errorf("unexpected delegation of %s", path)
 		}
