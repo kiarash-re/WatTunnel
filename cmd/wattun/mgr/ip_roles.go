@@ -25,7 +25,7 @@ func tunnelIPs(name string) panel.TunnelIPConfig {
 }
 
 func ApplyTunnelIPConfig(name, bind string, srcPool []string, srcPoolMode, peerV4, peerV6 string) error {
-	return applyTunnelIPConfig(name, panel.TunnelIPConfig{Bind: bind, SrcPool: srcPool, SrcPoolMode: srcPoolMode, PeerV4: peerV4, PeerV6: peerV6})
+	return applyTunnelIPConfig(name, panel.TunnelIPConfig{Bind: bind, SrcPool: srcPool, SrcPoolMode: srcPoolMode, SrcPoolSpread: Cfg(name, "src-pool-spread"), PeerV4: peerV4, PeerV6: peerV6})
 }
 
 func applyTunnelIPConfig(name string, v panel.TunnelIPConfig) error {
@@ -117,10 +117,15 @@ func reversePeerList(ips []string, port string) string {
 
 // editReversePeers retries only a rejected peer-mode. Transport errors may
 // mean the edit already ran, and unrelated refusals must reach the caller.
-func editReversePeers(name, twin string, set map[string]string, dropMode bool) (legacy bool, err error) {
+func editReversePeers(name, twin string, set map[string]string, dropMode bool, extraDrop ...string) (legacy bool, err error) {
 	params := map[string]any{"name": twin, "set": set}
+	var drop []string
 	if dropMode {
-		params["drop"] = []string{"peer-mode"}
+		drop = append(drop, "peer-mode")
+	}
+	drop = append(drop, extraDrop...)
+	if len(drop) > 0 {
+		params["drop"] = drop
 	}
 	reply, refused, err := ipRolesKharejCall(name, "tunnel.edit", params)
 	if err == nil && refused != "" && (dropMode || set["peer-mode"] != "") &&
@@ -128,7 +133,11 @@ func editReversePeers(name, twin string, set map[string]string, dropMode bool) (
 		legacy = true
 		peers := maps.Clone(set)
 		delete(peers, "peer-mode")
-		_, refused, err = ipRolesKharejCall(name, "tunnel.edit", map[string]any{"name": twin, "set": peers})
+		retryParams := map[string]any{"name": twin, "set": peers}
+		if len(extraDrop) > 0 {
+			retryParams["drop"] = extraDrop
+		}
+		_, refused, err = ipRolesKharejCall(name, "tunnel.edit", retryParams)
 	}
 	if err != nil {
 		return false, err
@@ -170,14 +179,26 @@ type revTarget struct {
 func SyncReverseSrcPool(name string) (string, error) {
 	var legs []string
 	for leg := range strings.SplitSeq(Cfg(name, "carrier"), "+") {
-		if leg = strings.TrimSpace(leg); leg != "" {
+		if leg = CarrierLegBase(strings.TrimSpace(leg)); leg != "" {
 			legs = append(legs, leg)
 		}
 	}
 	var targets []revTarget
+	var extraDrop []string
 	if IsReverse(name) {
 		if len(legs) <= 1 {
-			targets = append(targets, revTarget{peerKey: "peer", listenKey: "listen"})
+			lk := "listen"
+			if len(legs) == 1 {
+				base := legs[0]
+				if base == "icmp" || strings.HasPrefix(base, "gre") || strings.HasPrefix(base, "ipip") {
+					return "", nil
+				}
+				if Cfg(name, "listen-"+base) != "" {
+					lk = "listen-" + base
+				}
+				extraDrop = append(extraDrop, "peer-"+base)
+			}
+			targets = append(targets, revTarget{peerKey: "peer", listenKey: lk})
 		} else {
 			for _, leg := range legs {
 				if leg == "icmp" || strings.HasPrefix(leg, "gre") || strings.HasPrefix(leg, "ipip") {
@@ -235,7 +256,7 @@ func SyncReverseSrcPool(name string) (string, error) {
 	if mode != "" {
 		set["peer-mode"] = mode
 	}
-	legacy, err := editReversePeers(name, twin, set, mode == "")
+	legacy, err := editReversePeers(name, twin, set, mode == "", extraDrop...)
 	if legacy {
 		return legacyPeerNote, nil
 	}

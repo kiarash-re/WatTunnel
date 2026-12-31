@@ -206,8 +206,8 @@ func TestBondDelReverseFullReverse(t *testing.T) {
 	if !reflect.DeepEqual(edits[0]["set"], map[string]string{"carrier": "grpc"}) {
 		t.Fatalf("exit set = %v, want carrier=grpc", edits[0]["set"])
 	}
-	if !reflect.DeepEqual(edits[0]["drop"], []string{"peer-tls"}) {
-		t.Fatalf("exit drop = %v, want [peer-tls]", edits[0]["drop"])
+	if !reflect.DeepEqual(edits[0]["drop"], []string{"peer-tls", "peer-grpc"}) {
+		t.Fatalf("exit drop = %v, want [peer-tls peer-grpc]", edits[0]["drop"])
 	}
 	y := mustRead(filepath.Join(dir, "ir.yml"))
 	if Cfg("ir", "carrier") != "grpc" || strings.Contains(y, "listen-tls") || Cfg("ir", "listen") != ":4443" {
@@ -215,5 +215,65 @@ func TestBondDelReverseFullReverse(t *testing.T) {
 	}
 	if *restarts != 1 {
 		t.Errorf("restarts = %d, want 1", *restarts)
+	}
+}
+
+func TestBondDelReverseFullReversePromoteListenAndSync(t *testing.T) {
+	dir, cl, restarts := bondRevSetup(t, "grpc+tls")
+	for k, v := range map[string]string{
+		"reverse":       "true",
+		"listen":        `":4443"`,
+		"listen-tls":    `":31777"`,
+		"src-pool":      "2001:db8::4,192.0.2.9",
+		"src-pool-mode": "active-backup",
+	} {
+		if err := SetValue("ir", k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := bondDelReverse("ir", "grpc"); err != nil {
+		t.Fatalf("bondDelReverse grpc: %v", err)
+	}
+
+	edits := cl.cmds["tunnel.edit"]
+	if len(edits) != 1 {
+		t.Fatalf("tunnel.edit calls = %d (%v), want 1", len(edits), edits)
+	}
+	wantSet := map[string]string{
+		"carrier": "tls",
+		"peer":    "[2001:db8::4]:31777,192.0.2.9:31777",
+	}
+	if !reflect.DeepEqual(edits[0]["set"], wantSet) {
+		t.Fatalf("exit set = %v, want %v", edits[0]["set"], wantSet)
+	}
+	if !reflect.DeepEqual(edits[0]["drop"], []string{"peer-grpc", "peer-tls"}) {
+		t.Fatalf("exit drop = %v, want [peer-grpc peer-tls]", edits[0]["drop"])
+	}
+	y := mustRead(filepath.Join(dir, "ir.yml"))
+	if Cfg("ir", "carrier") != "tls" || Cfg("ir", "listen") != ":31777" || strings.Contains(y, "listen-tls") {
+		t.Errorf("local config did not promote listen-tls to listen:\n%s", y)
+	}
+	if *restarts != 1 {
+		t.Errorf("restarts = %d, want 1", *restarts)
+	}
+
+	// Subsequent SyncReverseSrcPool must update peer on port 31777 and drop peer-tls.
+	if _, err := SyncReverseSrcPool("ir"); err != nil {
+		t.Fatalf("SyncReverseSrcPool after collapse: %v", err)
+	}
+	edits = cl.cmds["tunnel.edit"]
+	if len(edits) != 2 {
+		t.Fatalf("tunnel.edit calls after sync = %d (%v), want 2", len(edits), edits)
+	}
+	wantSyncSet := map[string]string{
+		"peer":      "[2001:db8::4]:31777,192.0.2.9:31777",
+		"peer-mode": "active-backup",
+	}
+	if !reflect.DeepEqual(edits[1]["set"], wantSyncSet) {
+		t.Fatalf("sync set = %v, want %v", edits[1]["set"], wantSyncSet)
+	}
+	if !reflect.DeepEqual(edits[1]["drop"], []string{"peer-tls"}) {
+		t.Fatalf("sync drop = %v, want [peer-tls]", edits[1]["drop"])
 	}
 }

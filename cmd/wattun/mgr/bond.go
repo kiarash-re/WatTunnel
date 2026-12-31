@@ -3,6 +3,7 @@ package mgr
 import (
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,7 +62,7 @@ func bondAddReverse(n, c string, say func(string)) error {
 			return fmt.Errorf("%s uses %s, which is a direct single-carrier transport and cannot bond or take a reverse leg; switch to a bondable carrier (%s, udp, icmp) first", n, base, strings.Join(revLegBases, ", "))
 		}
 	}
-	if slices.Contains(existingLegs, leg) {
+	if slices.ContainsFunc(existingLegs, func(x string) bool { return CarrierLegBase(strings.TrimSpace(x)) == leg }) {
 		return fmt.Errorf("%s already has the leg %s", n, leg)
 	}
 	ips, mode, err := reverseSources(n)
@@ -77,11 +78,12 @@ func bondAddReverse(n, c string, say func(string)) error {
 	} else if srcPoolSpreadEnabled(n) {
 		revIdx := 0
 		for _, existing := range existingLegs {
+			base := CarrierLegBase(strings.TrimSpace(existing))
 			if fullRev {
-				if existing != "" && existing != "icmp" && !strings.HasPrefix(existing, "gre") && !strings.HasPrefix(existing, "ipip") {
+				if base != "" && base != "icmp" && !strings.HasPrefix(base, "gre") && !strings.HasPrefix(base, "ipip") {
 					revIdx++
 				}
-			} else if strings.HasSuffix(existing, "-rev") {
+			} else if strings.HasSuffix(base, "-rev") {
 				revIdx++
 			}
 		}
@@ -189,6 +191,17 @@ func bondDelReverse(n, leg string) error {
 	if err != nil {
 		return fmt.Errorf("the exit server did not answer, nothing changed: %v", err)
 	}
+	legBase := CarrierLegBase(leg)
+	remLegs := slices.DeleteFunc(slices.Clone(legs), func(l string) bool { return l == leg })
+	fullRevCollapse := IsReverse(n) && len(remLegs) == 1
+	remBase := ""
+	promListen := ""
+	if fullRevCollapse {
+		remBase = CarrierLegBase(remLegs[0])
+		if remBase != "" {
+			promListen = Cfg(n, "listen-"+remBase)
+		}
+	}
 	twin := KharejTwin(n, nil)
 	for _, t := range doc.Tunnels {
 		if t.Name != twin {
@@ -196,14 +209,43 @@ func bondDelReverse(n, leg string) error {
 		}
 		kl := slices.DeleteFunc(strings.Split(t.Carrier, "+"), func(l string) bool { return l == leg })
 		if len(kl) > 0 {
+			set := map[string]string{"carrier": strings.Join(kl, "+")}
+			drop := []string{"peer-" + legBase}
+			if IsReverse(n) && len(kl) == 1 {
+				kRem := CarrierLegBase(kl[0])
+				if kRem != "" && kRem != legBase {
+					drop = append(drop, "peer-"+kRem)
+				}
+				if promListen != "" {
+					if _, port, err := net.SplitHostPort(promListen); err == nil && port != "" {
+						ips, _, _ := reverseSources(n)
+						if len(ips) == 0 {
+							if ip := orStr(Cfg(n, "src-ip"), p2PublicIP()); ip != "" {
+								ips = []string{ip}
+							}
+						}
+						if len(ips) > 0 {
+							set["peer"] = reversePeerList(ips, port)
+						}
+					}
+				}
+			}
 			if _, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin,
-				"set": map[string]string{"carrier": strings.Join(kl, "+")}, "drop": []string{"peer-" + leg}}); err != nil || refused != "" {
+				"set": set, "drop": drop}); err != nil || refused != "" {
 				return fmt.Errorf("the exit server did not take the change, nothing changed: %v%s", err, refused)
 			}
 		}
 	}
-	port := strings.Trim(portOf(Cfg(n, "listen-"+leg)), `"`)
-	bondRevUndoHere(n, leg, strings.Join(slices.DeleteFunc(legs, func(l string) bool { return l == leg }), "+"), port)
+	port := strings.Trim(portOf(Cfg(n, "listen-"+legBase)), `"`)
+	if fullRevCollapse && promListen != "" {
+		oldPort := strings.Trim(portOf(Cfg(n, "listen")), `"`)
+		SetValue(n, "listen", `"`+promListen+`"`)
+		UnsetValue(n, "listen-"+remBase)
+		if oldPort != "" && oldPort != strings.Trim(portOf(promListen), `"`) {
+			p2FWClose(oldPort + "/tcp")
+		}
+	}
+	bondRevUndoHere(n, legBase, strings.Join(remLegs, "+"), port)
 	return nil
 }
 

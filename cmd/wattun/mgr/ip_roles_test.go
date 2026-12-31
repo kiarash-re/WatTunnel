@@ -217,19 +217,20 @@ func TestSyncReverseSrcPool(t *testing.T) {
 	for _, tc := range []struct {
 		name, cfg string
 		set       map[string]string
+		drop      []string
 	}{
 		{"full", reverse + pool + "src-pool-mode: adaptive\n", map[string]string{
 			"peer": "[2001:db8::2]:4443,192.0.2.1:4443,192.0.2.9:4443", "peer-mode": "adaptive",
-		}},
+		}, []string{"peer-tls"}},
 		{"bonded", "carrier: udp+h2c-rev+tls-rev\nlisten-h2c-rev: 0.0.0.0:20443\nlisten-tls-rev: [::]:20444\n" + pool, map[string]string{
 			"peer-h2c-rev": "[2001:db8::2]:20443,192.0.2.1:20443,192.0.2.9:20443",
 			"peer-tls-rev": "192.0.2.1:20444,192.0.2.9:20444,[2001:db8::2]:20444",
 			"peer-mode":    "active-backup",
-		}},
-		{"single", reverse + "src-ip: 192.0.2.7\n", map[string]string{"peer": "192.0.2.7:4443"}},
-		{"one pool member", reverse + "src-pool: 2001:db8::7\nsrc-ip: 192.0.2.7\n", map[string]string{"peer": "[2001:db8::7]:4443"}},
-		{"auto", reverse, map[string]string{"peer": "192.0.2.99:4443"}},
-		{"direct", "carrier: udp+tls\n" + pool, nil},
+		}, nil},
+		{"single", reverse + "src-ip: 192.0.2.7\n", map[string]string{"peer": "192.0.2.7:4443"}, []string{"peer-mode", "peer-tls"}},
+		{"one pool member", reverse + "src-pool: 2001:db8::7\nsrc-ip: 192.0.2.7\n", map[string]string{"peer": "[2001:db8::7]:4443"}, []string{"peer-mode", "peer-tls"}},
+		{"auto", reverse, map[string]string{"peer": "192.0.2.99:4443"}, []string{"peer-mode", "peer-tls"}},
+		{"direct", "carrier: udp+tls\n" + pool, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			edits := reverseSyncSetup(t, tc.cfg)
@@ -239,8 +240,8 @@ func TestSyncReverseSrcPool(t *testing.T) {
 			var want []map[string]any
 			if tc.set != nil {
 				args := map[string]any{"name": "kh", "set": tc.set}
-				if tc.set["peer-mode"] == "" {
-					args["drop"] = []string{"peer-mode"}
+				if len(tc.drop) > 0 {
+					args["drop"] = tc.drop
 				}
 				want = append(want, args)
 			}
@@ -463,11 +464,70 @@ func TestApplyTunnelIPConfigSrcPoolSpread(t *testing.T) {
 	if rt := tunnelIPs("ir"); rt.SrcPoolSpread != "false" {
 		t.Fatalf("tunnelIPs SrcPoolSpread = %q, want false", rt.SrcPoolSpread)
 	}
+	// ApplyTunnelIPConfig must preserve existing src-pool-spread.
+	if err := ApplyTunnelIPConfig("ir", "", []string{"2001:db8::1", "192.0.2.1"}, "active-backup", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := Cfg("ir", "src-pool-spread"); got != "false" {
+		t.Fatalf("ApplyTunnelIPConfig clobbered src-pool-spread: got %q, want false", got)
+	}
 	v.SrcPoolSpread = "true"
 	if err := applyTunnelIPConfig("ir", v); err != nil {
 		t.Fatal(err)
 	}
 	if got := Cfg("ir", "src-pool-spread"); got != "" {
 		t.Fatalf("src-pool-spread after true = %q, want empty", got)
+	}
+}
+
+func TestSyncReverseSrcPoolCollapseAndSuffixes(t *testing.T) {
+	const pool2 = "src-pool: 2001:db8::1,192.0.2.1\n"
+	for _, tc := range []struct {
+		name, cfg string
+		set       map[string]string
+		drop      []string
+	}{
+		{
+			name: "collapsed single full-reverse uses listen-tls and drops peer-tls",
+			cfg:  "reverse: true\ncarrier: tls\nlisten-tls: \":31777\"\n" + pool2,
+			set: map[string]string{
+				"peer":      "[2001:db8::1]:31777,192.0.2.1:31777",
+				"peer-mode": "active-backup",
+			},
+			drop: []string{"peer-tls"},
+		},
+		{
+			name: "suffixed full-reverse legs normalize keys and skip icmp:up",
+			cfg:  "reverse: true\ncarrier: icmp:up+grpc:down+tls:up\nlisten-grpc: \":4001\"\nlisten-tls: \":4002\"\n" + pool2,
+			set: map[string]string{
+				"peer-grpc": "[2001:db8::1]:4001,192.0.2.1:4001",
+				"peer-tls":  "192.0.2.1:4002,[2001:db8::1]:4002",
+				"peer-mode": "active-backup",
+			},
+		},
+		{
+			name: "suffixed hybrid reverse legs normalize keys",
+			cfg:  "carrier: udp+h2c-rev:up+tls-rev:down\nlisten-h2c-rev: \":20443\"\nlisten-tls-rev: \":20444\"\n" + pool2,
+			set: map[string]string{
+				"peer-h2c-rev": "[2001:db8::1]:20443,192.0.2.1:20443",
+				"peer-tls-rev": "192.0.2.1:20444,[2001:db8::1]:20444",
+				"peer-mode":    "active-backup",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edits := reverseSyncSetup(t, tc.cfg)
+			if note, err := SyncReverseSrcPool("ir"); err != nil || note != "" {
+				t.Fatalf("sync: %q, %v", note, err)
+			}
+			wantArgs := map[string]any{"name": "kh", "set": tc.set}
+			if len(tc.drop) > 0 {
+				wantArgs["drop"] = tc.drop
+			}
+			want := []map[string]any{wantArgs}
+			if !reflect.DeepEqual(*edits, want) {
+				t.Fatalf("edits = %v, want %v", *edits, want)
+			}
+		})
 	}
 }

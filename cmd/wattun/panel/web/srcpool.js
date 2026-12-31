@@ -94,7 +94,7 @@ export function srcPoolPicker(opts = {}) {
 
   const isReverse = !!opts.isReverse;
   const hasReverseLeg = !!(opts.hasReverseLeg || opts.isReverse);
-  const isBonded = !!opts.isBonded;
+  const canSpread = !!opts.canSpread;
 
   let strategy = 'single';
   let lbMode = 'adaptive';
@@ -155,7 +155,7 @@ export function srcPoolPicker(opts = {}) {
       src_ip: '',
       src_pool: pool.length >= 2 ? [...pool] : [],
       src_pool_mode: pool.length >= 2 ? mode : '',
-      src_pool_spread: (isBonded && strategy !== 'single' && pool.length >= 2 && !spread) ? 'false' : '',
+      src_pool_spread: (canSpread && strategy !== 'single' && pool.length >= 2 && !spread) ? 'false' : '',
       peer_v4: !isReverse && has4 ? peerV4 : '',
       peer_v6: !isReverse && has6 ? peerV6 : ''
     };
@@ -518,13 +518,13 @@ export function srcPoolPicker(opts = {}) {
 
     renderPeers();
     renderWarn();
-    const spreadRow = (isBonded && strategy !== 'single' && pool.length >= 2)
+    const spreadRow = (canSpread && strategy !== 'single' && pool.length >= 2)
       ? h('label.wt-sp-sub.wt-sp-spread', {css: {cursor: 'pointer', 'justify-content': 'flex-start', 'align-items': 'flex-start', gap: '10px', padding: '9px 11px'}},
           h('input', {
             type: 'checkbox',
             checked: spread,
             css: {'margin-top': '2px', 'accent-color': 'var(--green)', width: '15px', height: '15px', flex: 'none'},
-            onchange: e => { spread = !!e.target.checked; emit(); render(); }
+            onchange: e => { spread = !!e.target.checked; emit(); }
           }),
           h('span', {css: {display: 'grid', gap: '2px'}},
             h('b', {css: {'font-size': '12.5px', 'font-weight': '500', color: 'var(--fg)'}}, 'Spread primary IP across carriers (Recommended)'),

@@ -37,7 +37,7 @@ const noLink=t=>{const s=(wdOf(t.name)||{}).ongoing_since,off=!t.active;return h
 const allowPorts=t=>act(P(t.name)+'/allow-ports').then(r=>{if(r){toast(r.note||'Allowed on the exit server');loadOverview()}});
 const toolOp=(t,op,title,confirm,body)=>act(P(t.name)+'/tool',{body:{op,...body},title,confirm,ok:'Start'});
 const REV=[['tls','tls','The usual choice'],['tcp','tcp','Plain TCP, fastest'],['wss','wss','WebSocket over TLS'],['ws','ws','WebSocket'],['h2','h2','HTTP/2 over TLS'],['h2c','h2c','HTTP/2 without TLS'],['grpc','grpc','gRPC']];
-const addRev=t=>{const cur=(t.carrier||'').split('+').map(x=>x.replace(/:\d+$/,''));return act(P(t.name)+'/tool',{title:(t.reverse?'Add a leg to ':'Add a reverse leg to ')+t.name,fields:[{k:'carrier',label:'Carrier of the new leg',cards:REV.filter(c=>!cur.includes(t.reverse?c[0]:c[0]+'-rev'))}],body:{op:'addrev'},confirm:t.reverse?'The exit server connects back to this server on a random free port for this carrier. Both restart, so open connections drop for a few seconds.':'The exit server connects back to this server for this leg, on a random free port. Both restart, so open connections drop for a few seconds.',ok:'Add the leg'})};
+const addRev=t=>{const cur=(t.carrier||'').split('+').map(x=>x.replace(/:.*$/,''));return act(P(t.name)+'/tool',{title:(t.reverse?'Add a leg to ':'Add a reverse leg to ')+t.name,fields:[{k:'carrier',label:'Carrier of the new leg',cards:REV.filter(c=>!cur.includes(t.reverse?c[0]:c[0]+'-rev'))}],body:{op:'addrev'},confirm:t.reverse?'The exit server connects back to this server on a random free port for this carrier. Both restart, so open connections drop for a few seconds.':'The exit server connects back to this server for this leg, on a random free port. Both restart, so open connections drop for a few seconds.',ok:'Add the leg'})};
 const SHAPES=/^(sit|6to4|xfrm-ipsec|etherip|l2tpv3|fou-gre|gue-ipip|vxlan|geneve|dnscrypt-udp|ntp-direct|openvpn-dco|srtp-direct|ptcp|spray|gre-tcp-plain|gre-tcp|ipip-tcp)/;
 /* every tool of one tunnel, as data: the menu, the page and the "All tools" dialog all read this list */
 function toolsOf(t){const c=t.carrier||'',ir=iran(t),pool=/^(tcp|tls|ws|wss|h2|h2c|grpc)(\+(tcp|tls|ws|wss|h2|h2c|grpc))*$/.test(c),cdn=/^(ws|wss|h2|h2c|grpc)$/.test(c),bl=blockedOf(t.name),far=placeOf(t);return[
@@ -382,10 +382,10 @@ function linkCard(t){
     if(isPoolPaths&&!isMultiCarrier)titleEl.textContent='Outbound IP pool';
     box.replaceChildren(
       !ps.length?h('p.mut.pe',null,'The tunnel is not running, so there are no live numbers.'):
-      h('div.legb',null,ps.map((p,i)=>w(p)>0&&tip(h('i',{css:{flex:w(p),background:shade(n,i)}}),()=>tb(isMultiCarrier?String(p.name||'').replace(/-rev$/,'')+(p.src_ip?' ('+p.src_ip+')':''):(p.src_ip||p.ip||p.name),(p.share||0)+' %',[{l:'Latency',v:fmtRtt(p.rtt)||'–'},{l:'Loss',v:fmtLoss(p.loss)}],'Share of this tunnel’s traffic.')))),
+      h('div.legb',null,ps.map((p,i)=>w(p)>0&&tip(h('i',{css:{flex:w(p),background:shade(n,i)}}),()=>tb(isMultiCarrier?String(p.name||'').replace(/-rev(?:@.*)?$/,'').replace(/@.*$/,'')+(p.src_ip?' ('+p.src_ip+')':''):(p.src_ip||p.ip||p.name),(p.share||0)+' %',[{l:'Latency',v:fmtRtt(p.rtt)||'–'},{l:'Loss',v:fmtLoss(p.loss)}],'Share of this tunnel’s traffic.')))),
       ...ps.map((p,i)=>{
         const s=+(p.share||0),hl=pathHealth(p,i,mode);
-        const baseName=String(p.name||'').replace(/-rev$/,'');
+        const baseName=String(p.name||'').replace(/-rev(?:@.*)?$/,'').replace(/@.*$/,'');
         const rawIP=p.src_ip||p.ip||(/[.:]/.test(p.name||'')?String(p.name).replace(/^[^@]+@/,''):'');
         const fam=rawIP?(rawIP.includes(':')?'v6':'v4'):'';
         const dispName=isMultiCarrier?baseName+(rawIP?' · '+rawIP:''):(rawIP||baseName);
@@ -403,7 +403,7 @@ function linkCard(t){
           ),
           h('span.wt-hp-r.n',null,
             metric&&h('span.mut',{css:{'font-size':'12px'}},metric),
-            ib('more','More for '+p.name,e=>menu(e.currentTarget,[[p.muted?'play':'stop',p.muted?'Use '+p.name+' again':'Mute '+p.name,()=>act(P(n)+'/mute',{body:{path:p.name,mute:!p.muted},quiet:true}).then(r=>{if(r){toast(p.name+(p.muted?' carries traffic again':' is muted, no restart needed'));setTimeout(draw,2500)}})],(/-rev$/.test(p.name)||t.reverse)&&ps.length>1&&['trash','Remove '+p.name,()=>toolOp(t,'delrev','Remove '+p.name+' from '+n+'?',(t.reverse?'The leg is taken out on both servers.':'The reverse leg is taken out on both servers.')+' Both restart, so open connections drop for a few seconds.',{carrier:p.name}),1]].filter(Boolean)))
+            ib('more','More for '+p.name,e=>menu(e.currentTarget,[[p.muted?'play':'stop',p.muted?'Use '+p.name+' again':'Mute '+p.name,()=>act(P(n)+'/mute',{body:{path:p.name,mute:!p.muted},quiet:true}).then(r=>{if(r){toast(p.name+(p.muted?' carries traffic again':' is muted, no restart needed'));setTimeout(draw,2500)}})],iran(t)&&t.paired&&(/-rev$/.test(p.name)||(t.reverse&&REV.some(x=>x[0]===baseName)))&&ps.length>1&&['trash','Remove '+p.name,()=>toolOp(t,'delrev','Remove '+p.name+' from '+n+'?',(t.reverse?'The leg is taken out on both servers.':'The reverse leg is taken out on both servers.')+' Both restart, so open connections drop for a few seconds.',{carrier:p.name}),1]].filter(Boolean)))
           )
         );
       }),
@@ -483,7 +483,7 @@ function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hid
           ips:localIPs,
           ipRoles:S.ov?.ip_roles,
           ...init,
-          isBonded:legs(t)>1,
+          canSpread:isReverse?legs(t)>1:carLegs.filter(c=>c.replace(/:.*$/,'').endsWith('-rev')).length>1,
           peer_v4:isReverse?'':(init.peer_v4||defPeerV4),
           peer_v6:isReverse?'':(init.peer_v6||defPeerV6),
           isReverse,

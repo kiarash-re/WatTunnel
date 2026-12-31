@@ -644,7 +644,11 @@ func h2Server(addr string, o HTTPServerOptions, grpc bool) (*TCPPoolServer, erro
 			if ra != nil {
 				rem = ra
 			}
-			c := newH2Conn(r.Body, w, fl.Flush, nil, l.addr, rem)
+			la, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+			if la == nil {
+				la = l.addr
+			}
+			c := newH2Conn(r.Body, w, fl.Flush, nil, la, rem)
 			var sc net.Conn = c
 			if grpc {
 				sc = newGRPCConn(c)

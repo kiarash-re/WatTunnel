@@ -2275,7 +2275,9 @@ func (s *TCPPoolServer) handle(c net.Conn) {
 	pc.ip = ip
 	if c.LocalAddr() != nil {
 		if h, _, err := net.SplitHostPort(c.LocalAddr().String()); err == nil {
-			pc.localIP = h
+			if ip := net.ParseIP(h); ip != nil && !ip.IsUnspecified() {
+				pc.localIP = ip.String()
+			}
 		}
 	}
 	pc.txm, pc.rxm = txm, rxm
@@ -2350,12 +2352,12 @@ func (s *TCPPoolServer) add(key string, pc *poolConn) bool {
 	}
 	set[pc] = struct{}{}
 	s.ordered[key] = append(s.ordered[key], pc) // born order kept on change: SendTo must not sort per packet
-	if pc.localIP != "" {
-		s.activeLocalIP.Store(&pc.localIP)
-	}
 	if s.merge.Load() {
 		s.noteTrust(set)
 		s.sweepNeeded.Store(true)
+		s.refreshActiveLocalIP()
+	} else if pc.localIP != "" {
+		s.activeLocalIP.Store(&pc.localIP)
 	}
 	return true
 }
@@ -2382,13 +2384,23 @@ func (s *TCPPoolServer) remove(key string, pc *poolConn) {
 				}
 			}
 		}
-		if len(s.pools) == 0 {
-			s.activeLocalIP.Store(nil)
-		} else {
-			var next *string
+		s.refreshActiveLocalIP()
+	}
+}
+
+// refreshActiveLocalIP updates activeLocalIP while s.mu is held. In reverse merge mode, trusted peers are
+// preferred so untrusted probe connections cannot flicker the reported local IP.
+func (s *TCPPoolServer) refreshActiveLocalIP() {
+	if len(s.pools) == 0 {
+		s.activeLocalIP.Store(nil)
+		return
+	}
+	var next *string
+	if s.merge.Load() {
+		if ts := s.trustNow(); ts != nil {
 			for _, o := range s.ordered {
 				for i := len(o) - 1; i >= 0; i-- {
-					if o[i].localIP != "" {
+					if o[i].localIP != "" && trustedHas(ts, o[i].ip) {
 						next = &o[i].localIP
 						break
 					}
@@ -2397,9 +2409,22 @@ func (s *TCPPoolServer) remove(key string, pc *poolConn) {
 					break
 				}
 			}
-			s.activeLocalIP.Store(next)
 		}
 	}
+	if next == nil {
+		for _, o := range s.ordered {
+			for i := len(o) - 1; i >= 0; i-- {
+				if o[i].localIP != "" {
+					next = &o[i].localIP
+					break
+				}
+			}
+			if next != nil {
+				break
+			}
+		}
+	}
+	s.activeLocalIP.Store(next)
 }
 
 // ActiveLocalIP returns the local IP address of an active accepted connection ("" when none are open).

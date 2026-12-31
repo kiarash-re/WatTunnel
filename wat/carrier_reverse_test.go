@@ -472,11 +472,17 @@ func TestReverseListenIOActiveLocalIP(t *testing.T) {
 	for rio.Conns() < 2 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
+	if rio.Conns() != 2 {
+		t.Fatalf("after 2nd client: Conns() = %d, want 2", rio.Conns())
+	}
 
 	_ = cli1.Close()
 	deadline = time.Now().Add(2 * time.Second)
 	for rio.Conns() > 1 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
+	}
+	if rio.Conns() != 1 {
+		t.Fatalf("after closing 1st client: Conns() = %d, want 1", rio.Conns())
 	}
 	if got := rio.ActiveLocalIP(); got != "127.0.0.1" {
 		t.Fatalf("after closing 1 of 2 clients: ActiveLocalIP() = %q, want 127.0.0.1", got)
@@ -484,4 +490,76 @@ func TestReverseListenIOActiveLocalIP(t *testing.T) {
 
 	_ = cli2.Close()
 	waitFor("")
+}
+
+func TestReverseListenIOActiveLocalIPHTTP2(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		newServer func(string, HTTPServerOptions) (*TCPPoolServer, error)
+		newClient func(string, int, HTTPClientOptions) (*TCPPoolClient, error)
+	}{
+		{"grpc", NewGRPCPoolServer, NewGRPCPoolClient},
+		{"h2c", NewH2PoolServer, NewH2PoolClient},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ps, err := tc.newServer(":0", HTTPServerOptions{Path: "/wat"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rio := NewReverseListenIO(ps)
+			t.Cleanup(func() { _ = rio.Close() })
+
+			_, port, err := net.SplitHostPort(rio.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			cli, err := tc.newClient(net.JoinHostPort("127.0.0.1", port), 1, HTTPClientOptions{Path: "/wat", Host: "localhost"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cli.Close() })
+			_ = cli.Send([]byte("ping"), 0)
+
+			deadline := time.Now().Add(3 * time.Second)
+			var got string
+			for time.Now().Before(deadline) {
+				if got = rio.ActiveLocalIP(); got != "" {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			ip := net.ParseIP(got)
+			if ip == nil || ip.IsUnspecified() {
+				t.Fatalf("%s bound to :0: ActiveLocalIP() = %q, want concrete non-unspecified IP", tc.name, got)
+			}
+		})
+	}
+}
+
+func TestReversePoolActiveLocalIPPrefersTrusted(t *testing.T) {
+	s := newTrustedTestPool()
+	trusted := testPoolConn(t, "10.0.0.1")
+	trusted.localIP = "192.0.2.10"
+	s.add(reverseKey, trusted)
+	s.addTrustedIP("10.0.0.1")
+	if got := s.ActiveLocalIP(); got != "192.0.2.10" {
+		t.Fatalf("trusted ActiveLocalIP() = %q, want 192.0.2.10", got)
+	}
+
+	probe := testPoolConn(t, "10.0.0.2")
+	probe.localIP = "192.0.2.99"
+	s.add(reverseKey, probe)
+	if got := s.ActiveLocalIP(); got != "192.0.2.10" {
+		t.Fatalf("after untrusted probe: ActiveLocalIP() = %q, want 192.0.2.10", got)
+	}
+
+	s.remove(reverseKey, trusted)
+	if got := s.ActiveLocalIP(); got != "192.0.2.99" {
+		t.Fatalf("after trusted removed: ActiveLocalIP() = %q, want fallback 192.0.2.99", got)
+	}
+
+	s.remove(reverseKey, probe)
+	if got := s.ActiveLocalIP(); got != "" {
+		t.Fatalf("after all removed: ActiveLocalIP() = %q, want empty", got)
+	}
 }
