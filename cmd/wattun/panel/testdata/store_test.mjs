@@ -336,7 +336,16 @@ for (const fn of ['allServers', 'allOverview', 'entryBar', 'renameButton', 'entr
 const liveMod = await import('./live.js');
 assert.equal(typeof liveMod.clearBoot, 'function');
 liveMod.boots()[':same'] = { t0: Date.now(), verb: 'restart', fail: '' };
-const { stopStore } = await import('./store.js');
+const { stopStore, mergeFleetTraffic } = await import('./store.js');
+// Fleet traffic aggregation merges days, hours, and totals with entry-labeled tunnel names.
+const mergedTr = mergeFleetTraffic([
+  { entry: { id: '', label: 'Primary' }, data: { days: [{ day: '2026-12-30', tunnels: { a: [100, 50] } }], hours: [{ t: 1000, d: 10, u: 5 }], totals: { a: { today: [100, 50] } } } },
+  { entry: { id: 'e1', label: 'North' }, data: { days: [{ day: '2026-12-30', tunnels: { a: [200, 80] } }, { day: '2026-12-31', tunnels: { b: [30, 10] } }], hours: [{ t: 1000, d: 20, u: 8 }, { t: 4600, d: 30, u: 10 }], totals: { a: { today: [200, 80] } } } },
+]);
+assert.deepEqual(mergedTr.days.map(d => d.day), ['2026-12-30', '2026-12-31']);
+assert.deepEqual(mergedTr.days[0].tunnels, { 'Primary / a': [100, 50], 'North / a': [200, 80] });
+assert.deepEqual(mergedTr.hours, [{ t: 1000, d: 30, u: 13 }, { t: 4600, d: 30, u: 10 }]);
+assert.deepEqual(Object.keys(mergedTr.totals).sort(), ['North / a', 'Primary / a']);
 stopStore();
 assert.deepEqual(Object.keys(liveMod.boots()), []);
 process.exit(0);

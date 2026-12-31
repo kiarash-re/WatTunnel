@@ -63,9 +63,9 @@ export async function api(path,o={}){
   return {ok:r.ok,status:r.status,j}}
 /* get returns the answer's body, or null when the server refused or did not answer */
 // A slow response from an earlier scope must never populate a namesake's cache.
-export function get(p){
+export function get(p,o){
   const seq=scopeSeq;
-  return api(p).then(r=>r.ok&&(seq===scopeSeq||p==='overview'||p==='me')?r.j:null,()=>null)}
+  return api(p,o).then(r=>r.ok&&(seq===scopeSeq||p==='overview'||p==='me')?r.j:null,()=>null)}
 const twofa=()=>!!(S.ov&&S.ov.twofa);
 export const askMe=(t,o={})=>ask(t,{...o,twofa:twofa()});
 /* one call with every answer the server can give: a confirm, a last-link warning, a password check, a job, an error.
@@ -185,8 +185,30 @@ export const jobTunnel=j=>j.tunnel||(tunnels().find(t=>(' '+j.title+' ').include
 export const jobOf=(n,k)=>running().find(j=>jobTunnel(j)===n&&(!k||j.kind===k));
 export const lastJob=(n,k)=>S.jobs.find(j=>j.state!=='running'&&j.kind===k&&jobTunnel(j)===n);
 export function stopStore(){closeLive();clearEntry();hooks.clearBoot?.();S.me=null;S.rawOv=null;S.ov=null;fleetScope=S.fleetScope=false;S.network=[];S.total=null;S.fleetLive={}}
+const fleetOnline=()=>fleetScope&&S.rawOv?.entries?.length>1?S.rawOv.entries.filter(e=>e.online):null;
+export const entryTag=(e,n)=>(e?.label||e?.id||'Primary')+' / '+n;
+export function mergeFleetTraffic(parts){
+  const dayM=new Map(),hrM=new Map(),totals={};
+  for(const {entry:e,data:j} of parts){
+    if(!j)continue;
+    for(const d of j.days||[]){
+      let row=dayM.get(d.day);if(!row)dayM.set(d.day,row={day:d.day,tunnels:{}});
+      for(const [n,v] of Object.entries(d.tunnels||{})){
+        const k=entryTag(e,n),p=row.tunnels[k]||[0,0];
+        row.tunnels[k]=[p[0]+(v[0]||0),p[1]+(v[1]||0)]}}
+    for(const h of j.hours||[]){
+      const p=hrM.get(h.t)||{t:h.t,d:0,u:0};
+      p.d+=h.d||0;p.u+=h.u||0;hrM.set(h.t,p)}
+    for(const [n,v] of Object.entries(j.totals||{}))totals[entryTag(e,n)]=v}
+  return {days:[...dayM.values()].sort((a,b)=>a.day.localeCompare(b.day)),hours:[...hrM.values()].sort((a,b)=>a.t-b.t),totals}}
 /* ---- speed tests kept by the server, newest first ---- */
-export async function loadTests(){const j=await get('speedtests');if(j)S.tests=j.rows||[];return S.tests||[]}
+export async function loadTests(){
+  const fe=fleetOnline();
+  if(!fe){const j=await get('speedtests');if(j)S.tests=j.rows||[];return S.tests||[]}
+  const res=await Promise.all(fe.map(async e=>({e,j:await get('speedtests',{entry:e.id})})));
+  if(!res.some(x=>x.j))return S.tests||[];
+  S.tests=res.flatMap(({e,j})=>(j?.rows||[]).map(r=>({...r,name:entryTag(e,r.name)}))).sort((a,b)=>b.t-a.t);
+  return S.tests}
 export const testsOf=n=>(S.tests||[]).filter(r=>(!n||r.name===n)&&(r.down||r.up));
 /* the middle of a tunnel's last ten runs: what it usually does */
 export function usual(n,k='down',before=Infinity){const a=testsOf(n).filter(r=>r.t<before&&r[k]>0).slice(0,10).map(r=>r[k]).sort((x,y)=>x-y);return a.length>1?a[Math.floor(a.length/2)]:0}
@@ -197,13 +219,34 @@ const every=(k,ms,f)=>{const n=Date.now();if(at[k]&&n-at[k]<ms)return Promise.re
   const p=f().then(ok=>{if(inflight[k]===p)delete inflight[k];if(ok==null||seq!==scopeSeq)return false;at[k]=Date.now();return true},()=>{if(inflight[k]===p)delete inflight[k];return false});
   return inflight[k]=p};
 export const stale=k=>{delete at[k];delete inflight[k]};
-export const loadPorts=(n,ms=15000)=>every('p:'+n,ms,async()=>{const j=await get('tunnels/'+enc(n)+'/ports');if(j)S.ports[n]=j.ports||[];return j});
-export const loadAllPorts=()=>Promise.all(tunnels().filter(t=>t.active).map(t=>loadPorts(t.name))).then(a=>a.some(Boolean));
-export const loadTraffic=(d=30,ms=60000)=>every('tr'+d,ms,async()=>{const j=await get('traffic?days='+d);if(j){S.tr=j;S.trDays=d}return j});
-export const loadRange=h=>every('tp'+h,h>1?60000:15000,async()=>{const j=await get('throughput?h='+h);if(j)S.tp[h]=j;return j});
+export const loadPorts=(n,ms=15000,entry,key=n)=>every('p:'+key,ms,async()=>{const j=await get('tunnels/'+enc(n)+'/ports',entry!==undefined?{entry}:undefined);if(j)S.ports[key]=j.ports||[];return j});
+export const loadAllPorts=()=>{
+  const fe=fleetOnline();
+  if(!fe)return Promise.all(tunnels().filter(t=>t.active).map(t=>loadPorts(t.name))).then(a=>a.some(Boolean));
+  return Promise.all(fe.flatMap(e=>(e.tunnels||[]).filter(t=>t.active).map(t=>loadPorts(t.name,15000,e.id,entryTag(e,t.name))))).then(a=>a.some(Boolean))};
+export const loadTraffic=(d=30,ms=60000)=>every('tr'+d,ms,async()=>{
+  const fe=fleetOnline();
+  if(!fe){const j=await get('traffic?days='+d);if(j){S.tr=j;S.trDays=d}return j}
+  const parts=await Promise.all(fe.map(async entry=>({entry,data:await get('traffic?days='+d,{entry:entry.id})})));
+  if(!parts.some(x=>x.data))return null;
+  const m=mergeFleetTraffic(parts);S.tr=m;S.trDays=d;return m});
+export const loadRange=h=>every('tp'+h,h>1?60000:15000,async()=>{
+  const fe=fleetOnline();
+  if(!fe){const j=await get('throughput?h='+h);if(j)S.tp[h]=j;return j}
+  const parts=await Promise.all(fe.map(async e=>({e,j:await get('throughput?h='+h,{entry:e.id})})));
+  const ok=parts.filter(x=>x.j);if(!ok.length)return null;
+  const out={step:ok[0].j.step,tunnels:{}};
+  for(const {e,j} of ok)for(const [n,pts] of Object.entries(j.tunnels||{}))out.tunnels[entryTag(e,n)]=pts;
+  S.tp[h]=out;return out});
 /* the hour-by-hour record of every server: CPU, memory, disk and network */
 export const loadHosts=(h=24)=>every('hosts'+h,9000,async()=>{const j=await get('hosts?h='+h);if(j){S.hosts[h]=j;hooks.hosts()}return j});
-export const loadUptime=()=>every('up',60000,async()=>{const j=await get('uptime?days=30');if(j)S.uptime=(j.outages||[]).map(o=>o.open?{...o,now:true}:o);return j});
+export const loadUptime=()=>every('up',60000,async()=>{
+  const fe=fleetOnline();
+  if(!fe){const j=await get('uptime?days=30');if(j)S.uptime=(j.outages||[]).map(o=>o.open?{...o,now:true}:o);return j}
+  const parts=await Promise.all(fe.map(async e=>({e,j:await get('uptime?days=30',{entry:e.id})})));
+  if(!parts.some(x=>x.j))return null;
+  S.uptime=parts.flatMap(({e,j})=>(j?.outages||[]).map(o=>({...o,tunnel:entryTag(e,o.tunnel),now:!!o.open})));
+  return S.uptime});
 export const todayOf=n=>{const x=S.tr&&S.tr.totals&&S.tr.totals[n];return x&&x.today?x.today[0]+x.today[1]:0};
 export const portsOf=t=>(t.ports||[]).map(raw=>{const s=String(raw).trim(),m=/^(\d+)(?:(?::|→|->)(\d+))?(?:\/(\w+))?$/.exec(s);const here=m?m[1]:s,udp=m&&m[3]==='udp',list=S.ports[t.name]||[],u=udp?(list.find(p=>p.port===here+'/udp')||list.find(p=>p.port===here)):list.find(p=>p.port===here);return{raw:s,here,exit:(m&&m[2])||here,udp,u:u||null}});
 export const usedPorts=()=>{const s=new Set();tunnels().forEach(t=>portsOf(t).forEach(p=>s.add(p.here+(p.udp?'/udp':''))));return s};
