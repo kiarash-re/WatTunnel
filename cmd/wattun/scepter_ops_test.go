@@ -2344,3 +2344,18 @@ func TestFileScepterOpsDeleteClosesFirewall(t *testing.T) {
 		t.Fatalf("closed %q", got)
 	}
 }
+
+func TestScepterBindsSkipsReverseLegs(t *testing.T) {
+	binds := scepterBinds("udp+h2c-rev+tls-rev", false, func(key string) string {
+		if key == "listen-udp" {
+			return ":28082"
+		}
+		return ""
+	}, "127.0.0.1:28099")
+	if _, has4443 := binds[4443]; has4443 {
+		t.Fatalf("reverse legs must not bind default port 4443: %v", binds)
+	}
+	if binds[28082] != "udp" || binds[28099] != "metrics" || len(binds) != 2 {
+		t.Fatalf("unexpected binds: %v", binds)
+	}
+}

@@ -930,7 +930,7 @@ func scepterBinds(carrier string, reverse bool, lookup func(key string) string, 
 	}
 	for _, leg := range strings.Split(carrier, "+") {
 		base, _ := wat.LegDirection(leg)
-		if base == "" || carrierNoListen[base] || !validCarrier[base] {
+		if base == "" || strings.HasSuffix(base, "-rev") || carrierNoListen[base] || !validCarrier[base] {
 			continue
 		}
 		v := lookup("listen-" + base)
@@ -1036,7 +1036,7 @@ func (o *fileScepterOps) fillCreateDefaults(name string, spec wat.ScepterTunnelS
 		if httpCarrier[base] {
 			needPath = true
 		}
-		if !carrierNoListen[base] {
+		if !carrierNoListen[base] && !strings.HasSuffix(base, "-rev") {
 			legs = append(legs, base)
 		}
 	}
@@ -1544,7 +1544,7 @@ func (o *fileScepterOps) CarrierChange(name, carrier string, params map[string]s
 					if httpCarrier[base] {
 						needPath = true
 					}
-					if !carrierNoListen[base] {
+					if !carrierNoListen[base] && !strings.HasSuffix(base, "-rev") {
 						legs = append(legs, base)
 					}
 				}
