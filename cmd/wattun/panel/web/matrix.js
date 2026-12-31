@@ -1,5 +1,5 @@
 // Pictures drawn on a canvas: one loop for all of them, and the dot letters for the one big number or name of a page.
-import {RM,h,cv,hash,card,small,part,live,onLeave,rateStr} from './ui.js';
+import {RM,h,cv,hash,card,small,part,live,onLeave,tip,tb,rateStr} from './ui.js';
 /* ---- one loop for all of them: 30 pictures a second, only for what is on screen, and none for what has settled ---- */
 const ON=new Set(),ALL=new Set();let raf=0;
 const eye=new IntersectionObserver(l=>l.forEach(e=>{const m=e.target.mx;m.vis=e.isIntersecting;if(m.vis)m.wake()}),{rootMargin:'60px'});
@@ -51,34 +51,51 @@ function columns(fleet){
   return [...hosts.values()]
 }
 
-function routeButton(e,t,fleet,read,openTunnel){
-  const dot=h('i'),stats=h('span'),path='tunnels/'+t.name;
+const slaCol=p=>p>=99.5?'var(--greenT)':p>=95?'var(--orangeT)':'var(--redT)';
+const hasSla=w=>w&&(w.seen||w.up_pct!=null||w.uptime_pct>0);
+const sla24=w=>w.up_pct??w.uptime_pct;
+
+function routeButton(e,t,fleet,read,wd,openTunnel){
+  const dot=h('i'),txt=document.createTextNode(''),slaEl=hasSla(wd)?h('span',{css:{color:slaCol(sla24(wd))}},'\n'+sla24(wd).toFixed(1)+'%'):null;
+  const stats=h('span',null,txt,slaEl),path='tunnels/'+t.name;
   const peer=(t.peer||'').split(',')[0],carrier=(t.carrier||'–').toUpperCase();
   const badge=peer.split(':').length>2?carrier.replace(/^(UDP|TCP|GRE)$/,c=>c+'6'):carrier;
   const button=h('button',{type:'button',onclick:()=>openTunnel(e.id,path)},dot,h('b',null,badge),stats);
+  const stateOf=r=>!fleet?statusOf(t):!e.online?['down','Unreachable']:
+    !t.active?['down',t.enabled?'Down':'Stopped']:!r?['slow','Checking']:
+    r.metrics&&!r.alive?['down','No link']:r.loss>=5?['slow','Lossy']:['up','Up'];
   live(()=>{
     const r=read(),ok=r&&(!r.metrics||r.alive)&&t.active;
-    const [state,label]=!fleet?statusOf(t):!e.online?['down','Unreachable']:
-      !t.active?['down',t.enabled?'Down':'Stopped']:!r?['slow','Checking']:
-      r.metrics&&!r.alive?['down','No link']:r.loss>=5?['slow','Lossy']:['up','Up'];
+    const [state,label]=stateOf(r);
     dot.style.color=state==='up'?'var(--green)':state==='down'||label==='Stopped'?'var(--red)':'var(--orange)';
-    button.title=t.name+' · '+label;
-    button.setAttribute('aria-label',button.title);
-    stats.textContent=(ok&&r.rtt?r.rtt.toFixed(0)+' ms':'–')+'\n↓ '+(ok?rateStr(r.down):'–')
+    button.setAttribute('aria-label',t.name+' · '+label+(hasSla(wd)?' · 24h SLA '+sla24(wd).toFixed(1)+'%':''));
+    txt.data=(ok&&r.rtt?r.rtt.toFixed(0)+' ms':'–')+'\n↓ '+(ok?rateStr(r.down):'–')
   });
-  return button
+  return tip(button,()=>{
+    const r=read(),ok=r&&(!r.metrics||r.alive)&&t.active,[,label]=stateOf(r);
+    const p24=hasSla(wd)?sla24(wd):null,p7=wd&&wd.up_pct_7d>0?wd.up_pct_7d:null;
+    return tb(t.name,label,[
+      ok&&r.rtt&&{l:'Latency',v:r.rtt.toFixed(0)+' ms'},
+      ok&&{l:'Download',v:rateStr(r.down)},
+      p24!=null&&{c:slaCol(p24),l:'24h SLA',v:p24.toFixed(2)+'%',x:wd.outages?wd.outages+(wd.outages===1?' outage':' outages'):'0 outages'},
+      p7!=null&&{c:slaCol(p7),l:'7d SLA',v:p7.toFixed(2)+'%'},
+      wd&&(p7!=null||wd.outages_7d>0)&&{l:'7d outages',v:String(wd.outages_7d||0)}
+    ])
+  })
 }
 
 export function routeMatrix(fleet,openTunnel,newTunnel){
   const exits=columns(fleet);
   if(!exits.length)return null;
-  const entries=fleet?S.ov.entries:[{id:entryID,label:hereName(),online:true,tunnels:S.ov.tunnels}];
+  const entries=fleet?S.ov.entries:[{id:entryID,label:hereName(),online:true,tunnels:S.ov.tunnels,watchdog:S.ov.watchdog}];
   const labels=exits.map(k=>k.label||exitLabel(k.host)||cityOf(k.host)||k.host);
   const key=[fleet,labels,exits.map(k=>[k.host,k.routes]),entries.map(e=>[e.id,e.label,e.online,
-    e.tunnels?.map(t=>[t.name,t.carrier,t.peer,t.active,t.enabled])])];
+    e.tunnels?.map(t=>[t.name,t.carrier,t.peer,t.active,t.enabled]),
+    e.watchdog?.map(w=>[w.name,w.seen,w.up_pct,w.uptime_pct,w.up_pct_7d,w.outages,w.outages_7d])])];
   return part('route-matrix',key,()=>{
     const rows=entries.map(e=>{
       const tunnels=new Map((e.tunnels||[]).map(t=>[t.name,t]));
+      const wds=new Map((e.watchdog||[]).map(w=>[w.name,w]));
       let metrics;
       if(fleet)live(()=>metrics=new Map(fleetRows(e).map(r=>[r.name,r])));
       return h('tr',null,h('th',{scope:'row'},e.label),exits.map((k,i)=>{
@@ -86,7 +103,7 @@ export function routeMatrix(fleet,openTunnel,newTunnel){
         const names=(route?.tunnels||[]).filter(n=>tunnels.has(n));
         const addLabel='New tunnel · '+e.label+' → '+labels[i];
         return h('td',null,names.length?names.map(n=>routeButton(e,tunnels.get(n),fleet,
-          ()=>fleet?e.online&&metrics.get(n):S.live[n],openTunnel)):
+          ()=>fleet?e.online&&metrics.get(n):S.live[n],wds.get(n),openTunnel)):
           h('button.empty-route',{type:'button',title:addLabel,'aria-label':addLabel,
             onclick:()=>newTunnel({entry:e.id,via})},'+'))
       }))

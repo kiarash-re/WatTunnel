@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -103,6 +104,9 @@ func (e *entries) updateCall(id, method, path string) (map[string]any, error) {
 		return nil, errEntry
 	}
 	if status != http.StatusOK {
+		if errMsg, _ := result["error"].(string); errMsg != "" {
+			return nil, fmt.Errorf("%s refused the request (HTTP %.0f: %s)", p.Label, status, errMsg)
+		}
 		return nil, fmt.Errorf("%s refused the request (HTTP %.0f)", p.Label, status)
 	}
 	return result, nil
@@ -139,6 +143,13 @@ func (s *Server) callExitUpdate(r exitUpdateRoute, check bool) (map[string]any, 
 	return out, err
 }
 
+var fleetRetryWait = time.Sleep
+var transientUpdateRefusal = regexp.MustCompile(`\b(code 4|too many commands too fast|HTTP 409)\b`)
+
+func isTransientUpdateRefusal(err error) bool {
+	return err != nil && transientUpdateRefusal.MatchString(err.Error())
+}
+
 func (s *Server) updateFleet(views []entryView, user string, say func(string, ...any)) error {
 	exits := mergeExits(views)
 	latest := fleetLatest(views, exits)
@@ -148,6 +159,18 @@ func (s *Server) updateFleet(views []entryView, user string, say func(string, ..
 	say("Newest version: %s.", latest)
 	// Never retry a write through another route. A lost reply can mean
 	// the shared Exit is already restarting.
+	retry := func(name string, call func() (map[string]any, error)) (map[string]any, error) {
+		p, err := call()
+		for _, delay := range []time.Duration{8 * time.Second, 16 * time.Second} {
+			if !isTransientUpdateRefusal(err) {
+				break
+			}
+			say("%s: busy or rate-limited (%v), retrying in %s...", name, err, delay)
+			fleetRetryWait(delay)
+			p, err = call()
+		}
+		return p, err
+	}
 	failed := 0
 	waiting := map[string]updateWaitTarget{}
 	routes := map[string]exitUpdateRoute{}
@@ -165,7 +188,9 @@ func (s *Server) updateFleet(views []entryView, user string, say func(string, ..
 		}
 		r := x.updateVia
 		name := r.host + " via " + labels[r.entry]
-		p, err := s.callExitUpdate(r, false)
+		p, err := retry(name, func() (map[string]any, error) {
+			return s.callExitUpdate(r, false)
+		})
 		if err != nil {
 			say("%s: %v.", name, err)
 			failed++
@@ -192,7 +217,9 @@ func (s *Server) updateFleet(views []entryView, user string, say func(string, ..
 		if !v.Online || !behindFleet(latest, v.Host.Version) {
 			continue
 		}
-		p, err := s.entries.updateCall(v.ID, "POST", "update")
+		p, err := retry(v.Label, func() (map[string]any, error) {
+			return s.entries.updateCall(v.ID, "POST", "update")
+		})
 		job, _ := p["job"].(string)
 		if err != nil || !validJobID(job) {
 			say("%s: update was not confirmed. Check its panel.", v.Label)

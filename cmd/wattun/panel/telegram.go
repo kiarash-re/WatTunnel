@@ -38,11 +38,12 @@ type tgJob struct {
 }
 
 type tgConfigSnap struct {
-	Enabled bool
-	Token   string
-	ChatID  string
-	Exit    string
-	Title   string
+	Enabled    bool
+	Token      string
+	ChatID     string
+	Exit       string
+	Title      string
+	DigestHour int
 }
 
 // telegramNotifier handles deduplication, cooldown rate-limiting, and non-blocking async delivery
@@ -451,6 +452,7 @@ func (s *Server) telegramSettingsView(snap tgConfigSnap) map[string]any {
 		"chat_id":      snap.ChatID,
 		"exit":         snap.Exit,
 		"exits":        exits,
+		"digest_hour":  snap.DigestHour,
 	}
 }
 
@@ -481,6 +483,7 @@ func (s *Server) apiSettingsTelegram(c *call) {
 		ClearToken bool   `json:"clear_token"`
 		ChatID     string `json:"chat_id"`
 		Exit       string `json:"exit"`
+		DigestHour *int   `json:"digest_hour"`
 	}
 	if c.json(&in) != nil {
 		c.fail(http.StatusBadRequest, "bad request")
@@ -504,6 +507,10 @@ func (s *Server) apiSettingsTelegram(c *call) {
 		c.fail(http.StatusBadRequest, "Chat ID must be a number (e.g. 123456789 or -1001234567890) or @channel.")
 		return
 	}
+	if in.DigestHour != nil && (*in.DigestHour < -1 || *in.DigestHour > 23) {
+		c.fail(http.StatusBadRequest, "Digest hour must be -1 (off) or 0 to 23.")
+		return
+	}
 
 	s.cfgMu.Lock()
 	nextToken := s.cfg.TGBotToken
@@ -518,21 +525,25 @@ func (s *Server) apiSettingsTelegram(c *call) {
 		c.fail(http.StatusBadRequest, "Enter both a bot token and a chat ID before turning Telegram notifications on.")
 		return
 	}
-	oldEnabled, oldToken, oldChat, oldExit := s.cfg.TGEnabled, s.cfg.TGBotToken, s.cfg.TGChatID, s.cfg.TGExit
+	oldEnabled, oldToken, oldChat, oldExit, oldDigest := s.cfg.TGEnabled, s.cfg.TGBotToken, s.cfg.TGChatID, s.cfg.TGExit, s.cfg.TGDigestHour
 	s.cfg.TGEnabled = nextEnabled
 	s.cfg.TGBotToken = nextToken
 	s.cfg.TGChatID = in.ChatID
 	s.cfg.TGExit = in.Exit
+	if in.DigestHour != nil {
+		s.cfg.TGDigestHour = *in.DigestHour
+	}
 	err := s.cfg.Save()
 	if err != nil {
-		s.cfg.TGEnabled, s.cfg.TGBotToken, s.cfg.TGChatID, s.cfg.TGExit = oldEnabled, oldToken, oldChat, oldExit
+		s.cfg.TGEnabled, s.cfg.TGBotToken, s.cfg.TGChatID, s.cfg.TGExit, s.cfg.TGDigestHour = oldEnabled, oldToken, oldChat, oldExit, oldDigest
 	}
 	snap := tgConfigSnap{
-		Enabled: s.cfg.TGEnabled,
-		Token:   s.cfg.TGBotToken,
-		ChatID:  s.cfg.TGChatID,
-		Exit:    s.cfg.TGExit,
-		Title:   s.cfg.Title,
+		Enabled:    s.cfg.TGEnabled,
+		Token:      s.cfg.TGBotToken,
+		ChatID:     s.cfg.TGChatID,
+		Exit:       s.cfg.TGExit,
+		Title:      s.cfg.Title,
+		DigestHour: s.cfg.TGDigestHour,
 	}
 	s.cfgMu.Unlock()
 

@@ -43,10 +43,11 @@ type Config struct {
 	BackupKeep  int     // scheduled backups kept
 
 	// Telegram alert notifications (phase 4)
-	TGEnabled  bool   // send alert notifications to Telegram
-	TGBotToken string // Telegram BotFather token (never returned unmasked over HTTP)
-	TGChatID   string // Telegram chat, group, or channel ID
-	TGExit     string // "" / "auto" = paired exit server then direct; "direct" = direct only; or a specific exit host
+	TGDigestHour int    // -1 disables the daily digest, 0..23 selects the server-local hour
+	TGEnabled    bool   // send alert notifications to Telegram
+	TGBotToken   string // Telegram BotFather token (never returned unmasked over HTTP)
+	TGChatID     string // Telegram chat, group, or channel ID
+	TGExit       string // "" / "auto" = paired exit server then direct; "direct" = direct only; or a specific exit host
 
 	file string
 }
@@ -57,7 +58,7 @@ func LoadConfig(file string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Config{file: file, ACMEAuto: true, MCPReadOnly: true}
+	c := &Config{file: file, TGDigestHour: -1, ACMEAuto: true, MCPReadOnly: true}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -128,6 +129,10 @@ func LoadConfig(file string) (*Config, error) {
 			c.BackupEvery, _ = strconv.Atoi(v)
 		case "backup-keep":
 			c.BackupKeep, _ = strconv.Atoi(v)
+		case "tg-digest-hour":
+			if hour, err := strconv.Atoi(v); err == nil && hour >= -1 && hour <= 23 {
+				c.TGDigestHour = hour
+			}
 		case "tg-enabled":
 			c.TGEnabled = v == "on" || v == "true" || v == "1"
 		case "tg-bot-token":
@@ -188,6 +193,9 @@ func (c *Config) SaveAs(file string) error {
 	}
 	fmt.Fprintf(&b, "alert-loss: %g\nalert-disk: %g\nalert-ram: %g\n", c.AlertLoss, c.AlertDisk, c.AlertRAM)
 	fmt.Fprintf(&b, "speedtest-every: %d\nbackup-every: %d\nbackup-keep: %d\n", c.SpeedEvery, c.BackupEvery, c.BackupKeep)
+	if c.TGDigestHour >= 0 && c.TGDigestHour <= 23 {
+		fmt.Fprintf(&b, "tg-digest-hour: %d\n", c.TGDigestHour)
+	}
 	if c.TGEnabled {
 		b.WriteString("tg-enabled: on\n")
 	}

@@ -84,23 +84,28 @@ export function settingsPage(jump){const col=h('div.scol',null,...SEC.map((x,i)=
       row('Who can open it',j.allow.length?j.allow.length+(j.allow.length===1?' address or range: ':' addresses or ranges: ')+j.allow.slice(0,3).join(', '):'Any address that knows the secret path and the password.',btn(j.allow.length?'Change':'Limit','',()=>ask('Who can open the panel',{text:'Your address now is '+j.your_ip+'. Keep it in the list, or you lock yourself out.',fields:[{k:'a',label:'One address or range per line, empty for anyone',area:true,rows:5,value:j.allow.join('\n')}],ok:'Next'}).then(v=>v&&save({allow:v.a.split(/[\n,]+/).map(x=>x.trim()).filter(Boolean)})))));
     put('cert',certSec(j.cert));
     const a={...j.alerts},sv=k=>async n=>{const b={...a,[k]:n};const r=await act('settings/alerts',{method:'PUT',body:{loss:b.loss,disk:b.disk,ram:b.ram,speedevery:b.speed_every,backupevery:b.backup_every,keep:b.keep}});if(r)a[k]=n;return !!r};
-    const tg=j.telegram||{enabled:false,has_token:false,token_masked:'',chat_id:'',exit:'',exits:[]};
+    const tg=j.telegram||{enabled:false,has_token:false,token_masked:'',chat_id:'',exit:'',exits:[],digest_hour:-1};
+    const dh=typeof tg.digest_hour==='number'?tg.digest_hour:-1;
+    const fmtHour=hr=>String(hr).padStart(2,'0')+':00';
+    const digestOpts=[['-1','Off'],...Array.from({length:24},(_,i)=>[String(i),fmtHour(i)])];
     const tgRoute=e=>e==='direct'?'Direct from this server':e?'Via exit '+e:'Auto (paired exit, then direct)';
     const tgOpts=[['','Auto (paired exit server, then direct)'],...(tg.exits||[]).map(x=>[x,'Exit server: '+x]),['direct','Direct from this server']];
     const tgCfg=async wantOn=>{const fields=[
       {k:'bot_token',label:tg.has_token?'Bot token (leave empty to keep current)':'Bot token',type:'password',ph:tg.has_token?tg.token_masked:'123456789:ABCdef...'},
       {k:'chat_id',label:'Chat ID',value:tg.chat_id||'',ph:'123456789 or -1001234567890',hint:'Use your user ID, group ID, or @channel.'},
       {k:'exit',label:'Delivery path',value:tg.exit||'',options:tgOpts},
+      {k:'digest_hour',label:'Daily fleet digest',value:String(dh),options:digestOpts,hint:'Send a daily fleet SLA & traffic summary at this hour (server time).'},
       {k:'enabled',label:'Turn on Telegram alerts',check:true,value:wantOn!=null?wantOn:tg.enabled||!tg.has_token}
     ];if(tg.has_token)fields.push({k:'clear_token',label:'Remove saved bot token',check:true,value:false});
-      const r=await form('Telegram alerts',{text:'Alerts are delivered through a paired exit server first, with direct HTTPS fallback if no exit is reachable.',fields,ok:'Save'},'settings/telegram',v=>({enabled:!!v.enabled&&!v.clear_token,bot_token:v.bot_token||'',clear_token:!!v.clear_token,chat_id:v.chat_id||'',exit:v.exit||''}),'PUT');
+      const r=await form('Telegram alerts',{text:'Alerts are delivered through a paired exit server first, with direct HTTPS fallback if no exit is reachable.',fields,ok:'Save'},'settings/telegram',v=>({enabled:!!v.enabled&&!v.clear_token,bot_token:v.bot_token||'',clear_token:!!v.clear_token,chat_id:v.chat_id||'',exit:v.exit||'',digest_hour:Number(v.digest_hour)}),'PUT');
       if(r){toast('Saved');redraw(true)}};
     const tgTest=async()=>{const r=await api('settings/telegram/test',{method:'POST',body:{}}).catch(()=>null);if(!r||!r.ok)return toastErr((r&&r.j&&r.j.error)||'Could not send the test message.');const via=r.j.via&&r.j.via.startsWith('exit:')?'via exit server '+r.j.via.slice(5):'directly';toast('Test message sent '+via)};
-    const tgDesc=tg.has_token&&tg.chat_id?'Bot '+tg.token_masked+' · Chat '+tg.chat_id+' · '+tgRoute(tg.exit):'Not configured yet. Create a bot with @BotFather and enter its token and your chat ID.';
+    const tgDigest=async()=>{const r=await api('settings/telegram/digest',{method:'POST',body:{}}).catch(()=>null);if(!r||!r.ok)return toastErr((r&&r.j&&r.j.error)||'Could not send the daily digest.');const via=r.j.via&&r.j.via.startsWith('exit:')?'via exit server '+r.j.via.slice(5):'via '+(r.j.via||'direct');toast('Daily digest sent '+via)};
+    const tgDesc=tg.has_token&&tg.chat_id?'Bot '+tg.token_masked+' · Chat '+tg.chat_id+' · '+tgRoute(tg.exit)+(dh>=0?' · Daily digest '+fmtHour(dh):''):'Not configured yet. Create a bot with @BotFather and enter its token and your chat ID.';
     put('schedules',h('h3.sub',null,'Tell me when'),row('Packet loss stays high','For 5 minutes, above',num('Packet loss',a.loss,'%',sv('loss'))),row('The disk fills up','Above',num('Disk use',a.disk,'%',sv('disk'))),row('Memory fills up','Above',num('Memory use',a.ram,'%',sv('ram'))),h('p.hint',null,'Always raised: a tunnel or server down, a port at 90 % of its quota, a slow scheduled test, a new version, an expiring certificate, 10 failed sign-ins.'),
       h('h3.sub',null,'Telegram alerts'),
-      row('Send alerts to Telegram',tg.enabled?'On. Alerts and recoveries are sent with anti-spam cooldown.':'Off right now.',toggle('Send alerts to Telegram',tg.enabled,async v=>{if(v&&(!tg.has_token||!tg.chat_id)){tgCfg(true);return false}const r=await act('settings/telegram',{method:'PUT',body:{enabled:v,chat_id:tg.chat_id,exit:tg.exit||''}});if(r){toast(v?'Telegram alerts are on':'Telegram alerts are off');redraw(true)}return !!r})),
-      row('Bot and delivery',tgDesc,h('span.wb',null,btn('Configure','',()=>tgCfg()),tg.has_token&&tg.chat_id&&btn('Test','',tgTest))),
+      row('Send alerts to Telegram',tg.enabled?'On. Alerts and recoveries are sent with anti-spam cooldown.':'Off right now.',toggle('Send alerts to Telegram',tg.enabled,async v=>{if(v&&(!tg.has_token||!tg.chat_id)){tgCfg(true);return false}const r=await act('settings/telegram',{method:'PUT',body:{enabled:v,chat_id:tg.chat_id,exit:tg.exit||'',digest_hour:dh}});if(r){toast(v?'Telegram alerts are on':'Telegram alerts are off');redraw(true)}return !!r})),
+      row('Bot and delivery',tgDesc,h('span.wb',null,btn('Configure','',()=>tgCfg()),tg.has_token&&tg.chat_id&&btn('Test','',tgTest),tg.has_token&&tg.chat_id&&btn('Send digest','',tgDigest))),
       h('p.hint',null,'Alerts are delivered through a paired exit server first, with direct HTTPS fallback if no exit is reachable.'),
       h('h3.sub',null,'By itself'),row('Speed test of every tunnel','0 turns it off.',num('Speed test every',a.speed_every,'hours',sv('speed_every'))),row('Backup of this server','0 turns it off.',num('Backup every',a.backup_every,'hours',sv('backup_every'))),row('Scheduled backups to keep','Older ones are deleted.',num('Backups to keep',a.keep,'',sv('keep'))));
     jumpTo(jump)});

@@ -151,6 +151,7 @@ var routes = []route{
 	{"PUT", "settings/alerts", tierManage, 0, (*Server).apiSettingsAlerts},
 	{"PUT", "settings/telegram", tierManage, 0, (*Server).apiSettingsTelegram},
 	{"POST", "settings/telegram/test", tierManage, 0, (*Server).apiSettingsTelegramTest},
+	{"POST", "settings/telegram/digest", tierManage, 0, (*Server).apiSettingsTelegramDigest},
 	{"PUT", "settings/panel", tierFull, 0, (*Server).apiSettingsPanel},
 	{"POST", "settings/cert", tierManage, 64 << 10, (*Server).apiCertOwner},
 	{"POST", "settings/cert/self", tierManage, 0, (*Server).apiCertSelf},

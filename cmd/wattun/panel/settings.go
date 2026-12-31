@@ -17,11 +17,12 @@ func (s *Server) apiSettings(c *call) {
 	allow := append([]string(nil), cfg.Allow...)
 	s.cfgMu.Unlock()
 	tgSnap := tgConfigSnap{
-		Enabled: cfg.TGEnabled,
-		Token:   cfg.TGBotToken,
-		ChatID:  cfg.TGChatID,
-		Exit:    cfg.TGExit,
-		Title:   cfg.Title,
+		Enabled:    cfg.TGEnabled,
+		Token:      cfg.TGBotToken,
+		ChatID:     cfg.TGChatID,
+		Exit:       cfg.TGExit,
+		Title:      cfg.Title,
+		DigestHour: cfg.TGDigestHour,
 	}
 	c.ok(map[string]any{
 		"title": cfg.Title, "path": cfg.Path, "port": cfg.Port, "allow": nonNil(allow), "your_ip": c.ip,

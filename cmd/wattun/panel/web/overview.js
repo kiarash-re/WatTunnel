@@ -3,7 +3,7 @@ import {h,ico,btn,ib,spin,sum,card,small,head,bar,serverName,part,live,onLeave,t
 import {S,entryID,switchEntry,tunnels,tun,statusOf,isUp,exitLabel,cityOf,hereName,latest,newer,reconnecting,loadTests,testsOf,usual,portsOf,running,onJobs,jobTunnel,get} from './store.js';
 import {runs} from './charts.js';
 import {bars} from './plot.js';
-import {liveCard,spark,latCard,upCard,unit} from './live.js';
+import {liveCard,spark,latCard,upCard,wdOf,unit} from './live.js';
 import {speedView,runSpeed,runTune,jobsCard} from './jobs.js';
 import {pill,carName,tmenu,bulkMenu,empty} from './tunnels.js';
 import {mapCard,viaOf,hostRate} from './map.js';
@@ -15,11 +15,17 @@ import {allOverview} from './entries.js';
 import {go} from './app.js';
 const names=a=>a.length<3?a.join(' and '):a.slice(0,2).join(', ')+' and '+(a.length-2)+' more';
 const bbrTag=b=>b==='bbrv3'&&h('span.tag.bbr',null,'BBRv3');
+const slaCol=p=>p>=99.5?'var(--greenT)':p>=95?'var(--orangeT)':'var(--redT)';
+const hasSla=w=>w&&(w.seen||w.up_pct!=null||w.uptime_pct>0);
+const sla24=w=>w.up_pct??w.uptime_pct;
+function slaBadge(n){const w=wdOf(n);if(!hasSla(w))return null;const p24=sla24(w),p7=w.up_pct_7d,has7=p7>0;
+  const el=h('span.n',null,' · ',h('span',{css:{color:slaCol(p24)}},'24h '+p24.toFixed(1)+'%'),has7&&[' · ',h('span',{css:{color:slaCol(p7)}},'7d '+p7.toFixed(1)+'%')]);
+  return tip(el,()=>tb(n+' SLA',p24.toFixed(2)+'%',[{c:slaCol(p24),l:'24h SLA',v:p24.toFixed(2)+'%',x:w.outages?w.outages+(w.outages===1?' outage':' outages'):'0 outages'},has7&&{c:slaCol(p7),l:'7d SLA',v:p7.toFixed(2)+'%',x:w.outages_7d?w.outages_7d+(w.outages_7d===1?' outage':' outages'):'0 outages'}]))}
 const tgPill=()=>S.ov.tg_on&&h('button.pill.up.tg-pill',{type:'button',onclick:()=>go('settings/alerts')},h('i'),'Telegram alerts on');
 function rows(){const r=h('div.rows',null,h('div.tr.hd',null,h('span',null,'Name'),h('span',null,'Status'),h('span.o1',null,'Last 2 min'),h('span.r',null,'Download'),h('span.r.hs',null,'Upload'),h('span.r.hs',null,'Conns'),h('span.r.hs',null,'Latency'),h('span.r.hs.o1',null,'Loss'),h('span')));
   tunnels().forEach((t,i)=>{const n=t.name,[c]=statusOf(t),ir=t.role==='Iran',d=h('span.r.n'),u=h('span.r.n.mut.hs'),cn=h('span.r.n.hs'),la=h('span.r.n.hs'),lo=h('span.r.n.hs.o1'),up=isUp(t);
     live(()=>{const l=S.live[n],ok=l&&l.metrics&&l.alive;d.textContent=ok?rateStr(l.down):'–';u.textContent=ok?rateStr(l.up):'–';cn.textContent=ok?l.conns:'–';la.textContent=ok&&l.rtt?l.rtt.toFixed(0)+' ms':'–';lo.textContent=ok?l.loss.toFixed(1)+' %':'–'});
-    r.append(h('div.tr',{css:{'--w':i}},h('button.nm',{type:'button',onclick:()=>go('tunnels/'+n)},h('b',null,n),h('span',null,carName(t)+' · '+t.ports.length+(t.ports.length===1?' port':' ports'))),h('span',null,pill(t)),h('span.o1',null,spark(n)),d,u,cn,la,lo,
+    r.append(h('div.tr',{css:{'--w':i}},h('button.nm',{type:'button',onclick:()=>go('tunnels/'+n)},h('b',null,n),h('span',null,carName(t)+' · '+t.ports.length+(t.ports.length===1?' port':' ports'),slaBadge(n))),h('span',null,pill(t)),h('span.o1',null,spark(n)),d,u,cn,la,lo,
       h('div.ra',null,S.busy[n]?h('span.mut.bz',null,spin(),S.busy[n]):c==='down'?btn('Restart','pri',()=>unit(n,'restart')):c==='off'&&!t.active?btn('Start','pri',()=>unit(n,'start')):[up&&ir&&ib('gear','Auto tune '+n,()=>runTune(n)),up&&ir&&ib('gauge','Speed test of '+n,()=>runSpeed(n)),ib('restart','Restart '+n,()=>unit(n,'restart')),ib('stop','Stop '+n,()=>unit(n,'stop'))],ib('more','More for '+n,e=>tmenu(e.currentTarget,t,true)))))});return r}
 /* ---- speed test: runs in place, then rests on the last result ---- */
 let pickT='';
@@ -55,11 +61,11 @@ export function overviewPage(view){
   const by=c=>T.filter(t=>statusOf(t)[0]===c),dn=by('down'),off=T.filter(t=>!t.active&&!t.enabled),bz=T.filter(t=>S.busy[t.name]),first=dn[0],w=first&&(S.ov.watchdog||[]).find(x=>x.name===first.name);
   const say=dn.length?[h('b.badt',null,names(dn.map(t=>t.name))),dn.length===1?' has no link'+(w&&w.ongoing_since?' for '+dur(nowS()-w.ongoing_since):'')+'.':' have no link.',T.length>dn.length&&' Everything else is working.']:bz.length?names(bz.map(t=>t.name))+(bz.length>1?' are':' is')+' starting.':off.length?names(off.map(t=>t.name))+(off.length>1?' are':' is')+' stopped. Everything else is working.':T.length===1?T[0].name+' is working.':'All '+T.length+' tunnels are working.';
   const ir=T.some(t=>t.role==='Iran'),all=T.map(t=>t.name);
-  const wd=(S.ov.watchdog||[]).map(w=>[w.name,w.outages,w.ongoing_since]),K=S.ov.kharej.map(k=>[k.host,exitLabel(k.host),k.online,k.version,k.res&&k.res.bbr,reconnecting(k),k.error,k.via]),st=T.map(t=>[t.name,statusOf(t),t.active,t.carrier,t.reverse,t.ports.length,S.busy[t.name]]),slow=Math.floor(Date.now()/300000),o=S.ov.host,up=T.map(t=>[t.name,isUp(t)]);
+  const wd=(S.ov.watchdog||[]).map(w=>[w.name,w.outages,w.ongoing_since,w.up_pct,w.uptime_pct,w.up_pct_7d,w.outages_7d]),K=S.ov.kharej.map(k=>[k.host,exitLabel(k.host),k.online,k.version,k.res&&k.res.bbr,reconnecting(k),k.error,k.via]),st=T.map(t=>[t.name,statusOf(t),t.active,t.carrier,t.reverse,t.ports.length,S.busy[t.name]]),slow=Math.floor(Date.now()/300000),o=S.ov.host,up=T.map(t=>[t.name,isUp(t)]);
   const n1=(id,key,f)=>part('o-'+id,key,f);
   return[head('Overview',say,tgPill(),dn.length===1&&!S.busy[first.name]&&btn('Restart '+first.name,'pri',()=>unit(first.name,'restart'),'restart')),h('div.grid.ov',null,
     n1('live',all,()=>liveCard(all,ir?'c5':'c8')),ir&&n1('map',[K,up,S.ov.geo,S.ov.label],()=>mapCard('c4')),n1('up',[wd,slow,up],()=>upCard(ir?'c3':'c4')),
     !kh&&routeMatrix(false,(_,path)=>go(path),newTunnel),
-    n1('rows',[st,ir],()=>card(ir?'c9.first':'c12',['Tunnels',small(T.length)],h('div.wb',null,!kh&&btn('New tunnel','',()=>newTunnel(),'plus'),ib('more','All tunnels',e=>bulkMenu(e.currentTarget))),rows())),ir&&n1('test',T.filter(t=>t.role==='Iran').map(t=>t.name),()=>testCard('c3')),
+    n1('rows',[st,ir,wd],()=>card(ir?'c9.first':'c12',['Tunnels',small(T.length)],h('div.wb',null,!kh&&btn('New tunnel','',()=>newTunnel(),'plus'),ib('more','All tunnels',e=>bulkMenu(e.currentTarget))),rows())),ir&&n1('test',T.filter(t=>t.role==='Iran').map(t=>t.name),()=>testCard('c3')),
     n1('today',[S.tr&&S.tr.hours,topPorts(),new Date().getHours()],()=>todayCard('c5')),kh?n1('pair',up,()=>pairCard('c4')):n1('exit',[K,S.ov.geo],()=>exitCard('c4')),n1('here',[S.ov.label,o.version,o.bbr,S.ov.latest,S.ov.twofa,S.ov.geo],()=>hereCard('c3')),
     n1('jobs',1,()=>jobsCard('c5')),n1('lat',up,()=>latCard('c4',T)),n1('need',[needs().map(x=>x.slice(0,4)),slow],()=>needCard('c3')))]}

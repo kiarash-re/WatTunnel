@@ -671,6 +671,8 @@ func (s *Server) schedule(ctx context.Context) {
 		}
 		cfg, now := s.conf(), time.Now()
 		s.slowChecks(now)
+		s.checkPathHealth(now)
+		s.maybeSendDailyDigest(ctx, now)
 		if now.Sub(time.Unix(st.Clean, 0)) >= 24*time.Hour {
 			st.Clean = now.Unix()
 			save()

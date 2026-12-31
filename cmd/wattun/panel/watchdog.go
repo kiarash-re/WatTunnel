@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -143,12 +144,14 @@ func (w *watchdog) observe(name string, want, up bool, now time.Time) {
 // wdTunnel is one row of the overview's watchdog card: 24 hourly cells (0 = no data, 1 = up, 2 = some downtime,
 // 3 = down most of the hour), uptime over the window, and the outage numbers.
 type wdTunnel struct {
-	Name     string  `json:"name"`
-	Hours    []int   `json:"hours"`
-	UptimePc float64 `json:"uptime_pct"`
-	Outages  int     `json:"outages"`
-	Longest  int64   `json:"longest_s"`
-	Ongoing  int64   `json:"ongoing_since,omitempty"`
+	Name      string  `json:"name"`
+	Hours     []int   `json:"hours"`
+	UptimePc  float64 `json:"uptime_pct"`
+	Outages   int     `json:"outages"`
+	UpPct7d   float64 `json:"up_pct_7d,omitempty"`
+	Outages7d int     `json:"outages_7d,omitempty"`
+	Longest   int64   `json:"longest_s"`
+	Ongoing   int64   `json:"ongoing_since,omitempty"`
 	// From is the window's start: cell h covers From+h*3600 to From+(h+1)*3600. Spans are the outages inside the
 	// window as [start, end] (an ongoing one ends now) and Seen the first watched second, so the page can say per
 	// cell when and why it is not green (owner report 2026-12-05).
@@ -162,24 +165,41 @@ func (w *watchdog) summary(names []string, now time.Time) []wdTunnel {
 	defer w.mu.Unlock()
 	end := now.Unix()
 	from := end - 24*3600
+	from7 := end - 7*24*3600
 	out := []wdTunnel{}
 	for _, n := range names {
 		row := wdTunnel{Name: n, Hours: make([]int, 24), From: from}
-		var spans []outage
-		for _, o := range w.past {
-			if o.Tunnel == n && o.End > from {
-				spans = append(spans, o)
-			}
-		}
-		if s, ok := w.open[n]; ok {
-			spans = append(spans, outage{Tunnel: n, Start: s, End: end})
-			row.Ongoing = s
-		}
 		seen := w.since[n]
 		for _, o := range w.past { // data older than this process counts as seen
 			if o.Tunnel == n && o.Start < seen {
 				seen = o.Start
 			}
+		}
+		var spans []outage
+		obsStart7 := max(from7, seen)
+		var down7 int64
+		record := func(o outage) {
+			if o.End > from {
+				spans = append(spans, o)
+			}
+			if o.End > from7 && o.Start <= end {
+				row.Outages7d++
+				down7 += max(0, min(end, o.End)-max(obsStart7, o.Start))
+			}
+		}
+		for _, o := range w.past {
+			if o.Tunnel == n {
+				record(o)
+			}
+		}
+		if s, ok := w.open[n]; ok {
+			record(outage{Tunnel: n, Start: s, End: end})
+			row.Ongoing = s
+		}
+		if seen > 0 && seen < end {
+			obs7 := end - obsStart7
+			down7 = min(obs7, down7)
+			row.UpPct7d = math.Round(float64(obs7-down7)/float64(obs7)*1000) / 10
 		}
 		var down, observed int64
 		for h := 0; h < 24; h++ {
