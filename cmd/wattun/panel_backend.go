@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -286,12 +287,27 @@ func setEngineTunnel(name string) { engineTunnel.Store(name) }
 
 func tunnelOfConfig(path string) string { return sysutil.TunnelOfConfig(path) }
 
+func isPublicExitIP(raw string) bool {
+	ip := net.ParseIP(raw)
+	if ip == nil {
+		return false
+	}
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	// Exclude CGNAT 100.64.0.0/10 (RFC 6598).
+	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+		return false
+	}
+	return true
+}
+
 func collectHostIPs(own4, own6 string) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(raw string) {
 		ip, ok := sysutil.NormalizeSrcIP(raw)
-		if !ok || ip == "" || seen[ip] {
+		if !ok || ip == "" || seen[ip] || !isPublicExitIP(ip) {
 			return
 		}
 		seen[ip] = true

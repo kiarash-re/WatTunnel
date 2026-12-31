@@ -84,9 +84,26 @@ export function srcPoolPicker(opts = {}) {
   return poolPicker(opts, false);
 }
 
+const isPublicIP = ip => {
+  const s = cleanIP(ip).toLowerCase();
+  if (!s) return false;
+  if (s.includes(':')) {
+    if (s === '::1' || s === '::' || s.startsWith('fe80:') || s.startsWith('fc') || s.startsWith('fd') || s.startsWith('ff')) return false;
+    return true;
+  }
+  const p = s.split('.').map(Number);
+  if (p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  if (p[0] === 10 || p[0] === 127 || p[0] === 0) return false;
+  if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return false;
+  if (p[0] === 192 && p[1] === 168) return false;
+  if (p[0] === 169 && p[1] === 254) return false;
+  if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return false;
+  return true;
+};
+
 export function exitIPs(res) {
-  const ips = Array.isArray(res?.ips) ? parseList(res.ips.map(x => x?.ip ?? x)) : [];
-  return ips.length ? ips : parseList([res?.ip, res?.ip6]);
+  const ips = Array.isArray(res?.ips) ? parseList(res.ips.map(x => x?.ip ?? x)).filter(isPublicIP) : [];
+  return ips.length ? ips : parseList([res?.ip, res?.ip6]).filter(isPublicIP);
 }
 
 export function exitIPPicker(opts = {}) {
