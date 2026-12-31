@@ -400,7 +400,7 @@ function linkCard(t){
           )
         );
       }),
-      !iran(t)?'':h('div.blk2',null,h('span.fl',null,'How they share the work'),pickOne(MODES,mode,m=>act(P(n)+'/bond-mode',{body:{mode:m},title:MODES.find(x=>x[0]===m)[1].split(':')[0]+' mode?',confirm:n+' restarts with it, so open connections drop for a few seconds.',ok:'Switch'}).then(r=>r?setTimeout(draw,4000):draw()),'How they share the work'))
+      !iran(t)?'':(()=>{const poolOnly=isPoolPaths&&legs(t)===1,choices=poolOnly?MODES.slice(0,3):MODES,curMode=poolOnly?(t.src_pool_mode||j.mode||'active-backup'):mode;return h('div.blk2',null,h('span.fl',null,'How they share the work'),pickOne(choices,curMode,m=>{const title=choices.find(x=>x[0]===m)[1].split(':')[0]+' mode?',confirm=n+' restarts with it, so open connections drop for a few seconds.';const req=poolOnly?act(P(n)+'/settings',{method:'PUT',body:{set:{'src-pool-mode':m}},title,confirm,ok:'Switch'}):act(P(n)+'/bond-mode',{body:{mode:m},title,confirm,ok:'Switch'});req.then(r=>{if(r){loadOverview();setTimeout(draw,poolOnly?2500:4000)}else draw()})},'How they share the work'))})()
     );
   };
   const draw=async()=>{
