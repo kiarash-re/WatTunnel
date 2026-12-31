@@ -147,6 +147,7 @@ var routes = []route{
 
 	// settings (account: phase 1; panel, certificate, allowlist, alerts: phase 4)
 	{"GET", "settings", tierRead, 0, (*Server).apiSettings},
+	{"PUT", "settings/mcp", tierManage, 0, (*Server).apiSettingsMCP},
 	{"PUT", "settings/alerts", tierManage, 0, (*Server).apiSettingsAlerts},
 	{"PUT", "settings/telegram", tierManage, 0, (*Server).apiSettingsTelegram},
 	{"POST", "settings/telegram/test", tierManage, 0, (*Server).apiSettingsTelegramTest},

@@ -154,7 +154,7 @@ func panelEnable(domain string) bool {
 			return false
 		}
 		cfg = &panel.Config{Port: panelPickPort(), Path: panel.RandToken(16), Title: orStr(host, "server"),
-			User: randLetters(8), PassHash: h, ACMEAuto: true}
+			User: randLetters(8), PassHash: h, ACMEAuto: true, MCPReadOnly: true}
 		_ = os.MkdirAll(P.Conf, 0o755)
 		if err := cfg.SaveAs(panelConf()); err != nil {
 			Err("Could not write " + panelConf() + ": " + err.Error())

@@ -50,10 +50,11 @@ type rpcError struct {
 }
 
 type mcpServer struct {
-	in     io.Reader
-	out    io.Writer
-	errOut io.Writer
-	outMu  sync.Mutex
+	in            io.Reader
+	out           io.Writer
+	errOut        io.Writer
+	outMu         sync.Mutex
+	forceReadOnly bool
 
 	data mcpDataSource
 	mask *mcpMasker
@@ -76,11 +77,13 @@ func runMCP(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("wattun mcp", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	unmasked := fs.Bool("unmasked", false, "disable privacy masking (expose real tunnel names, IPs, and hostnames)")
+	readOnly := fs.Bool("read-only", false, "force read-only mode (override Panel Settings -> Assistant / MCP)")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: wattun mcp [--unmasked]")
+		fmt.Fprintln(os.Stderr, "Usage: wattun mcp [--unmasked] [--read-only]")
 		fmt.Fprintln(os.Stderr, "")
-		fmt.Fprintln(os.Stderr, "Run the read-only Model Context Protocol (MCP) server over stdio (JSON-RPC 2.0).")
+		fmt.Fprintln(os.Stderr, "Run the Model Context Protocol (MCP) server over stdio (JSON-RPC 2.0).")
 		fmt.Fprintln(os.Stderr, "Privacy masking is ON by default; pass --unmasked to opt out.")
+		fmt.Fprintln(os.Stderr, "Control tools are gated by Panel Settings -> Assistant / MCP (Read-only mode); pass --read-only to lock read-only.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -100,6 +103,7 @@ func runMCP(ctx context.Context, args []string) error {
 	mgr.InitColor(false, 0)
 
 	srv := newMCPServer(os.Stdin, os.Stdout, os.Stderr, liveMCPData{}, !*unmasked)
+	srv.forceReadOnly = *readOnly
 	return srv.Serve(ctx)
 }
 
@@ -279,9 +283,9 @@ func (s *mcpServer) handleInitialize(req rpcRequest) *rpcResponse {
 		}
 	}
 
-	instructions := "Read-only WatTunnel diagnostics and telemetry. Privacy masking is enabled (tunnel names mapped to tunnel-1, tunnel-2, ...; IPs and secrets redacted)."
+	instructions := "WatTunnel fleet diagnostics, telemetry, and gated control tools (control actions are controlled live by Panel Settings -> Assistant / MCP Read-only mode). Privacy masking is enabled (tunnel names mapped to tunnel-1, tunnel-2, ...; IPs and secrets redacted)."
 	if !s.mask.enabled {
-		instructions = "Read-only WatTunnel diagnostics and telemetry (--unmasked mode: real tunnel names and IPs are visible)."
+		instructions = "WatTunnel fleet diagnostics, telemetry, and gated control tools (--unmasked mode: real tunnel names and IPs are visible; control actions are controlled live by Panel Settings -> Assistant / MCP Read-only mode)."
 	}
 
 	r := makeResultResp(req.ID, map[string]any{
@@ -322,7 +326,7 @@ func (s *mcpServer) handleToolsCall(req rpcRequest) *rpcResponse {
 	)
 	switch p.Name {
 	case "status":
-		res, err = s.toolStatus()
+		res, err = s.toolStatus(p.Arguments)
 	case "stats":
 		res, err = s.toolStats(p.Arguments)
 	case "doctor":
@@ -332,8 +336,21 @@ func (s *mcpServer) handleToolsCall(req rpcRequest) *rpcResponse {
 	case "exits":
 		res, err = s.toolExits()
 	default:
-		r := makeErrorResp(req.ID, rpcErrInvalidParams, fmt.Sprintf("unknown tool: %s", p.Name))
-		return &r
+		argsMap := map[string]any{}
+		if len(p.Arguments) > 0 && string(p.Arguments) != "null" {
+			if uerr := json.Unmarshal(p.Arguments, &argsMap); uerr != nil {
+				r := makeErrorResp(req.ID, rpcErrInvalidParams, "invalid arguments: "+uerr.Error())
+				return &r
+			}
+		}
+		if v, ok, derr := s.dispatchReadV2Tool(context.Background(), p.Name, argsMap); ok {
+			res, err = v, derr
+		} else if v, ok, derr := s.dispatchControlTool(context.Background(), p.Name, argsMap, s.forceReadOnly); ok {
+			res, err = v, derr
+		} else {
+			r := makeErrorResp(req.ID, rpcErrInvalidParams, fmt.Sprintf("unknown tool: %s", p.Name))
+			return &r
+		}
 	}
 
 	if err != nil {

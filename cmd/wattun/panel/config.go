@@ -17,21 +17,22 @@ import (
 
 // Config is panel.conf. It is NOT a .yml on purpose: the managers list every $CONF/*.yml as a tunnel.
 type Config struct {
-	IPRoles  map[string]string
-	Port     int
-	Path     string // secret path segment, no slashes
-	Title    string // page title and TOTP issuer; never the product name (no fingerprints)
-	User     string
-	PassHash string // bcrypt
-	TOTP     string // base32 secret; "" = 2FA off
-	TOTPLast int64  // last accepted time step (replay guard)
-	Recovery []string
-	CertFile string
-	KeyFile  string
-	CertKind string   // self (default) | owner | ca | acme: what the certificate is, for Settings and alerts
-	ACMEName string   // the domain or IP the ACME certificate is for (renewal)
-	ACMEAuto bool     // try an ACME certificate for the public IP while on the self-signed one (default on; off once the owner picks a tier)
-	Allow    []string // IP allowlist (CIDRs or single IPs); empty = everyone may reach the sign-in page
+	IPRoles     map[string]string
+	Port        int
+	Path        string // secret path segment, no slashes
+	Title       string // page title and TOTP issuer; never the product name (no fingerprints)
+	User        string
+	PassHash    string // bcrypt
+	TOTP        string // base32 secret; "" = 2FA off
+	TOTPLast    int64  // last accepted time step (replay guard)
+	Recovery    []string
+	CertFile    string
+	KeyFile     string
+	CertKind    string // self (default) | owner | ca | acme: what the certificate is, for Settings and alerts
+	ACMEName    string // the domain or IP the ACME certificate is for (renewal)
+	MCPReadOnly bool
+	ACMEAuto    bool     // try an ACME certificate for the public IP while on the self-signed one (default on; off once the owner picks a tier)
+	Allow       []string // IP allowlist (CIDRs or single IPs); empty = everyone may reach the sign-in page
 
 	// alerts and schedules (phase 3)
 	AlertLoss   float64 // loss % held for 5 min
@@ -56,7 +57,7 @@ func LoadConfig(file string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Config{file: file, ACMEAuto: true}
+	c := &Config{file: file, ACMEAuto: true, MCPReadOnly: true}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -95,6 +96,8 @@ func LoadConfig(file string) (*Config, error) {
 			c.CertKind = v
 		case "acme-name":
 			c.ACMEName = v
+		case "mcp-read-only":
+			c.MCPReadOnly = v != "false"
 		case "acme-auto":
 			c.ACMEAuto = v != "off"
 		case "ip-roles":
@@ -170,6 +173,9 @@ func (c *Config) SaveAs(file string) error {
 	}
 	if c.ACMEName != "" {
 		fmt.Fprintf(&b, "acme-name: %s\n", c.ACMEName)
+	}
+	if !c.MCPReadOnly {
+		b.WriteString("mcp-read-only: false\n")
 	}
 	if !c.ACMEAuto {
 		b.WriteString("acme-auto: off\n")
@@ -253,4 +259,10 @@ func splitList(v string) []string {
 		}
 	}
 	return out
+}
+
+// MCPReadOnlyFile blocks control actions when the panel configuration is unavailable.
+func MCPReadOnlyFile(confPath string) bool {
+	c, err := LoadConfig(confPath)
+	return err != nil || c.MCPReadOnly
 }

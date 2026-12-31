@@ -294,12 +294,20 @@ func TestMCPProtocolFramingAndErrors(t *testing.T) {
 	if err := json.Unmarshal(listBytes, &listRes); err != nil {
 		t.Fatal(err)
 	}
-	if len(listRes.Tools) != 5 {
-		t.Fatalf("got %d tools, want 5", len(listRes.Tools))
+	if len(listRes.Tools) != 17 {
+		t.Fatalf("got %d tools, want 17", len(listRes.Tools))
+	}
+	readOnlyTools := map[string]bool{
+		"status": true, "stats": true, "doctor": true, "logs": true, "exits": true,
+		"fleet": true, "traffic": true, "ports": true,
 	}
 	for _, td := range listRes.Tools {
-		if td.Annotations == nil || !td.Annotations.ReadOnlyHint || td.Annotations.DestructiveHint {
-			t.Errorf("tool %q must be annotated read-only and non-destructive", td.Name)
+		if td.Annotations == nil || td.Annotations.DestructiveHint {
+			t.Errorf("tool %q must be annotated non-destructive", td.Name)
+		}
+		wantRO := readOnlyTools[td.Name]
+		if td.Annotations.ReadOnlyHint != wantRO {
+			t.Errorf("tool %q ReadOnlyHint = %v, want %v", td.Name, td.Annotations.ReadOnlyHint, wantRO)
 		}
 	}
 

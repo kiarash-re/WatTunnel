@@ -25,7 +25,20 @@ function certSec(c){const d=daysTo(c),gone=d<0,soon=d<14&&c.kind!=='acme'||d<2,n
   const K=[['acme','Let’s Encrypt','Trusted by every browser, renews by itself'],['owner','Your own','Paste a certificate and its key'],['ca','Private','Install it once on your devices'],['self','Self-signed','The browser warns once']];
   return[(gone||soon||fail&&c.kind==='acme')&&h('div.certw'+(gone?'.bad':''),null,ico('warn'),h('div',null,h('b',null,gone?'Expired '+dur(-d*86400)+' ago':isFinite(d)&&soon?'Expires in '+dur(d*86400):'The last renewal failed'),h('p',null,c.kind!=='acme'?'Pick a new one below. Let’s Encrypt renews by itself.':busy2?'It could not renew because other programs hold ports 80 and 443. Free one of them for a minute (a tunnel port on 80 can be closed and added again), then renew.':fail?'The last try failed: '+fail.slice(0,220):'It renews by itself. You can also do it now.')),c.kind==='acme'&&btn('Renew now',gone?'pri':'',()=>act('settings/cert/acme',{body:{domain:(c.names||[])[0]||''}})),last&&fail&&btn('What went wrong','',()=>openJob(last.id))),
     h('div.cert',null,K.map(([k,a,b],i)=>h('button.opt',{type:'button','aria-pressed':c.kind===k,css:{'--w':i},onclick:()=>certPick(k,c)},h('b',null,a),h('span',null,b)))),kv('Issued for',nm),kv('Issued by',c.issuer||'–'),h('div.kv',null,h('span',null,gone?'Expired':'Valid until'),h('span.n'+(gone?'.badt':''),null,c.not_after?dayName(Date.parse(c.not_after)/1000,{day:'numeric',month:'long',year:'numeric'}):'–')),h('div.life',{'aria-hidden':'true'},(()=>{const total=c.kind==='acme'?(/^[\d.:]+$/.test(nm)?6:90):365,left=Math.max(0,Math.min(1,d/total));return Array.from({length:48},(_,i)=>h('i'+(i/48<left?gone?'':'.on':''),{css:{'--w':i}}))})()),h('details.mo',null,h('summary',null,'Fingerprint'),h('p.m.fp',null,'SHA-256 '+c.fingerprint)),c.has_ca&&h('a.btn.mt',{href:'api/settings/ca.crt',download:'panel-ca.crt'},ico('down'),h('span.bl',null,'Download the private authority'))]}
-function mcpSec(me){
+function mcpSec(me,mcp){
+  const readOnly=mcp?.read_only??true;
+  const describe=v=>v?'On (safe). Monitoring and diagnostics only; control actions are blocked.':'Off. Control tools (restart, mute, IP pool, ports, carrier, speedtest, update) are enabled.';
+  const subtitle=h('span',null,describe(readOnly));
+  const mode=toggle('Read-only mode',readOnly,async v=>{
+    mode.disabled=true;
+    try{
+      const r=await act('settings/mcp',{method:'PUT',body:{read_only:v}});
+      if(!r)return false;
+      subtitle.textContent=describe(r.read_only);
+      toast(r.read_only?'Read-only mode is on':'MCP controls are enabled');
+    }finally{mode.disabled=false}
+  });
+  mode.disabled=!mcp;
   const cli=(me&&me.cli)||'cli',host=(S.ov&&S.ov.host&&(S.ov.host.ip||S.ov.host.name))||location.hostname||'<server-ip>';
   let client='claude',unmasked=false;
   const pre=h('pre.log.m'),cmdEl=h('span.m'),hintEl=h('p.hint');
@@ -39,11 +52,13 @@ function mcpSec(me){
   const render=()=>{
     cmdEl.textContent=sshCmd();
     pre.textContent=snippet();
-    hintEl.textContent=client==='claude'?'Add to ~/.claude.json or .mcp.json. Tools: status, stats, doctor, logs, exits (read-only).':client==='cursor'?'Add to .cursor/mcp.json. Tools: status, stats, doctor, logs, exits (read-only).':'Add to ~/.codex/config.toml. Tools: status, stats, doctor, logs, exits (read-only).';
+    const file=client==='claude'?'~/.claude.json or .mcp.json':client==='cursor'?'.cursor/mcp.json':'~/.codex/config.toml';
+    hintEl.textContent='Add to '+file+'. Read-only tools include status, stats, doctor, logs, exits, fleet, traffic and ports. Turn off read-only mode to restart tunnels, mute alerts, manage IP pools, ports and carriers, run speed tests and install updates. Changes apply immediately.';
   };
   render();
   return[
-    h('p.mut.mb',null,'Connect an AI assistant over SSH stdio for read-only diagnostics. Tunnel names are mapped to tunnel-1, tunnel-2, … and IPs/secrets are redacted by default.'),
+    row('Read-only mode',subtitle,mode),
+    h('p.mut.mb',null,'Connect an AI assistant over SSH stdio. Tunnel names are mapped to tunnel-1, tunnel-2, … and IPs/secrets are redacted by default.'),
     row('Unmasked output','Include real tunnel names and IP addresses (--unmasked).',toggle('Unmasked output',unmasked,v=>{unmasked=v;render()})),
     row('SSH command',cmdEl,btn('Copy','',()=>copy(sshCmd()),'copy')),
     row('Client snippet','Pick your assistant to generate its MCP config.',seg([['claude','Claude Code'],['cursor','Cursor'],['codex','Codex']],client,k=>{client=k;render()},'Assistant client')),
@@ -62,7 +77,7 @@ export function settingsPage(jump){const col=h('div.scol',null,...SEC.map((x,i)=
     row('Speed units','Applies to live speeds, charts and speed tests.',seg([['bytes','MB/s (bytes)'],['bits','Mbps (bits)']],unit,setUnit,'Speed units')),
     row('Persian calendar','Dates like 2 Dey 1405.',toggle('Persian calendar',persian(),v=>{store.set('cal',v?'persian':'gregory');toast('Today is '+dayName(nowD(),{day:'numeric',month:'long',year:'numeric'}))})),
     row('Notifications','A message from the browser for every new alert, while the panel is open in a tab.',toggle('Notifications',store.get('notify')==='1',async v=>{if(v){if(!window.Notification){toastErr('This browser has no notifications.');return false}if(await Notification.requestPermission()!=='granted'){toastErr('The browser did not allow notifications. An untrusted certificate blocks them too.');return false}}store.set('notify',v?'1':'0')})),row('About',(me.product||'')+' '+S.ov.host.version+', open source',me.repo?h('a.btn',{href:me.repo,target:'_blank',rel:'noreferrer noopener'},ico('git'),h('span.bl',null,'GitHub')):null));
-  get('settings').then(j=>{if(!col.isConnected)return;if(!j)return col.querySelectorAll('.sk').forEach(e=>e.replaceWith(h('p.mut',null,'This could not be read. '),btn('Try again','mt',()=>redraw(true))));S.cert=j.cert;const save=(x)=>act('settings/panel',{method:'PUT',full:true,title:'Save the panel’s address',ok:'Save',body:{title:j.title,path:j.path,port:j.port,allow:j.allow,...x}}).then(r=>{if(!r)return;if(r.moved){const u=location.protocol+'//'+location.hostname+':'+r.port+'/'+r.path+'/';toast('The panel moved. Opening its new address');setTimeout(()=>{location.href=u},r.port_changed?5000:1200)}else{toast('Saved');redraw(true)}});
+  get('settings').then(j=>{if(!col.isConnected)return;if(!j)return col.querySelectorAll('.sk').forEach(e=>e.replaceWith(h('p.mut',null,'This could not be read. '),btn('Try again','mt',()=>redraw(true))));put('mcp',mcpSec(me,j.mcp));S.cert=j.cert;const save=(x)=>act('settings/panel',{method:'PUT',full:true,title:'Save the panel’s address',ok:'Save',body:{title:j.title,path:j.path,port:j.port,allow:j.allow,...x}}).then(r=>{if(!r)return;if(r.moved){const u=location.protocol+'//'+location.hostname+':'+r.port+'/'+r.path+'/';toast('The panel moved. Opening its new address');setTimeout(()=>{location.href=u},r.port_changed?5000:1200)}else{toast('Saved');redraw(true)}});
     const addr=async()=>{const rnd=btn('Random free port','',async()=>{const x=await get('settings/random-port');if(x&&x.port)$('#dlg_port').value=x.port},'restart');const v=await ask('Change the address',{text:'The old address stops answering. This page opens the new one by itself.',fields:[{k:'port',label:'Port, 10000 to 65535',value:j.port,mode:'numeric',hint:'Never a common port.'},{k:'path',label:'Secret path',value:j.path}],body:h('div.mb',null,rnd),ok:'Next'});if(v)save({port:+v.port,path:v.path})};
     const link=location.protocol+'//'+location.hostname+':'+j.port+'/',code=h('span.m',null,link+'••••••••');
     put('panel',row('Name','Shown before sign-in and in the authenticator app: '+j.title,btn('Change','',()=>ask('Name of the panel',{fields:[{k:'t',label:'Name',value:j.title}],ok:'Next'}).then(v=>v&&save({title:v.t})))),row('Address',code,h('span.wb',null,btn('Show','',e=>{const on=e.currentTarget.dataset.on=e.currentTarget.dataset.on?'':'1';code.textContent=link+(on?j.path+'/':'••••••••');e.currentTarget.lastChild.textContent=on?'Hide':'Show'}),btn('Change','',addr))),

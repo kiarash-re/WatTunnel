@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -411,20 +413,26 @@ func readOnlyAnn() *mcpToolAnnotation {
 }
 
 func mcpToolsList() []mcpToolDef {
-	return []mcpToolDef{
+	entryProp := map[string]any{
+		"type":        "string",
+		"description": "Optional peer entry ID or label (omit for this local/primary host).",
+	}
+	defs := []mcpToolDef{
 		{
 			Name:        "status",
-			Description: "Read-only overview of the WatTunnel host and all configured tunnels (running/stopped state, role, carrier, ports, uptime, peer summary).",
+			Description: "Read-only overview of the WatTunnel host and all configured tunnels (running/stopped state, role, carrier, ports, uptime, peer summary, IP roles, src-pool, active local IP).",
 			InputSchema: map[string]any{
-				"type":                 "object",
-				"properties":           map[string]any{},
+				"type": "object",
+				"properties": map[string]any{
+					"entry": entryProp,
+				},
 				"additionalProperties": false,
 			},
 			Annotations: readOnlyAnn(),
 		},
 		{
 			Name:        "stats",
-			Description: "Read-only live tunnel telemetry: throughput rate, RTT/min RTT, packet loss, retransmits, streams, connections, and bonded carrier path breakdown.",
+			Description: "Read-only live tunnel telemetry: throughput rate, RTT/min RTT, packet loss, retransmits, streams, connections, active local IP, and bonded carrier path breakdown with per-leg src_ip.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -432,6 +440,7 @@ func mcpToolsList() []mcpToolDef {
 						"type":        "string",
 						"description": "Optional tunnel name (or masked alias like tunnel-1). Omit to fetch stats for all active tunnels.",
 					},
+					"entry": entryProp,
 				},
 				"additionalProperties": false,
 			},
@@ -453,6 +462,7 @@ func mcpToolsList() []mcpToolDef {
 						"minimum":     1,
 						"maximum":     90,
 					},
+					"entry": entryProp,
 				},
 				"additionalProperties": false,
 			},
@@ -474,6 +484,7 @@ func mcpToolsList() []mcpToolDef {
 						"minimum":     1,
 						"maximum":     200,
 					},
+					"entry": entryProp,
 				},
 				"additionalProperties": false,
 			},
@@ -490,6 +501,9 @@ func mcpToolsList() []mcpToolDef {
 			Annotations: readOnlyAnn(),
 		},
 	}
+	defs = append(defs, mcpReadV2ToolDefs()...)
+	defs = append(defs, mcpControlToolDefs()...)
+	return defs
 }
 
 // seedTunnels ensures deterministic tunnel-1..N ordering and registers local/peer hostnames
@@ -514,7 +528,18 @@ func (s *mcpServer) seedTunnels() []panel.Tunnel {
 	return tunnels
 }
 
-func (s *mcpServer) toolStatus() (any, error) {
+func (s *mcpServer) toolStatus(rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Entry string `json:"entry"`
+	}
+	if len(rawArgs) > 0 && string(rawArgs) != "null" {
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	if e := strings.TrimSpace(args.Entry); e != "" {
+		return s.forwardReadToEntry(context.Background(), e, "overview")
+	}
 	tunnels := s.seedTunnels()
 	h := s.data.Host()
 
@@ -565,7 +590,7 @@ func (s *mcpServer) toolStatus() (any, error) {
 		list = []tunnelOut{}
 	}
 
-	return map[string]any{
+	base := map[string]any{
 		"masked": s.mask.enabled,
 		"host": map[string]any{
 			"name":           s.mask.MaskHost(h.Name),
@@ -594,17 +619,25 @@ func (s *mcpServer) toolStatus() (any, error) {
 			"paired":  pairedCount,
 		},
 		"tunnels": list,
-	}, nil
+	}
+	return s.enrichStatusPayload(base, tunnels), nil
 }
 
 func (s *mcpServer) toolStats(rawArgs json.RawMessage) (any, error) {
 	var args struct {
 		Tunnel string `json:"tunnel"`
+		Entry  string `json:"entry"`
 	}
 	if len(rawArgs) > 0 && string(rawArgs) != "null" {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return nil, fmt.Errorf("invalid arguments: %w", err)
 		}
+	}
+	if e := strings.TrimSpace(args.Entry); e != "" {
+		if args.Tunnel != "" {
+			return s.forwardReadToEntry(context.Background(), e, "tunnels/"+url.PathEscape(args.Tunnel)+"/paths")
+		}
+		return s.forwardReadToEntry(context.Background(), e, "overview")
 	}
 
 	tunnels := s.seedTunnels()
@@ -660,12 +693,13 @@ func (s *mcpServer) toolStats(rawArgs json.RawMessage) (any, error) {
 		LastRxAgeMs   float64        `json:"last_rx_age_ms"`
 		FecState      string         `json:"fec_state,omitempty"`
 		FilterProfile string         `json:"filter_profile,omitempty"`
-		KernFwd       string         `json:"kernel_forward,omitempty"`
-		KernFwdWhy    string         `json:"kernel_forward_why,omitempty"`
-		BondMode      string         `json:"bond_mode,omitempty"`
-		BondPaths     []mgr.PathInfo `json:"bond_paths,omitempty"`
-		Carriers      []carrierOut   `json:"carriers,omitempty"`
-		Error         string         `json:"error,omitempty"`
+		KernFwd       string           `json:"kernel_forward,omitempty"`
+		KernFwdWhy    string           `json:"kernel_forward_why,omitempty"`
+		ActiveLocalIP string           `json:"active_local_ip,omitempty"`
+		BondMode      string           `json:"bond_mode,omitempty"`
+		BondPaths     []map[string]any `json:"bond_paths,omitempty"`
+		Carriers      []carrierOut     `json:"carriers,omitempty"`
+		Error         string           `json:"error,omitempty"`
 	}
 
 	out := make([]statsOut, 0, len(selected))
@@ -723,7 +757,12 @@ func (s *mcpServer) toolStats(rawArgs json.RawMessage) (any, error) {
 		if strings.Contains(t.Carrier, "+") {
 			mode, paths := s.data.BondPaths(t.Name)
 			item.BondMode = mode
-			item.BondPaths = paths
+			activeIP, enriched := s.enrichPathStats(t.Name, paths)
+			item.ActiveLocalIP = activeIP
+			item.BondPaths = enriched
+		} else {
+			activeIP, _ := s.enrichPathStats(t.Name, nil)
+			item.ActiveLocalIP = activeIP
 		}
 		out = append(out, item)
 	}
@@ -738,11 +777,15 @@ func (s *mcpServer) toolDoctor(rawArgs json.RawMessage) (any, error) {
 	var args struct {
 		Tunnel     string `json:"tunnel"`
 		OutageDays int    `json:"outage_days"`
+		Entry      string `json:"entry"`
 	}
 	if len(rawArgs) > 0 && string(rawArgs) != "null" {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return nil, fmt.Errorf("invalid arguments: %w", err)
 		}
+	}
+	if e := strings.TrimSpace(args.Entry); e != "" {
+		return s.forwardReadToEntry(context.Background(), e, "overview")
 	}
 	days := args.OutageDays
 	if days <= 0 {
@@ -844,6 +887,7 @@ func (s *mcpServer) toolLogs(rawArgs json.RawMessage) (any, error) {
 	var args struct {
 		Tunnel string `json:"tunnel"`
 		Lines  int    `json:"lines"`
+		Entry  string `json:"entry"`
 	}
 	if len(rawArgs) > 0 && string(rawArgs) != "null" {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
@@ -856,6 +900,12 @@ func (s *mcpServer) toolLogs(rawArgs json.RawMessage) (any, error) {
 	}
 	if lines > mcpMaxLogLines {
 		lines = mcpMaxLogLines
+	}
+	if e := strings.TrimSpace(args.Entry); e != "" {
+		if args.Tunnel != "" {
+			return s.forwardReadToEntry(context.Background(), e, fmt.Sprintf("tunnels/%s/logs?n=%d", url.PathEscape(args.Tunnel), lines))
+		}
+		return s.forwardReadToEntry(context.Background(), e, fmt.Sprintf("logs?n=%d", lines))
 	}
 
 	tunnels := s.seedTunnels()

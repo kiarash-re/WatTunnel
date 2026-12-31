@@ -26,6 +26,7 @@ func (s *Server) apiSettings(c *call) {
 	c.ok(map[string]any{
 		"title": cfg.Title, "path": cfg.Path, "port": cfg.Port, "allow": nonNil(allow), "your_ip": c.ip,
 		"cert": certInfo(&cfg),
+		"mcp":  map[string]any{"read_only": s.mcpReadOnly()},
 		"alerts": map[string]any{"loss": cfg.AlertLoss, "disk": cfg.AlertDisk, "ram": cfg.AlertRAM,
 			"speed_every": cfg.SpeedEvery, "backup_every": cfg.BackupEvery, "keep": cfg.BackupKeep},
 		"telegram": s.telegramSettingsView(tgSnap),
@@ -220,4 +221,38 @@ func (s *Server) startACME(user, domain string) (string, error) {
 		}
 		return err
 	})
+}
+
+func (s *Server) mcpReadOnly() bool {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	return s.cfg.MCPReadOnly
+}
+
+func (s *Server) apiSettingsMCP(c *call) {
+	var in struct {
+		ReadOnly *bool `json:"read_only"`
+	}
+	if c.json(&in) != nil || in.ReadOnly == nil {
+		c.fail(http.StatusBadRequest, "read_only must be a boolean")
+		return
+	}
+	s.cfgMu.Lock()
+	old := s.cfg.MCPReadOnly
+	s.cfg.MCPReadOnly = *in.ReadOnly
+	err := s.cfg.Save()
+	if err != nil {
+		s.cfg.MCPReadOnly = old
+	}
+	s.cfgMu.Unlock()
+	mode := "control"
+	if *in.ReadOnly {
+		mode = "read-only"
+	}
+	s.audit(c, "mcp-mode", mode, errText(err))
+	if err != nil {
+		c.fail(http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.ok(map[string]any{"ok": true, "read_only": *in.ReadOnly})
 }
