@@ -2,9 +2,14 @@ package mgr
 
 import (
 	"fmt"
-	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
+	"log"
+	"maps"
+	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/panel"
 )
 
 func ValidateBindList(s string) (string, bool)      { return panel.NormalizeBind(s) }
@@ -20,17 +25,24 @@ func tunnelIPs(name string) panel.TunnelIPConfig {
 }
 
 func ApplyTunnelIPConfig(name, bind string, srcPool []string, srcPoolMode, peerV4, peerV6 string) error {
+	return applyTunnelIPConfig(name, panel.TunnelIPConfig{Bind: bind, SrcPool: srcPool, SrcPoolMode: srcPoolMode, PeerV4: peerV4, PeerV6: peerV6})
+}
+
+func applyTunnelIPConfig(name string, v panel.TunnelIPConfig) error {
 	if name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsAny(name, `/\`) {
 		return fmt.Errorf("invalid tunnel name")
 	}
-	v := panel.TunnelIPConfig{Bind: bind, SrcPool: srcPool, SrcPoolMode: srcPoolMode, PeerV4: peerV4, PeerV6: peerV6}
 	if err := v.Normalize(); err != nil {
 		return err
 	}
 	if !fileExists(filepath.Join(P.Conf, name+".yml")) {
 		return fmt.Errorf("no such tunnel %s", name)
 	}
-	for _, item := range [][2]string{{"bind", v.Bind}, {"src-pool", strings.Join(v.SrcPool, ",")}, {"src-pool-mode", v.SrcPoolMode}, {"peer-v4", v.PeerV4}, {"peer-v6", v.PeerV6}} {
+	items := [][2]string{{"bind", v.Bind}, {"src-pool", strings.Join(v.SrcPool, ",")}, {"src-pool-mode", v.SrcPoolMode}, {"peer-v4", v.PeerV4}, {"peer-v6", v.PeerV6}}
+	if v.ReverseSrcIP != nil {
+		items = append(items, [2]string{"src-ip", *v.ReverseSrcIP})
+	}
+	for _, item := range items {
 		k, val := item[0], item[1]
 		if Cfg(name, k) == val {
 			continue
@@ -45,14 +57,138 @@ func ApplyTunnelIPConfig(name, bind string, srcPool []string, srcPoolMode, peerV
 			return err
 		}
 	}
+	// Use the pairing while it is still up, before RestartFamily. A remote
+	// outage must not make apiNew delete a successfully created tunnel.
+	if note, err := SyncReverseSrcPool(name); err != nil {
+		log.Printf("%s: IP settings saved locally, but reverse peers could not be synced to the exit server: %v", name, err)
+	} else if note != "" {
+		log.Printf("%s: %s", name, note)
+	}
 	return nil
 }
 
 func init() {
 	panel.RegisterTunnelIPConfig(tunnelIPs, func(name string, v panel.TunnelIPConfig) error {
-		if err := ApplyTunnelIPConfig(name, v.Bind, v.SrcPool, v.SrcPoolMode, v.PeerV4, v.PeerV6); err != nil {
+		if err := applyTunnelIPConfig(name, v); err != nil {
 			return err
 		}
 		return RestartFamily(name)
 	})
+}
+
+var (
+	ipRolesKharejCall = KharejCall
+	ipRolesOwnIP      = OwnPublicIP
+	ipRolesTwin       = func(name string, names []string) string {
+		// KharejTwin guesses the local name when there is no pairing.
+		if !IsPaired(name) {
+			return ""
+		}
+		return KharejTwin(name, names)
+	}
+)
+
+func reverseSources(name string) ([]string, string, error) {
+	raw := Cfg(name, "src-pool")
+	if raw == "" {
+		return nil, "", nil
+	}
+	pool, ok := ValidateSrcPool(strings.Split(raw, ","))
+	if !ok {
+		return nil, "", fmt.Errorf("invalid source pool for %s", name)
+	}
+	if len(pool) < 2 {
+		return pool, "", nil
+	}
+	mode := orStr(Cfg(name, "src-pool-mode"), "active-backup")
+	if !ValidateSrcPoolMode(mode) {
+		return nil, "", fmt.Errorf("invalid source pool mode for %s", name)
+	}
+	return pool, mode, nil
+}
+
+func reversePeerList(ips []string, port string) string {
+	peers := make([]string, len(ips))
+	for i, ip := range ips {
+		peers[i] = JoinHP(ip, port)
+	}
+	return strings.Join(peers, ",")
+}
+
+// editReversePeers retries only a rejected peer-mode. Transport errors may
+// mean the edit already ran, and unrelated refusals must reach the caller.
+func editReversePeers(name, twin string, set map[string]string, dropMode bool) (legacy bool, err error) {
+	params := map[string]any{"name": twin, "set": set}
+	if dropMode {
+		params["drop"] = []string{"peer-mode"}
+	}
+	reply, refused, err := ipRolesKharejCall(name, "tunnel.edit", params)
+	if err == nil && refused != "" && (dropMode || set["peer-mode"] != "") &&
+		(reply["key"] == "peer-mode" || strings.Contains(strings.ToLower(refused), "peer-mode")) {
+		legacy = true
+		peers := maps.Clone(set)
+		delete(peers, "peer-mode")
+		_, refused, err = ipRolesKharejCall(name, "tunnel.edit", map[string]any{"name": twin, "set": peers})
+	}
+	if err != nil {
+		return false, err
+	}
+	if refused != "" {
+		return false, fmt.Errorf("%s", refused)
+	}
+	return legacy, nil
+}
+
+const legacyPeerNote = "The exit server accepted the reverse peers without peer-mode."
+
+// SyncReverseSrcPool updates all dial targets in one edit so the exit
+// restarts at most once, even when several reverse legs share a pool.
+func SyncReverseSrcPool(name string) (string, error) {
+	targets := map[string]string{}
+	if IsReverse(name) {
+		targets["peer"] = "listen"
+	}
+	for leg := range strings.SplitSeq(Cfg(name, "carrier"), "+") {
+		if strings.HasSuffix(leg, "-rev") {
+			targets["peer-"+leg] = "listen-" + leg
+		}
+	}
+	if len(targets) == 0 {
+		return "", nil
+	}
+	twin := ipRolesTwin(name, nil)
+	if twin == "" {
+		return "", nil
+	}
+	ips, mode, err := reverseSources(name)
+	if err != nil {
+		return "", err
+	}
+	if len(ips) == 0 {
+		ip := Cfg(name, "src-ip")
+		if ip == "" {
+			ip = ipRolesOwnIP()
+		}
+		if net.ParseIP(ip) == nil {
+			return "", fmt.Errorf("no valid entry IP for %s", name)
+		}
+		ips = []string{ip}
+	}
+	set := map[string]string{}
+	for key, listen := range targets {
+		_, port, err := net.SplitHostPort(Cfg(name, listen))
+		n, parseErr := strconv.ParseUint(port, 10, 16)
+		if err != nil || parseErr != nil || n == 0 {
+			return "", fmt.Errorf("invalid %s port for %s", listen, name)
+		}
+		set[key] = reversePeerList(ips, port)
+	}
+	if mode != "" {
+		set["peer-mode"] = mode
+	}
+	legacy, err := editReversePeers(name, twin, set, mode == "")
+	if legacy {
+		return legacyPeerNote, nil
+	}
+	return "", err
 }

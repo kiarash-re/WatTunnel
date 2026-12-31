@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -179,6 +180,155 @@ func TestPeerSet(t *testing.T) {
 	}
 	if e := ps.edges(); !e[0].Up || e[1].Up {
 		t.Fatalf("edges %+v", e)
+	}
+}
+
+func TestPeerSetBalanced(t *testing.T) {
+	for _, mode := range []string{"", "balanced"} {
+		ps := newPeerSet([]string{"a", "b", "c"})
+		now := time.Unix(100, 0)
+		ps.now = func() time.Time { return now }
+		ps.SetMode(mode)
+		if got := ps.order(5); !slices.Equal(got, []int{2, 0, 1}) || ps.primaryReady(2) {
+			t.Fatalf("mode %q: initial order %v", mode, got)
+		}
+		ps.mark(2, false)
+		ps.mark(0, false)
+		now = now.Add(peerAvoid - 1)
+		if got := ps.order(5); !slices.Equal(got, []int{1, 2, 0}) {
+			t.Fatalf("mode %q: avoidance order %v", mode, got)
+		}
+		now = now.Add(1)
+		if got := ps.order(5); !slices.Equal(got, []int{2, 0, 1}) {
+			t.Fatalf("mode %q: expiry order %v", mode, got)
+		}
+	}
+}
+
+func TestPeerModeAfterInitialDial(t *testing.T) {
+	ps := newPeerSet([]string{"primary", "backup"})
+	now := time.Unix(100, 0)
+	ps.now = func() time.Time { return now }
+	ps.mark(0, false)
+	now = now.Add(time.Second)
+	ps.SetMode("active-backup")
+	if ps.primaryReady(1) || ps.until[0].Sub(now) != 9*time.Second {
+		t.Fatal("initial dial failure lost or restarted when setting mode")
+	}
+	ps.mark(0, false)
+	ps.SetMode("adaptive")
+	if ps.until[0].Sub(now) != 20*time.Second {
+		t.Fatal("changing ordered modes reset backoff")
+	}
+}
+
+func TestPeerSetOrdered(t *testing.T) {
+	for _, mode := range []string{"active-backup", "adaptive"} {
+		t.Run(mode, func(t *testing.T) {
+			ps := newPeerSet([]string{"a", "b", "c"})
+			now := time.Unix(100, 0)
+			ps.now = func() time.Time { return now }
+			ps.SetMode(mode)
+			check := func(want ...int) {
+				t.Helper()
+				for slot := 0; slot < 6; slot++ {
+					if got := ps.order(slot); !slices.Equal(got, want) {
+						t.Fatalf("slot %d: order %v, want %v", slot, got, want)
+					}
+				}
+			}
+			check(0, 1, 2)
+			if ps.primaryReady(0) || !ps.primaryReady(1) {
+				t.Fatal("wrong initial primary readiness")
+			}
+			for n, seconds := range []int{10, 20, 40, 80, 160, 300, 300} {
+				ps.mark(0, false)
+				check(1, 2, 0)
+				if ps.failCount[0] != n+1 || ps.until[0].Sub(now) != time.Duration(seconds)*time.Second || ps.up[0] != -1 {
+					t.Fatalf("failure %d: delay %v", n+1, ps.until[0].Sub(now))
+				}
+				now = ps.until[0].Add(-1)
+				if ps.primaryReady(2) {
+					t.Fatal("primary ready early")
+				}
+				now = now.Add(1)
+				if !ps.primaryReady(2) {
+					t.Fatal("primary still quarantined at expiry")
+				}
+				check(0, 1, 2)
+			}
+			ps.mark(0, false)
+			ps.mark(1, false)
+			check(2, 1, 0)
+			ps.mark(2, false)
+			check(1, 2, 0)
+			ps.mark(0, true)
+			check(0, 1, 2)
+			if !ps.until[0].IsZero() || ps.failCount[0] != 0 || ps.up[0] != 1 {
+				t.Fatal("successful dial did not clear the quarantine")
+			}
+		})
+	}
+}
+
+func TestPeerPoolPrimaryRecovery(t *testing.T) {
+	start := make(chan struct{})
+	var reachable atomic.Bool
+	var clock atomic.Int64
+	c, err := newSlotClient(nil, []string{"primary", "backup"}, 2, func(ctx context.Context, addr string) (net.Conn, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-start:
+		}
+		if addr == "primary" && !reachable.Load() {
+			return nil, net.ErrClosed
+		}
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			io.Copy(io.Discard, server)
+		}()
+		return client, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetPeerMode("active-backup")
+	c.ps.mu.Lock()
+	c.ps.now = func() time.Time { return time.Unix(clock.Load(), 0) }
+	c.ps.mu.Unlock()
+	close(start)
+	wait := func(ready func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for !ready() {
+			if time.Now().After(deadline) {
+				t.Fatalf("recovery timeout: %d connections, edges %+v", c.Conns(), c.Edges())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	wait(func() bool { return c.Conns() == 2 })
+	first, second := c.slots[0].Load(), c.slots[1].Load()
+	if first.peerIdx != 1 || second.peerIdx != 1 {
+		t.Fatal("did not fail over to backup")
+	}
+	clock.Store(600)
+	wait(func() bool { return !c.ps.primaryReady(1) })
+	if c.slots[0].Load() != first || c.slots[1].Load() != second {
+		t.Fatal("failed probe disrupted the backups")
+	}
+	reachable.Store(true)
+	clock.Store(1200)
+	wait(func() bool { return c.slots[0].Load() != first })
+	if c.slots[0].Load().peerIdx != 0 || c.slots[1].Load() != second {
+		t.Fatal("expected only the first slot to return to primary")
+	}
+	wait(func() bool { return c.slots[1].Load() != second })
+	if c.slots[1].Load().peerIdx != 0 || !c.Edges()[0].Up {
+		t.Fatal("second slot did not return to primary")
 	}
 }
 

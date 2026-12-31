@@ -50,6 +50,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/JohnWatsoon/WatTunnel/cmd/wattun/mgr"
 	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
@@ -842,6 +843,36 @@ func (o *fileScepterOps) checkCreateParams(params map[string]string) (int, map[s
 	return wat.CodeOK, nil
 }
 
+// A list must be unambiguous. SplitPeers skips empty items, which would
+// silently change the priority order sent by a manager.
+func validScepterPeers(key, value string) bool {
+	if strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return false
+	}
+	// Some single-peer carriers accept bare IPs or a spray port range.
+	// These forms never belong in a comma-separated host:port list.
+	carrier := strings.TrimPrefix(key, "peer-")
+	bare := key == "peer" || key == "peer-v4" || key == "peer-v6" ||
+		rawIPCarrier[carrier] || kernTunCarrier[carrier] || hopCarrier[carrier] || shapedUDPCarrier[carrier]
+	if bare && net.ParseIP(value) != nil {
+		return true
+	}
+	for item := range strings.SplitSeq(value, ",") {
+		host, port, err := net.SplitHostPort(strings.TrimSpace(item))
+		if err != nil || host == "" || strings.IndexFunc(host, unicode.IsSpace) >= 0 {
+			return false
+		}
+		if strings.Contains(port, "-") && (key == "peer" || key == "peer-spray") && !strings.Contains(value, ",") {
+			_, _, err := wat.ParseSprayPorts(port)
+			return err == nil
+		}
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // checkEditParams: the edit patch may switch the carrier (phase C adds the link-verified change around it)
 // but fights none of the other owned keys; limits go through limits.set. Same one-line value rule as
 // checkCreateParams (round-2 F1, 2026-11-22): scepterPatchYML writes the value raw.
@@ -857,6 +888,16 @@ func (o *fileScepterOps) checkEditParams(patch wat.ScepterPatch) (int, map[strin
 		}
 		if strings.ContainsAny(patch.Set[k], "\n\r") {
 			return wat.CodeBadRequest, map[string]any{"key": k, "why": "a param value must be one line"}
+		}
+		switch {
+		case k == "peer-mode":
+			if !mgr.ValidateSrcPoolMode(patch.Set[k]) {
+				return wat.CodeBadRequest, map[string]any{"key": k, "why": "invalid peer mode"}
+			}
+		case k == "peer" || strings.HasPrefix(k, "peer-"):
+			if !validScepterPeers(k, patch.Set[k]) {
+				return wat.CodeBadRequest, map[string]any{"key": k, "why": "invalid peer address list"}
+			}
 		}
 		if o.known != nil && !o.known(k) {
 			return wat.CodeBadRequest, map[string]any{"key": k, "why": "unknown config key"}

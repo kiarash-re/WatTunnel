@@ -11,7 +11,14 @@ const parseList = v => {
   if (typeof v === 'string') return [...new Set(v.split(/[\s,]+/).map(cleanIP).filter(Boolean))];
   return [];
 };
-const outcome = r => r.ok ? 'OK · ' + r.rtt_ms + ' ms' : 'failed';
+const fmtRtt = v => {
+  if (v == null || v === '') return '';
+  const x = Number(v);
+  if (!Number.isFinite(x) || x <= 0) return '';
+  const r = Math.round(x * 10) / 10;
+  return (r >= 1000 ? Math.round(r) : r.toFixed(1)) + ' ms';
+};
+const outcome = r => r.ok ? 'OK' + (fmtRtt(r.rtt_ms) ? ' · ' + fmtRtt(r.rtt_ms) : '') : 'failed';
 
 // Normalize S.ov.ip_roles which may be { user: [...], tunnel: [...] } or { "1.2.3.4": "tunnel"|"user"|"both" }.
 function roleOf(ip, roles) {
@@ -85,12 +92,15 @@ export function srcPoolPicker(opts = {}) {
   const initMode = String(opts.src_pool_mode || '').toLowerCase();
   const initSrc = cleanIP(opts.src_ip || '');
 
+  const isReverse = !!opts.isReverse;
+  const hasReverseLeg = !!(opts.hasReverseLeg || opts.isReverse);
+
   let strategy = 'single';
   let lbMode = 'adaptive';
   let singleIP = initSrc;
   let pool = [];
-  let peerV4 = cleanIP(opts.peer_v4 || '');
-  let peerV6 = cleanIP(opts.peer_v6 || '');
+  let peerV4 = isReverse ? '' : cleanIP(opts.peer_v4 || '');
+  let peerV6 = isReverse ? '' : cleanIP(opts.peer_v6 || '');
   let checked = new Map();
 
   if (initPool.length >= 2 || initMode === 'active-backup' || initMode === 'adaptive' || initMode === 'balanced') {
@@ -110,7 +120,7 @@ export function srcPoolPicker(opts = {}) {
   const root = h('div.wt-sp.ip-source');
   const body = h('div');
   const warnBox = h('div', {hidden: true, css: {display: 'grid', gap: '6px'}});
-  const peerBox = h('div');
+  const peerBox = h('div', {hidden: true});
   const results = h('div.wt-sp-res', {hidden: true, role: 'status'});
 
   const metaOf = ip => ips.find(x => x.ip === ip) || {ip, iface: '', family: isV6(ip) ? 'ipv6' : 'ipv4'};
@@ -128,7 +138,6 @@ export function srcPoolPicker(opts = {}) {
     const mode = strategy === 'failover' ? 'active-backup' : lbMode;
     const has4 = pool.some(ip => !isV6(ip));
     const has6 = pool.some(ip => isV6(ip));
-    const mixed = has4 && has6;
     if (pool.length === 1) {
       return {
         src_ip: pool[0],
@@ -142,8 +151,8 @@ export function srcPoolPicker(opts = {}) {
       src_ip: '',
       src_pool: pool.length >= 2 ? [...pool] : [],
       src_pool_mode: pool.length >= 2 ? mode : '',
-      peer_v4: has4 ? peerV4 : '',
-      peer_v6: has6 ? peerV6 : ''
+      peer_v4: !isReverse && has4 ? peerV4 : '',
+      peer_v6: !isReverse && has6 ? peerV6 : ''
     };
   }
 
@@ -239,13 +248,15 @@ export function srcPoolPicker(opts = {}) {
   }
 
   function renderPeers() {
-    if (strategy === 'single') {
+    if (isReverse || strategy === 'single') {
+      peerBox.hidden = true;
       peerBox.replaceChildren();
       return;
     }
     const has4 = pool.some(ip => !isV6(ip));
     const has6 = pool.some(ip => isV6(ip));
     if (!has6 && !peerV4) {
+      peerBox.hidden = true;
       peerBox.replaceChildren();
       return;
     }
@@ -270,6 +281,12 @@ export function srcPoolPicker(opts = {}) {
       });
       fields.push(h('label', null, 'Exit IPv6 target', i6));
     }
+    if (!fields.length) {
+      peerBox.hidden = true;
+      peerBox.replaceChildren();
+      return;
+    }
+    peerBox.hidden = false;
     peerBox.replaceChildren(h('div.wt-sp-peers', null, ...fields));
   }
 
@@ -402,7 +419,7 @@ export function srcPoolPicker(opts = {}) {
           h('span.wt-sp-ip', null, x.ip),
           h('span.wt-sp-tag.' + (x.family === 'ipv6' ? 'v6' : 'v4'), null, x.family === 'ipv6' ? 'v6' : 'v4'),
           roleTag(role, 'outbound'),
-          r && h('span.wt-sp-meta.n', {css: {color: r.ok ? 'var(--greenT)' : 'var(--redT)'}}, r.ok ? r.rtt_ms + ' ms' : 'fail')
+          r && h('span.wt-sp-meta.n', {css: {color: r.ok ? 'var(--greenT)' : 'var(--redT)'}}, r.ok ? (fmtRtt(r.rtt_ms) || 'OK') : 'fail')
         );
       }),
       h('button.wt-sp-chip.add', {type: 'button', onclick: () => askCustomIP(true)}, '+ Custom IP')
@@ -496,7 +513,10 @@ export function srcPoolPicker(opts = {}) {
 
     renderPeers();
     renderWarn();
-    root.replaceChildren(head, bar, body, peerBox, warnBox, results);
+    const revNote = (isReverse || hasReverseLeg)
+      ? h('p.wt-sp-note', null, 'For reverse legs, this ordered IP list is automatically synced to the exit server.')
+      : null;
+    root.replaceChildren(head, bar, body, ...(revNote ? [revNote] : []), peerBox, warnBox, results);
   }
 
   render();

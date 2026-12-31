@@ -540,7 +540,8 @@ func (s *Server) apiTunnelSettings(c *call) {
 func (s *Server) apiTunnelSettingsSet(c *call) {
 	var in struct{ Set map[string]string }
 	var fields map[string]json.RawMessage
-	if _, ok := s.tunnel(c.arg[0]); !ok || c.json(&in) != nil || c.json(&fields) != nil || len(in.Set) > 32 {
+	tunnel, ok := s.tunnel(c.arg[0])
+	if !ok || c.json(&in) != nil || c.json(&fields) != nil || len(in.Set) > 32 {
 		c.fail(400, "bad settings")
 		return
 	}
@@ -592,7 +593,15 @@ func (s *Server) apiTunnelSettingsSet(c *call) {
 			c.fail(http.StatusBadRequest, "Source IP: enter a valid IPv4 or IPv6 address (or leave on Auto).")
 			return
 		}
-		in.Set["src-ip"] = norm
+		if tunnel.Role == "Iran" && (tunnel.Reverse || strings.Contains(tunnel.Carrier, "-rev")) {
+			// Save the single address and any pool removal together, before
+			// restarting the pairing channel or updating the exit.
+			v.ReverseSrcIP = &norm
+			delete(in.Set, "src-ip")
+			changed = true
+		} else {
+			in.Set["src-ip"] = norm
+		}
 	}
 	keys := make([]string, 0, len(in.Set))
 	for k, v := range in.Set {

@@ -156,7 +156,8 @@ type poolConn struct {
 
 	rot atomic.Pointer[rotateBudget] // churn budget (client SetRotate); nil on the server side
 
-	ip string // remote IP of the accepted connection (reverse-pool trust)
+	ip      string // remote IP of the accepted connection (reverse-pool trust)
+	peerIdx int    // dialed peer, immutable once published in slots
 
 	txm, rxm *chacha20.Cipher // hello v2 (tcp_mimic.go): length masks of what this end writes and reads; nil = plain lengths
 }
@@ -1117,6 +1118,7 @@ type TCPPoolClient struct {
 	rr         atomic.Uint32
 	once       sync.Once
 
+	probing    atomic.Bool                // one primary recovery dial per pool at a time
 	keepSlow   atomic.Bool                // never close a connection for delivering below its share (SetKeepSlow)
 	maxBackoff atomic.Int64               // cap of the redial backoff in ns (0: poolBackoffMax)
 	rotate     atomic.Int64               // churn: recycle a healthy connection after this many ns (0: off, SetRotate)
@@ -1231,19 +1233,34 @@ func NewTCPPoolClientOptions(peer string, conns int, opt TCPClientOptions) (*TCP
 	}, opt.DialHook)
 }
 
-// newSlotClient is a pool client whose slots spread over addrs; dial opens one connection to one address. A slot
-// tries its home address first, then the others at once, and the pool's redial backoff only applies when all failed.
+// A multi-peer dial carries its selection through the existing slot dial hook
+// and Clone wrappers without wrapping the connection (plain TCP uses writev).
+type peerDialKey struct{}
+type peerDial struct {
+	idx         int
+	primaryOnly bool
+}
+
+// newSlotClient tries each peer in order, backing off only after all fail.
 func newSlotClient(cc *TCPCC, addrs []string, conns int, dial func(ctx context.Context, addr string) (net.Conn, error), hook ...func(ctx context.Context, slot int, inner func(context.Context, int) (net.Conn, error)) (net.Conn, error)) (*TCPPoolClient, error) {
 	ps := newPeerSet(addrs)
 	c, err := newSlotPoolClientInit(func(ctx context.Context, slot int) (net.Conn, error) {
 		var last error
-		for _, i := range ps.order(slot) {
+		attempt, _ := ctx.Value(peerDialKey{}).(*peerDial)
+		order := []int{0}
+		if attempt == nil || !attempt.primaryOnly {
+			order = ps.order(slot)
+		}
+		for _, i := range order {
 			if ctx.Err() != nil {
 				break
 			}
 			conn, err := dial(ctx, addrs[i])
 			ps.mark(i, err == nil)
 			if err == nil {
+				if attempt != nil {
+					attempt.idx = i
+				}
 				return conn, nil
 			}
 			last = err
@@ -1268,6 +1285,13 @@ func (c *TCPPoolClient) TLSInfo() (fp, mode string, ech bool, ok bool) {
 	}
 	fp, mode, ech = c.tlsFn()
 	return fp, mode, ech, true
+}
+
+// SetPeerMode selects balanced dialing or ordered failover for this pool and its clones.
+func (c *TCPPoolClient) SetPeerMode(mode string) {
+	if c.ps != nil {
+		c.ps.SetMode(mode)
+	}
 }
 
 // Edges reports the health of each peer address (nil for a client built without addresses).
@@ -1329,6 +1353,9 @@ func (c *TCPPoolClient) healthLoop() {
 				}
 			}
 			sweepBlackholes(conns)
+			if c.recoverPrimary(conns) {
+				continue
+			}
 			// churn (2.8.0): recycle the connections that hit their budget. At most one per tick, oldest first,
 			// so a recycle never lands in the same tick as a slow-connection kill (two closures in one tick halve
 			// the judged traffic at once and read as one coordinated event) and the per-connection share the
@@ -1437,6 +1464,94 @@ func (c *TCPPoolClient) push(p []byte, slab *rxSlab) bool {
 	}
 }
 
+// recoverPrimary starts at most one replacement per health tick. Keep serving
+// the backup throughout the dial and pool hello, including for a one-slot pool.
+func (c *TCPPoolClient) recoverPrimary(conns []*poolConn) bool {
+	if c.ps == nil || len(c.ps.addrs) < 2 || c.probing.Load() {
+		return false
+	}
+	for i, old := range conns {
+		if old == nil || old.peerIdx == 0 {
+			continue
+		}
+		if !c.ps.primaryReady(old.peerIdx) || !c.probing.CompareAndSwap(false, true) {
+			return false
+		}
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			defer c.probing.Store(false)
+			next, err := c.openSlot(i, true)
+			if err != nil {
+				return
+			}
+			if !c.ps.primaryReady(old.peerIdx) || !c.slots[i].CompareAndSwap(old, next) {
+				next.fail()
+				return
+			}
+			old.fail() // wake slotLoop to serve the replacement
+		}()
+		return true
+	}
+	return false
+}
+
+func (c *TCPPoolClient) openSlot(i int, primaryOnly bool) (*poolConn, error) {
+	ctx := c.ctx
+	attempt := peerDial{primaryOnly: primaryOnly}
+	if c.ps != nil && len(c.ps.addrs) > 1 {
+		ctx = context.WithValue(ctx, peerDialKey{}, &attempt)
+	}
+	conn, err := c.dialer()(ctx, i)
+	var txm, rxm *chacha20.Cipher
+	if err == nil {
+		hello := c.id[:]
+		if o := c.obf.Load(); o != nil && c.v2.Load() {
+			if h, t, r, herr := buildMimicHello(o.key, o.sni, c.id); herr == nil {
+				hello, txm, rxm = h, t, r
+			}
+		}
+		conn.SetWriteDeadline(time.Now().Add(poolHelloWait))
+		_, err = conn.Write(hello)
+		conn.SetWriteDeadline(time.Time{})
+		if err != nil {
+			conn.Close()
+			if c.ps != nil && len(c.ps.addrs) > 1 {
+				c.ps.mark(attempt.idx, false)
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.noteUp()
+	var rip string
+	if ra, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		rip = ra.IP.String()
+	} else if conn.RemoteAddr() != nil {
+		rip = addrIP(conn.RemoteAddr())
+	}
+	if c.outerIP != "" {
+		rip = c.outerIP
+	}
+	if rip != "" {
+		if prev, _ := c.remIP.Load().(string); prev != rip {
+			c.remIP.Store(rip)
+			var a net.Addr = poolAddr{key: c.peer.key, ip: rip}
+			c.peerCached.Store(&a)
+		}
+	}
+	pc := c.newConn(conn)
+	pc.peerIdx = attempt.idx
+	pc.txm, pc.rxm = txm, rxm
+	c.upAt.Store(time.Now().UnixNano())
+	if rd := time.Duration(c.rotate.Load()); rd > 0 || c.rotBytes.Load() > 0 {
+		b := rollRotate(rd, c.rotBytes.Load())
+		pc.rot.Store(&b)
+	}
+	return pc, nil
+}
+
 func (c *TCPPoolClient) slotLoop(i int) {
 	defer c.wg.Done()
 	backoff := 100 * time.Millisecond
@@ -1451,22 +1566,7 @@ func (c *TCPPoolClient) slotLoop(i int) {
 			return
 		default:
 		}
-		conn, err := c.dialer()(c.ctx, i)
-		var txm, rxm *chacha20.Cipher
-		if err == nil {
-			hello := c.id[:]
-			if o := c.obf.Load(); o != nil && c.v2.Load() {
-				if h, t, r, herr := buildMimicHello(o.key, o.sni, c.id); herr == nil {
-					hello, txm, rxm = h, t, r
-				}
-			}
-			conn.SetWriteDeadline(time.Now().Add(poolHelloWait))
-			_, err = conn.Write(hello)
-			conn.SetWriteDeadline(time.Time{})
-			if err != nil {
-				conn.Close()
-			}
-		}
+		pc, err := c.openSlot(i, false)
 		if err != nil {
 			c.noteFail(err)
 			if !c.sleep(backoff) {
@@ -1475,39 +1575,22 @@ func (c *TCPPoolClient) slotLoop(i int) {
 			backoff = min(backoff*2, c.backoffCap())
 			continue
 		}
-		c.noteUp()
-		var rip string
-		if ra, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
-			rip = ra.IP.String()
-		} else if conn.RemoteAddr() != nil {
-			rip = addrIP(conn.RemoteAddr())
-		}
-		if c.outerIP != "" {
-			rip = c.outerIP
-		}
-		if rip != "" {
-			if prev, _ := c.remIP.Load().(string); prev != rip {
-				c.remIP.Store(rip)
-				var a net.Addr = poolAddr{key: c.peer.key, ip: rip}
-				c.peerCached.Store(&a)
-			}
-		}
-		pc := c.newConn(conn)
-		pc.txm, pc.rxm = txm, rxm
-		c.upAt.Store(time.Now().UnixNano())
-		if rd := time.Duration(c.rotate.Load()); rd > 0 || c.rotBytes.Load() > 0 {
-			b := rollRotate(rd, c.rotBytes.Load())
-			pc.rot.Store(&b)
-		}
 		c.slots[i].Store(pc)
-		select { // Close may have swept the slots just before the Store
-		case <-c.done:
-			pc.fail()
-		default:
+		var t0 time.Time
+		for {
+			select { // Close may have swept the slots just before the Store
+			case <-c.done:
+				pc.fail()
+			default:
+			}
+			t0 = time.Now()
+			pc.serve(&c.wg, c.push)
+			if c.slots[i].CompareAndSwap(pc, nil) {
+				break
+			}
+			// Only recoverPrimary can replace this slot while it is serving.
+			pc = c.slots[i].Load()
 		}
-		t0 := time.Now()
-		pc.serve(&c.wg, c.push)
-		c.slots[i].Store(nil)
 		if time.Since(t0) > time.Second {
 			backoff = 100 * time.Millisecond
 		}

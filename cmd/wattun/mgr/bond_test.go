@@ -30,3 +30,42 @@ func TestBondPure(t *testing.T) {
 		t.Errorf("bondCandidatesPlan = %v", got)
 	}
 }
+
+func TestBondAddReverseSrcPool(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "current", true: "legacy"}[legacy], func(t *testing.T) {
+			_, cl, _ := bondRevSetup(t, "tls")
+			bondAliveWait = 0
+			p2PublicIP = func() string { t.Fatal("configured pool should not need public IP discovery"); return "" }
+			if err := SetValue("ir", "src-pool", "2001:db8::4,192.0.2.9"); err != nil {
+				t.Fatal(err)
+			}
+			if err := SetValue("ir", "src-pool-mode", "balanced"); err != nil {
+				t.Fatal(err)
+			}
+			if legacy {
+				rejected := ScepterResult{Code: scepterCodeBad, Params: map[string]any{"key": "peer-mode", "why": "unknown config key"}}
+				cl.byCmd["tunnel.edit"] = append([]scriptAns{{r: rejected}}, cl.byCmd["tunnel.edit"]...)
+			}
+			if err := bondAddReverse("ir", "h2c", func(string) {}); err == nil {
+				t.Fatal("expected test leg to time out")
+			}
+			edits := cl.cmds["tunnel.edit"]
+			want := map[string]string{"carrier": "tls+h2c-rev", "peer-h2c-rev": "[2001:db8::4]:31777,192.0.2.9:31777", "peer-mode": "balanced"}
+			if len(edits) < 2 || !reflect.DeepEqual(edits[0]["set"], want) {
+				t.Fatalf("add edit: %v", edits)
+			}
+			drop := []string{"peer-h2c-rev", "peer-mode"}
+			if legacy {
+				delete(want, "peer-mode")
+				if len(edits) != 3 || !reflect.DeepEqual(edits[1]["set"], want) {
+					t.Fatalf("legacy retry: %v", edits)
+				}
+				drop = drop[:1]
+			}
+			if undo := edits[len(edits)-1]; !reflect.DeepEqual(undo["drop"], drop) {
+				t.Fatalf("undo: %v", undo)
+			}
+		})
+	}
+}

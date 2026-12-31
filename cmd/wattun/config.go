@@ -550,3 +550,34 @@ func validateSrcPoolMode(mode string) error {
 	}
 	return fmt.Errorf("invalid -src-pool-mode %q (want active-backup, adaptive or balanced)", mode)
 }
+
+// effectivePeerMode applies the server default after YAML and CLI flags have
+// been merged. An explicit balanced setting overrides an ordered source pool.
+func effectivePeerMode(mode, srcPoolMode string, server bool) (string, error) {
+	if mode == "" && server {
+		mode = srcPoolMode
+	}
+	if mode != "" && validateSrcPoolMode(mode) != nil {
+		return "", fmt.Errorf("invalid -peer-mode %q (want active-backup, adaptive or balanced)", mode)
+	}
+	return mode, nil
+}
+
+// bondSourceRoutes plans direct children once so sizing and construction use
+// the same DNS results. Reverse listeners and kernel tunnels stay singletons.
+func bondSourceRoutes(bases, sources []string, server, reverse bool, peerFor func(string) string, v4, v6 string) map[string][]sourceRoute {
+	if server || reverse || len(sources) < 2 {
+		return nil
+	}
+	routes := make(map[string][]sourceRoute)
+	for _, leg := range bases {
+		if strings.HasSuffix(leg, "-rev") || kernTunCarrier[leg] {
+			continue
+		}
+		if len(bases) == 1 && leg != "udp" && !poolCarriers[leg] {
+			continue
+		}
+		routes[leg] = sourceRoutes(sources, peerFor(leg), v4, v6, leg == "udp")
+	}
+	return routes
+}

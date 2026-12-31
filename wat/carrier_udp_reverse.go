@@ -234,9 +234,12 @@ func (u *UDPReverseListener) Addr() net.Addr { return u.c.LocalAddr() }
 // client's address until the tunnel is closed.
 type UDPReverseServer struct {
 	*UDPServer
-	stop   chan struct{}
-	cancel context.CancelFunc
-	once   sync.Once
+	peers        *peerSet
+	targets      []punchTarget
+	cur, punches int // owned by the punch loop
+	stop         chan struct{}
+	cancel       context.CancelFunc
+	once         sync.Once
 }
 
 // SetDNS frames the punches too, so call it right after NewUDPReverseServer (a punch sent before it is unframed and
@@ -264,36 +267,117 @@ func resolvePeerUDP(ctx context.Context, peer string) (*net.UDPAddr, bool) {
 	return &net.UDPAddr{IP: ips[0].IP, Port: port, Zone: ips[0].Zone}, false
 }
 
-// NewUDPReverseServer binds listen (the source port of the punches and of every reply) and punches to peer.
+type punchTarget struct {
+	addr       atomic.Pointer[net.UDPAddr]
+	rxAt       atomic.Int64
+	staticIP   bool // DNS cache, owned by the punch loop
+	resolvedAt time.Time
+}
+
+// SetPeerMode selects round-robin punches or ordered failover.
+func (r *UDPReverseServer) SetPeerMode(mode string) { r.peers.SetMode(mode) }
+
+// Recv tracks replies independently so traffic on a live backup cannot mask
+// an unanswered primary probe. Prefer an exact match when peers share an IP,
+// while still accepting a NAT port change as the single-peer server does.
+func (r *UDPReverseServer) Recv() ([]byte, int, net.Addr, error) {
+	p, lane, src, err := r.UDPServer.Recv()
+	if ua, ok := src.(*net.UDPAddr); ok && len(r.targets) > 1 {
+		match := -1
+		for i := range r.targets {
+			a := r.targets[i].addr.Load()
+			if a != nil && a.IP.Equal(ua.IP) {
+				match = i
+				if a.Port == ua.Port {
+					break
+				}
+			}
+		}
+		if match >= 0 {
+			r.targets[match].rxAt.Store(time.Now().UnixNano())
+		}
+	}
+	return p, lane, src, err
+}
+
+// nextPunch returns -1 while the current peer is talking. Give the last
+// punch a full interval to elicit a reply before deciding that a peer failed.
+func (r *UDPReverseServer) nextPunch(now time.Time) int {
+	recent := func(at int64) bool {
+		return at != 0 && now.Sub(time.Unix(0, at)) <= 2*punchEvery
+	}
+	if len(r.targets) == 1 {
+		if recent(r.rxAt.Load()) {
+			return -1
+		}
+		return 0
+	}
+	if !r.peers.ordered() {
+		for i := range r.targets {
+			if recent(r.targets[i].rxAt.Load()) {
+				r.cur, r.punches = i, 0
+				return -1
+			}
+		}
+		if r.punches > 0 {
+			r.cur = (r.cur + 1) % len(r.targets)
+		}
+		r.punches = 1
+		return r.cur
+	}
+	active := recent(r.targets[r.cur].rxAt.Load())
+	if active {
+		r.peers.mark(r.cur, true)
+		r.punches = 0
+	}
+	if r.punches >= 5 {
+		r.peers.mark(r.cur, false)
+		r.cur, r.punches = r.peers.order(0)[0], 0
+	} else if r.peers.primaryReady(r.cur) {
+		r.cur, r.punches = 0, 0
+	} else if active {
+		return -1
+	}
+	r.punches++
+	return r.cur
+}
+
+// NewUDPReverseServer binds listen (the source port of punches and replies)
+// and punches the comma-separated client addresses in peer.
 func NewUDPReverseServer(listen, peer string, psk []byte) (*UDPReverseServer, error) {
 	us, err := NewUDPServer(listen)
 	if err != nil {
 		return nil, err
 	}
+	addrs, err := SplitPeers(peer)
+	if err != nil {
+		addrs = []string{peer}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &UDPReverseServer{UDPServer: us, stop: make(chan struct{}), cancel: cancel}
+	r := &UDPReverseServer{UDPServer: us, peers: newPeerSet(addrs), targets: make([]punchTarget, len(addrs)),
+		stop: make(chan struct{}), cancel: cancel}
 	key := punchKey(psk)
 	go func() {
-		var ra *net.UDPAddr
-		var staticIP bool
-		var resolvedAt time.Time
 		for {
-			if !staticIP && (ra == nil || time.Since(resolvedAt) >= 30*time.Second) {
-				if addr, isLiteral := resolvePeerUDP(ctx, peer); addr != nil {
-					ra, staticIP = addr, isLiteral
-					resolvedAt = time.Now()
-					us.watch.Store(ra)
+			if i := r.nextPunch(time.Now()); i >= 0 {
+				t := &r.targets[i]
+				ra := t.addr.Load()
+				if !t.staticIP && (ra == nil || time.Since(t.resolvedAt) >= 30*time.Second) {
+					if addr, isLiteral := resolvePeerUDP(ctx, addrs[i]); addr != nil {
+						ra, t.staticIP, t.resolvedAt = addr, isLiteral, time.Now()
+						t.addr.Store(ra)
+						if len(addrs) == 1 {
+							us.watch.Store(ra)
+						}
+					}
 				}
-			}
-			// 3.0.0: no punch while the client is talking (it already knows us, and a datagram every second next
-			// to the traffic is a pattern); punching resumes 2 punch intervals after it goes quiet, so a restarted
-			// client, which waits for a punch before it sends anything, still finds us.
-			if quiet := time.Since(time.Unix(0, us.rxAt.Load())); ra != nil && quiet > 2*punchEvery {
-				pk := makePunch(key)
-				if us.dns.Load() {
-					pk = dnsFrame(nil, pk, true)
+				if ra != nil {
+					pk := makePunch(key)
+					if us.dns.Load() {
+						pk = dnsFrame(nil, pk, true)
+					}
+					us.c.WriteToUDP(pk, ra)
 				}
-				us.c.WriteToUDP(pk, ra)
 			}
 			select {
 			case <-r.stop:

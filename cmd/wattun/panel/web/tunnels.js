@@ -12,6 +12,8 @@ export const pill=t=>{const [c,w]=statusOf(t);return pillOf(c,w)};
 export const carName=t=>(t.carrier||'–').replace(/\+/g,' + ')+(t.reverse?', reverse':'');
 const legs=t=>(t.carrier||'').split('+').length;
 const iran=t=>t.role==='Iran';
+const fmtRtt=v=>{if(v==null||v==='')return '';const x=Number(typeof v==='string'?v.trim().replace(/\s*ms$/i,''):v);if(!Number.isFinite(x)||x<=0)return '';const r=Math.round(x*10)/10;return(r>=1000?Math.round(r):r.toFixed(1))+' ms'};
+const fmtLoss=v=>{const x=Number(v);return Number.isFinite(x)?(Math.round(x*10)/10).toFixed(1)+' %':'0.0 %'};
 /* ================= actions ================= */
 export async function bulk(a){const all=tunnels();const r=await act('bulk',{body:{action:a},title:a[0].toUpperCase()+a.slice(1)+' every tunnel?',confirm:a==='stop'?'Every tunnel on this server stops and its users lose their connections.':a==='start'?all.filter(t=>!t.active).length+' stopped tunnels start.':'Every tunnel restarts, so open connections drop for a few seconds.',danger:a==='stop',ok:a[0].toUpperCase()+a.slice(1)+' all'});if(!r)return;const bad=Object.entries(r.results||{}).filter(([,v])=>v!=='ok');toast(bad.length?bad.map(([k,v])=>k+': '+v).join('; '):'Every tunnel: '+a+' done',bad.length>0);loadOverview()}
 export const bulkMenu=b=>menu(b,[['play','Start all',()=>bulk('start')],['restart','Restart all',()=>bulk('restart')],['stop','Stop all',()=>bulk('stop'),1]]);
@@ -70,7 +72,7 @@ const portTip=(p,t)=>{const u=p.u;return tb('Port '+p.here+(p.udp?' UDP':''),u?r
 const blocked=(p,t)=>{const b=blockedOf(t.name).split(',').map(x=>x.trim());return b.includes(p.exit)||b.includes(p.exit+'/udp')&&p.udp};
 const chip=(p,t)=>tip(h('button.pc.m'+(blocked(p,t)?'.bad':''),{type:'button',onclick:()=>go('tunnels/'+t.name)},p.here+(p.exit!==p.here?' → '+p.exit:'')+(p.udp?' udp':'')),()=>portTip(portsOf(tun(t.name)||t).find(x=>x.raw===p.raw)||p,t));
 export const quota=(p,t)=>{const u=p.u,x=Math.min(100,u.quota_used/u.quota_limit*100);return tip(h('div.qb',null,h('span.mut',null,'Quota of '+p.here),h('div.trk'+(x>=90?'.hot':''),null,h('i',{css:{width:x+'%'}})),h('span.n',null,bytes(u.quota_used)+' of '+bytes(u.quota_limit))),()=>tb('Port '+p.here,x.toFixed(0)+' %',[],(u.exceeded?'Used up: the port is closed. ':'')+(u.resets_at?'Starts again '+when(u.resets_at)+'.':'')))};
-function route(t){const v=h('em.n'),r=h('div.rt',null,h('span',null,iran(t)?hereName():placeOf(t)),h('div.pk',null,h('i'),h('i'),h('i'),v),h('span',null,iran(t)?placeOf(t):hereName()));live(()=>{const l=S.live[t.name]||{},s=statusOf(t);v.textContent=isUp(t)?(l.rtt?l.rtt.toFixed(0)+' ms':'up'):s[1].toLowerCase()});return r}
+function route(t){const v=h('em.n'),r=h('div.rt',null,h('span',null,iran(t)?hereName():placeOf(t)),h('div.pk',null,h('i'),h('i'),h('i'),v),h('span',null,iran(t)?placeOf(t):hereName()));live(()=>{const l=S.live[t.name]||{},s=statusOf(t);v.textContent=isUp(t)?(fmtRtt(l.rtt)||'up'):s[1].toLowerCase()});return r}
 /* ================= live 60s sparklines & quick filters ================= */
 const SPARK_N=60,sparkRing=new Map();
 function sparkEntry(eid,name){
@@ -305,7 +307,7 @@ function entryTunnelsCard(e){
         if(st.dataset.s!==sk){st.dataset.s=sk;st.replaceChildren(pillOf(cls,txt))}
         const ok=!!(e.online&&l&&(!l.metrics||l.alive)&&t.active);
         dVal.textContent=ok?rateStr(l.down):'–';sp.update(ok?l.down:0,ok?l.up:0,ok);u.textContent=ok?rateStr(l.up):'–';
-        cn.textContent=ok?l.conns:'–';la.textContent=ok&&l.rtt?l.rtt.toFixed(0)+' ms':'–';
+        cn.textContent=ok?l.conns:'–';la.textContent=(ok&&fmtRtt(l.rtt))||'–';
         lo.textContent=ok?(l.loss||0).toFixed(1)+' %':'–'});
       rows.append(h('div.tr',{'data-et':(e.id||'')+':'+n,css:{'--w':i,cursor:'pointer'},onclick:ev=>{if(!ev.target.closest('button'))openT()}},
         h('button.nm',{type:'button',onclick:openT},h('b',null,n),h('span',null,carName(t)+' · '+ps.length+(ps.length===1?' port':' ports'))),
@@ -379,19 +381,21 @@ function linkCard(t){
     if(isPoolPaths&&legs(t)===1)titleEl.textContent='Outbound IP pool';
     box.replaceChildren(
       !ps.length?h('p.mut.pe',null,'The tunnel is not running, so there are no live numbers.'):
-      h('div.legb',null,ps.map((p,i)=>w(p)>0&&tip(h('i',{css:{flex:w(p),background:shade(n,i)}}),()=>tb(p.src_ip||p.ip||p.name,(p.share||0)+' %',[{l:'Latency',v:(p.rtt||'–')+' ms'},{l:'Loss',v:(p.loss||0)+' %'}],'Share of this tunnel’s traffic.')))),
+      h('div.legb',null,ps.map((p,i)=>w(p)>0&&tip(h('i',{css:{flex:w(p),background:shade(n,i)}}),()=>tb(p.src_ip||p.ip||p.name,(p.share||0)+' %',[{l:'Latency',v:fmtRtt(p.rtt)||'–'},{l:'Loss',v:fmtLoss(p.loss)}],'Share of this tunnel’s traffic.')))),
       ...ps.map((p,i)=>{
         const s=+(p.share||0),hl=pathHealth(p,i,mode);
         const rawIP=p.src_ip||p.ip||(/[.:]/.test(p.name||'')?String(p.name).replace(/^[^@]+@/,''):'');
         const fam=rawIP?(rawIP.includes(':')?'v6':'v4'):'';
         const dispName=rawIP||String(p.name||'').replace(/-rev$/,'');
-        const metric=p.muted||!p.alive||p.quarantined?'':(mode==='replicate'?'copy':mode==='balanced'||s>0&&mode==='adaptive'&&ps.filter(x=>+(x.share||0)>0).length>1?s+' %':'')+(p.rtt?(mode==='replicate'||mode==='balanced'?', ':'')+p.rtt+' ms':'');
-        const badge=tip(h('span.wt-hp-b.'+hl.cls,null,h('i'),hl.text),()=>tb(dispName,hl.text,[p.rtt!=null&&{l:'Latency',v:p.rtt+' ms'},p.loss!=null&&{l:'Loss',v:p.loss+' %'},s>0&&{l:'Share',v:s+' %'}],p.quarantine_reason||p.err||''));
+        const rttStr=fmtRtt(p.rtt);
+        const sharePart=mode==='replicate'?'copy':(mode==='balanced'||s>0&&mode==='adaptive'&&ps.filter(x=>+(x.share||0)>0).length>1)?s+' %':'';
+        const metric=p.muted||!p.alive||p.quarantined?'':[sharePart,rttStr].filter(Boolean).join(', ');
+        const badge=tip(h('span.wt-hp-b.'+hl.cls,null,h('i'),hl.text),()=>tb(dispName,hl.text,[rttStr&&{l:'Latency',v:rttStr},p.loss!=null&&p.loss!==''&&{l:'Loss',v:fmtLoss(p.loss)},s>0&&{l:'Share',v:s+' %'}],p.quarantine_reason||p.err||''));
         return h('div.wt-hp-row'+(p.muted?'.muted':''),null,
           h('span.wt-hp-l',null,
             h('span'+(rawIP?'.wt-sp-ip':'.lgn'),null,rawIP?dispName:h('b',null,dispName)),
             fam&&h('span.wt-sp-tag.'+fam,null,fam),
-            /-rev$/.test(p.name||'')&&h('span.dim',null,'reverse'),
+            /-rev(?:@|$)/.test(p.name||'')&&h('span.dim',null,'reverse'),
             badge
           ),
           h('span.wt-hp-r.n',null,
@@ -412,7 +416,7 @@ function linkCard(t){
         return renderMulti(pj);
       }
     }
-    const c=h('span.n');live(()=>{const l=S.live[n]||{};c.textContent=isUp(t)?(l.rtt?l.rtt.toFixed(0)+' ms, ':'')+(l.loss||0).toFixed(1)+' % loss':'no link'});const top=h('div.kv',null,h('span.lgn',null,h('i.d',{css:{color:isUp(t)?colOf(n):'var(--dim)'}}),h('b',null,t.carrier||'–'),h('span.dim',null,t.reverse?'reverse':'direct')),c);
+    const c=h('span.n');live(()=>{const l=S.live[n]||{},rt=fmtRtt(l.rtt);c.textContent=isUp(t)?(rt?rt+', ':'')+(l.loss||0).toFixed(1)+' % loss':'no link'});const top=h('div.kv',null,h('span.lgn',null,h('i.d',{css:{color:isUp(t)?colOf(n):'var(--dim)'}}),h('b',null,t.carrier||'–'),h('span.dim',null,t.reverse?'reverse':'direct')),c);
     const far=placeOf(t);box.replaceChildren(top,h('div.kv',null,h('span',null,'Direction'),h('span',null,(t.reverse===iran(t)?far:hereName())+' connects to '+(t.reverse===iran(t)?hereName():far))));if(t.peer)box.append(h('div.kv',null,h('span',null,iran(t)?'Exit server':'Address'),h('span.m',null,t.peer)));if(!iran(t))return;
     const j=await get(P(n)+'/carriers'),rows=((j&&j.rows)||[]).map(r=>r.split('|')).filter(r=>r[0]==='ok').map(r=>({l:r[1],d:+r[2],u:+r[3],r:+r[4]})).sort((a,b)=>b.d-a.d),peak=Math.max(1,...rows.map(r=>r.d)),use=(j&&j.use)||[];
     if(rows.length)box.append(h('div.blk2',null,h('div.flr',null,h('span.fl',null,'Other ways'),h('span.dim.n',null,'tested '+ago(j.at))),rows.filter(r=>!use.includes(r.l)).slice(0,4).map(r=>h('div.ow',null,h('b',{title:r.l},r.l),h('div.trk',null,h('i',{css:{width:r.d/peak*100+'%'}})),h('span.n',null,speedStr(r.d)),btn('Use','',()=>useCarrier(n,[r.l])))),btn('All results','mt',()=>lastResults(n,j))));
@@ -446,12 +450,15 @@ function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hid
       if(v6.users&&bindAllowsV6)first.push(row('IPv6 for your users',(curBind.length?'Listening on your selected IPv6 listen address.':'Always on. They can use this address too.')+(v6.warn?' '+v6.warn:''),h('span',{css:{'max-width':'21ch','overflow-wrap':'anywhere','text-align':'right'}},v6.users)))}
     secs.push(['General',first]);
     const draw=()=>{const k=Object.keys(pend);edits.n=k.length;bar.hidden=!k.length;if(!k.length)return;const both=k.some(x=>O.find(o=>o.key===x)?.both_ends),only=k.length===1&&'max-mbps' in pend;bar.replaceChildren(h('span',null,h('b',null,k.length+(k.length>1?' changes':' change')),h('span.mut',null,' '+k.map(x=>{const o=O.find(q=>q.key===x);return o?o.label+': '+labelOf(o,pend[x]):(IP_LABELS[x]||x)+': '+(pend[x]||'Auto')}).join(', '))),h('div.wb',null,btn('Discard','',load),btn(only?'Apply':'Apply and restart','pri',()=>act(P(n)+'/settings',{method:'PUT',body:{set:{...pend}},title:'Apply '+k.length+(k.length>1?' changes?':' change?'),confirm:only?'The new speed limit is saved on both servers when they are paired, and applies within a few seconds.':(both?'The exit server changes first; if it refuses, nothing changes here. ':'')+n+' restarts once, so open connections drop for a few seconds.',ok:only?'Apply':'Apply and restart'}).then(r=>{if(r){toast(r.note||'Applied. '+n+' restarted.');loadOverview();load()}}))))};
-    const showOutbound=iran(t)&&!t.reverse||O.some(o=>o.key==='src-ip'||o.key==='src-pool');
+    const showOutbound=iran(t)||O.some(o=>o.key==='src-ip'||o.key==='src-pool');
     const showBind=iran(t)||O.some(o=>o.key==='bind');
     const showIPCard=showOutbound||showBind;
     if(showIPCard){
       const ipRows=[];
       if(showOutbound){
+        const carLegs=(t.carrier||'').split('+').filter(Boolean);
+        const isReverse=!!(t.reverse||(carLegs.length>0&&carLegs.every(c=>c.endsWith('-rev'))));
+        const hasReverseLeg=!!(isReverse||carLegs.some(c=>c.endsWith('-rev')));
         const peer=(t.peer||'').split(',')[0].replace(/^\[(.*)\](?::\d+)?$/,'$1');
         const kh=khOf(t);
         const target=kh?.res?.ip6||(/^[a-fA-F0-9]*:[a-fA-F0-9]*:[a-fA-F0-9:.]*$/.test(peer)?peer:'');
@@ -468,8 +475,10 @@ function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hid
           ips:localIPs,
           ipRoles:S.ov?.ip_roles,
           ...init,
-          peer_v4:init.peer_v4||defPeerV4,
-          peer_v6:init.peer_v6||defPeerV6,
+          peer_v4:isReverse?'':(init.peer_v4||defPeerV4),
+          peer_v6:isReverse?'':(init.peer_v6||defPeerV6),
+          isReverse,
+          hasReverseLeg,
           entry:entryID,
           target,
           test:!!(v6&&(v6.link||localIPs.some(x=>x.family==='ipv6'))),
@@ -481,8 +490,8 @@ function settings(t){const n=t.name,wrap=h('div.scol.ts'),bar=h('div.apply',{hid
             setKey('src-ip',v.src_ip,init.src_ip);
             setKey('src-pool',asCSV(v.src_pool),init.src_pool);
             setKey('src-pool-mode',v.src_pool_mode,init.src_pool_mode);
-            setKey('peer-v4',v.peer_v4,init.peer_v4);
-            setKey('peer-v6',v.peer_v6,init.peer_v6);
+            setKey('peer-v4',isReverse?'':v.peer_v4,init.peer_v4);
+            setKey('peer-v6',isReverse?'':v.peer_v6,init.peer_v6);
             draw();
           }
         });

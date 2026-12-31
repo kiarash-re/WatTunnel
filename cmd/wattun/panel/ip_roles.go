@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/JohnWatsoon/WatTunnel/internal/sysutil"
 )
 
 func normalizeRoles(raw map[string]string) (map[string]string, bool) {
@@ -100,6 +102,9 @@ type TunnelIPConfig struct {
 	SrcPoolMode string   `json:"src_pool_mode"`
 	PeerV4      string   `json:"peer_v4"`
 	PeerV6      string   `json:"peer_v6"`
+	// Reverse entry tunnels listen locally, so the normal dialer options
+	// may not expose src-ip. nil preserves the current single address.
+	ReverseSrcIP *string `json:"-"`
 }
 
 func NormalizePool(ips []string) ([]string, bool) {
@@ -140,6 +145,13 @@ func (v *TunnelIPConfig) Normalize() error {
 	}
 	if !ValidPoolMode(v.SrcPoolMode) {
 		return fmt.Errorf("invalid source pool mode")
+	}
+	if v.ReverseSrcIP != nil {
+		ip, valid := sysutil.NormalizeSrcIP(*v.ReverseSrcIP)
+		if !valid {
+			return fmt.Errorf("invalid reverse source IP")
+		}
+		v.ReverseSrcIP = &ip
 	}
 	for i, p := range []*string{&v.PeerV4, &v.PeerV6} {
 		if *p == "" {

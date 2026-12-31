@@ -160,7 +160,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	mode := fs.String("mode", "", "client|server")
 	key := fs.String("key", "", "pre-shared key")
 	keyFile := fs.String("key-file", "", "read the key from a file")
-	peer := fs.String("peer", "", "client: server IP; the pool carriers (tcp|tls|ws|wss|h2|h2c|grpc) take host:port and may list several, comma separated, which the pool connections spread over (client only, 2.2.0); the F19 shaped carriers take the same host:port form, with a bare host using the carrier's conventional port")
+	peer := fs.String("peer", "", "client: server IP; the pool carriers (tcp|tls|ws|wss|h2|h2c|grpc) take host:port and may list several, comma separated, as can a reverse UDP server; the F19 shaped carriers take the same host:port form, with a bare host using the carrier's conventional port")
 	maps := fs.String("map", "", "client: listenPort:serverPort[,...]")
 	udpMaps := fs.String("udp", "", "client: UDP forwarding, PORT or listenPort:serverPort[@bind][,...] (both ends need wattun >= 1.2.0)")
 	udpIdle := fs.Duration("udp-idle", 180*time.Second, "UDP flows with no traffic for this long are closed (180s covers WireGuard's 120s rekey window without keepalive)")
@@ -239,8 +239,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	host := fs.String("host", "", "client, ws|wss|h2|h2c|grpc carrier: Host header / authority (default: -peer)")
 	plain := fs.Bool("plain", false, "grpc carrier: cleartext h2c instead of TLS (behind a proxy that terminates TLS)")
 	reverse := fs.Bool("reverse", false, "tcp|tls|ws|wss|h2|h2c|grpc carriers: the client listens on -listen and the server dials -peer; icmp carrier: the server sends the requests to -peer (the client's IP) and the client answers with replies (both ends need wattun >= 2.0.0 and -reverse); udp carrier: the client binds -listen and never sends first, the server punches datagrams to -peer (the client's address) and the client answers to the source of the latest one (3.0.0, both ends)")
-	srcPool := fs.String("src-pool", "", "client: ordered comma-separated source IPs for one direct carrier")
+	srcPool := fs.String("src-pool", "", "client: ordered comma-separated source IPs for direct carrier legs")
 	srcPoolMode := fs.String("src-pool-mode", "active-backup", "client: active-backup|adaptive|balanced")
+	peerModeFlag := fs.String("peer-mode", "", "reverse server: active-backup|adaptive|balanced (default: -src-pool-mode)")
 	peerV4 := fs.String("peer-v4", "", "client: IPv4 source pool peer host:port")
 	peerV6 := fs.String("peer-v6", "", "client: IPv6 source pool peer host:port")
 	srcIP := fs.String("src-ip", "", "client: outbound source IP address for carriers (or per-carrier -src-ip-NAME)")
@@ -634,8 +635,21 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	if poolErr != nil {
 		return poolErr
 	}
-	sourceBond := len(sources) >= 2 && !server && !anyRev && len(names) == 1 && (bases[0] == "udp" || poolCarriers[bases[0]])
-	if sourceBond && *nSess > 1 {
+	peerMode, err := effectivePeerMode(*peerModeFlag, *srcPoolMode, server)
+	if err != nil {
+		return err
+	}
+	pick := func(by map[string]*string, def, c string) string {
+		if v := by[c]; v != nil && *v != "" {
+			return *v
+		}
+		return def
+	}
+	routesByLeg := bondSourceRoutes(bases, sources, server, *reverse, func(leg string) string {
+		return pick(peerBy, *peer, leg)
+	}, *peerV4, *peerV6)
+	sourceBond := len(routesByLeg) > 0
+	if !server && len(sources) > 1 && (sourceBond || len(names) > 1) && *nSess > 1 {
 		logf("note: source bonding uses 1 session; ignoring sessions=%d", *nSess)
 		*nSess = 1
 	}
@@ -652,11 +666,15 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		nPool := 0
 		for _, b := range bases {
 			if poolCarriers[b] {
-				nPool++
+				// Only direct pools create additional dialers on this client.
+				// Reverse listeners do not consume its dial budget.
+				nPool += max(1, len(routesByLeg[b]))
 			}
 		}
-		if sourceBond {
+		if sourceBond && len(names) == 1 {
 			*conns = max(1, hp.DefaultPoolConns/len(sources))
+		} else if sourceBond && nPool > 1 {
+			*conns = max(1, hp.DefaultPoolConns/nPool)
 		} else if *nSess > 1 {
 			*conns = hp.ConnsFor(*nSess)
 		} else if nPool > 1 {
@@ -831,12 +849,6 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		desyncByPeer[peer] = d
 		return d, nil
 	}
-	pick := func(by map[string]*string, def, c string) string {
-		if v := by[c]; v != nil && *v != "" {
-			return *v
-		}
-		return def
-	}
 	var tlsPools []*wat.TCPPoolClient // dialing pool clients, for the tls_fp / ech stats
 	var pools []*wat.PoolMeter        // every pool of this tunnel, for its connection counts in /stats
 	// build opens one carrier; the single-carrier case is exactly the old code path.
@@ -863,8 +875,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			}
 		}
 		srcNetIP := net.ParseIP(src)
-		if (rawIPCarrier[carrier] || kernTunCarrier[carrier] || carrier == "udp" || shapedUDPCarrier[carrier]) && strings.Contains(peer, ",") {
-			return nil, nil, fmt.Errorf("%s carrier: -peer takes exactly one address, got %q (several comma separated addresses work with tcp|tls|ws|wss|h2|h2c|grpc)", carrier, peer)
+		if (rawIPCarrier[carrier] || kernTunCarrier[carrier] || (carrier == "udp" && !(rev && server)) || shapedUDPCarrier[carrier]) && strings.Contains(peer, ",") {
+			return nil, nil, fmt.Errorf("%s carrier: -peer takes exactly one address, got %q (several comma separated addresses work with tcp|tls|ws|wss|h2|h2c|grpc or reverse server udp)", carrier, peer)
 		}
 		lis := server != (rev && poolCarriers[carrier]) // which side listens: the server, or the client when -reverse
 		var ps *wat.TCPPoolServer
@@ -999,7 +1011,12 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			logf("%s carrier: wattun-internal F19 shape between two 3.3.0 wattun peers, not real %s", carrier, carrierRealName[carrier])
 		case "udp":
 			if rev && server { // 3.0.0: the server punches towards the client, which never sends first
-				raw, err = wat.NewUDPReverseServer(listen, peer, k)
+				var ur *wat.UDPReverseServer
+				ur, err = wat.NewUDPReverseServer(listen, peer, k)
+				if err == nil {
+					ur.SetPeerMode(peerMode)
+					raw = ur
+				}
 			} else if rev {
 				pio, err = wat.NewUDPReverseListener(listen, k)
 			} else if server {
@@ -1205,6 +1222,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		case pc != nil && !server:
 			pio = pc
 		case pc != nil:
+			pc.SetPeerMode(peerMode)
 			// 4.6.3: cap reverse dial backoff at 8 s (was 30 s, which plus TLS/H2/gRPC handshake missed
 			// Iran's 32 s reverse-test probe / 25 s waitLink windows on existing *-r companions).
 			pc.SetMaxBackoff(8 * time.Second) // the client may be listening on another carrier only
@@ -1234,41 +1252,47 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	tm.Mode = *bondMode
 	tm.SwitchAfter, tm.Cooldown = *bondSwitchAfter, *bondCooldown
 	tm.MtuAdapt = *mtuAdapt // Hornet-MTU (3.3.9): each end clamps its own send paths; off keeps every path as before
-	if sourceBond {
-		leg := bases[0]
-		tm.Mode = *srcPoolMode
-		if !explicit["path-probe-max"] && !cfgKeys["path-probe-max"] {
-			tm.ProbeMax = 5 * time.Minute
-		}
-		var labels []string
-		for _, route := range sourceRoutes(sources, pick(peerBy, *peer, leg), *peerV4, *peerV6, leg == "udp") {
-			child, _, err := build(leg, route)
-			if err != nil {
-				logf("skipping %s@%s: %v", leg, route.src, err)
-				continue
-			}
-			pios = append(pios, child)
-			labels = append(labels, leg+"@"+route.src)
-		}
-		if len(pios) == 0 {
-			return errors.New("-src-pool: no usable source with a matching peer")
-		}
-		bond, err := wat.NewBondIO(pios, wat.BondOptions{Names: labels, Timings: tm, Mode: *srcPoolMode})
-		if err != nil {
-			return err
-		}
-		pio = bond
-		names = labels
-	} else if len(names) == 1 {
+	if len(names) == 1 && !sourceBond {
 		var berr error
 		pio, raw, berr = build(bases[0], sourceRoute{})
 		if berr != nil {
 			return berr
 		}
 	} else { // bonded: one session over all of them
+		if len(names) == 1 {
+			tm.Mode = *srcPoolMode
+			if !explicit["path-probe-max"] && !cfgKeys["path-probe-max"] {
+				tm.ProbeMax = 5 * time.Minute
+			}
+		}
+		var labels []string
 		var lanesPer []int
-		for _, n := range bases { // bases: build() switches on the carrier name; the suffixed names slice is the leg label
-			p, r, berr := build(n, sourceRoute{})
+		for i, leg := range bases {
+			nLanes := 1
+			if leg == "icmp" {
+				nLanes = *lanes
+			}
+			before := len(labels)
+			for _, route := range routesByLeg[leg] {
+				child, _, err := build(leg, route)
+				if err != nil {
+					logf("skipping %s@%s: %v", leg, route.src, err)
+					continue
+				}
+				pios = append(pios, child)
+				// Direction remains the final suffix so LegDirection can read it.
+				labels = append(labels, leg+"@"+route.src+strings.TrimPrefix(names[i], leg))
+				lanesPer = append(lanesPer, nLanes)
+			}
+			if len(labels) != before {
+				continue
+			}
+			if len(names) == 1 {
+				return errors.New("-src-pool: no usable source with a matching peer")
+			}
+			// Reverse legs, unexpanded legs and direct legs with no usable
+			// source routes get one ordinary child.
+			p, r, berr := build(leg, sourceRoute{})
 			if berr != nil {
 				return berr
 			}
@@ -1277,15 +1301,13 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			} else {
 				pios = append(pios, p)
 			}
-			lanesPer = append(lanesPer, 1)
-			if n == "icmp" {
-				lanesPer[len(lanesPer)-1] = *lanes
-			}
+			labels = append(labels, names[i])
+			lanesPer = append(lanesPer, nLanes)
 		}
-		var err error
+		names = labels
 		if server {
 			raw = wat.NewMultiRaw(names, raws)
-		} else if pio, err = wat.NewBondIO(pios, wat.BondOptions{Names: names, Lanes: lanesPer, Timings: tm, Mode: *bondMode}); err != nil {
+		} else if pio, err = wat.NewBondIO(pios, wat.BondOptions{Names: labels, Lanes: lanesPer, Timings: tm, Mode: tm.Mode}); err != nil {
 			return err
 		}
 	}

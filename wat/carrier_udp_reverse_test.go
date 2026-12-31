@@ -245,3 +245,88 @@ func TestUDPReversePunchReplayGuard(t *testing.T) {
 		t.Fatalf("hijacked active authenticated peer to %v", cur)
 	}
 }
+
+func TestUDPReverseMultiPeerBalanced(t *testing.T) {
+	key := []byte("balanced")
+	var listeners []*net.UDPConn
+	var addrs []string
+	for range 2 {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		listeners = append(listeners, c)
+		addrs = append(addrs, c.LocalAddr().String())
+	}
+	r, err := NewUDPReverseServer("127.0.0.1:0", addrs[0]+", "+addrs[1], key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	r.SetPeerMode("balanced")
+	if len(r.peers.addrs) != 2 || r.peers.addrs[1] != addrs[1] {
+		t.Fatalf("peers %v", r.peers.addrs)
+	}
+	var buf [128]byte
+	for i, c := range listeners {
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		n, _, err := c.ReadFromUDP(buf[:])
+		if err != nil || !isPunch(punchKey(key), buf[:n]) {
+			t.Fatalf("peer %d: missing valid punch: %v", i, err)
+		}
+	}
+	if _, err := listeners[1].WriteToUDP([]byte("reply"), r.Addr().(*net.UDPAddr)); err != nil {
+		t.Fatal(err)
+	}
+	r.c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, _, _, err := r.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	if r.targets[0].rxAt.Load() != 0 || r.targets[1].rxAt.Load() == 0 {
+		t.Fatal("reply attributed to the wrong peer on a shared IP")
+	}
+}
+
+func TestUDPReversePeerFailover(t *testing.T) {
+	for _, mode := range []string{"active-backup", "adaptive"} {
+		t.Run(mode, func(t *testing.T) {
+			addrs, err := SplitPeers("127.0.0.1:1234, 127.0.0.2:1234, [::1]:1234")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Unix(100, 0)
+			r := &UDPReverseServer{peers: newPeerSet(addrs), targets: make([]punchTarget, len(addrs))}
+			r.peers.now = func() time.Time { return now }
+			r.SetPeerMode(mode)
+			check := func(want int) {
+				t.Helper()
+				if got := r.nextPunch(now); got != want {
+					t.Fatalf("at %v got punch %d, want %d", now, got, want)
+				}
+				now = now.Add(punchEvery)
+			}
+			for range 5 {
+				check(0)
+			}
+			for range 5 {
+				check(1)
+			}
+			check(2)
+			for now.Before(r.peers.until[0]) {
+				r.targets[2].rxAt.Store(now.UnixNano())
+				check(-1)
+			}
+			// A live backup must not keep the primary from being probed.
+			r.targets[2].rxAt.Store(now.UnixNano())
+			check(0)
+			r.targets[0].rxAt.Store(now.UnixNano())
+			check(-1)
+			if r.cur != 0 || r.peers.failCount[0] != 0 || !r.peers.edges()[0].Up {
+				t.Fatal("primary did not recover")
+			}
+			now = now.Add(3 * time.Second)
+			check(0)
+		})
+	}
+}

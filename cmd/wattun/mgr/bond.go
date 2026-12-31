@@ -62,9 +62,16 @@ func bondAddReverse(n, c string, say func(string)) error {
 	if slices.Contains(strings.Split(cr, "+"), leg) {
 		return fmt.Errorf("%s already has the leg %s", n, leg)
 	}
-	ip := p2PublicIP() // not cachedPublicIP: its once-only cache would pin whatever answered first
-	if ip == "" {
-		return fmt.Errorf("this server's public address is not known yet (the exit server needs it to dial in); try again in a minute")
+	ips, mode, err := reverseSources(n)
+	if err != nil {
+		return err
+	}
+	if len(ips) < 2 {
+		ip := p2PublicIP() // not cachedPublicIP: its once-only cache would pin whatever answered first
+		if ip == "" {
+			return fmt.Errorf("this server's public address is not known yet (the exit server needs it to dial in); try again in a minute")
+		}
+		ips = []string{ip}
 	}
 	if v := engineVer(); !verGE(v, "4.1.2") {
 		return fmt.Errorf("this server runs wattun %s; a reverse leg needs 4.1.2 or newer on both servers: update first", v)
@@ -91,7 +98,8 @@ func bondAddReverse(n, c string, say func(string)) error {
 		return fmt.Errorf("no free port here for the exit server to dial in")
 	}
 	ps := fmt.Sprint(port)
-	say(fmt.Sprintf("The exit server dials %s:%s for the %s leg (a random free port; opened in the firewall).", ip, ps, leg))
+	peerVal := reversePeerList(ips, ps)
+	say(fmt.Sprintf("The exit server dials %s for the %s leg (a random free port; opened in the firewall).", peerVal, leg))
 	// the exit server may still carry this leg from an earlier switch that left it behind: appending it again
 	// wrote "...+tcp-rev+tcp-rev", which the engine refuses, and the exit tunnel stopped (field, 4.5.2). Re-point
 	// the old leg instead; the undo takes it out, since this side never listened for it.
@@ -100,12 +108,23 @@ func bondAddReverse(n, c string, say func(string)) error {
 		kNew, kUndo = kcar, strings.Join(slices.DeleteFunc(kl, func(x string) bool { return x == leg }), "+")
 	}
 	// the exit server first, while the pairing channel is surely up; it keeps dialing until this side listens
-	if _, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin,
-		"set": map[string]string{"carrier": kNew, "peer-" + leg: JoinHP(ip, ps)}}); err != nil || refused != "" {
-		return fmt.Errorf("the exit server did not take the change, nothing changed: %v%s", err, refused)
+	set := map[string]string{"carrier": kNew, "peer-" + leg: peerVal}
+	if mode != "" {
+		set["peer-mode"] = mode
+	}
+	legacy, err := editReversePeers(n, twin, set, false)
+	if err != nil {
+		return fmt.Errorf("the exit server did not take the change, nothing changed: %w", err)
+	}
+	if legacy {
+		say(legacyPeerNote)
 	}
 	undoThere := func() (string, error) {
-		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "set": map[string]string{"carrier": kUndo}, "drop": []string{"peer-" + leg}})
+		drop := []string{"peer-" + leg}
+		if mode != "" && !legacy && !strings.Contains(kUndo, "-rev") {
+			drop = append(drop, "peer-mode")
+		}
+		_, refused, err := KharejCall(n, "tunnel.edit", map[string]any{"name": twin, "set": map[string]string{"carrier": kUndo}, "drop": drop})
 		return refused, err
 	}
 	say("The exit server takes it. Opening the leg on this side ...")
@@ -139,7 +158,7 @@ func bondAddReverse(n, c string, say func(string)) error {
 	refused, err := undoThere()
 	_ = scepterRestoreLocal(n, counts)
 	bondRevUndoHere(n, leg, cr, ps)
-	why := fmt.Sprintf("the exit server could not reach %s:%s (a firewall in front of this server, or the path blocks that direction)", ip, ps)
+	why := fmt.Sprintf("the exit server could not reach %s (a firewall in front of this server, or the path blocks that direction)", peerVal)
 	if err != nil || refused != "" {
 		return fmt.Errorf("%s. This side is put back, but the exit server did not take the undo (%v%s): remove %s from its carrier there", why, err, refused, leg)
 	}

@@ -200,3 +200,101 @@ func TestPairingClaimLatestOnly(t *testing.T) {
 		t.Fatalf("expected just the three credential changes, read error %v", err)
 	}
 }
+
+func TestSrcPoolPeerMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode, pool string
+		server     bool
+		want       string
+	}{
+		{"", "active-backup", true, "active-backup"},
+		{"", "adaptive", true, "adaptive"},
+		{"", "active-backup", false, ""},
+		{"balanced", "active-backup", true, "balanced"},
+		{"adaptive", "balanced", true, "adaptive"},
+		{"active-backup", "balanced", true, "active-backup"},
+	} {
+		got, err := effectivePeerMode(tc.mode, tc.pool, tc.server)
+		if err != nil || got != tc.want {
+			t.Errorf("%+v: mode %q, err %v", tc, got, err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "peer.yml")
+	args := []string{"-config", path, "-mode", "server", "-carrier", "udp", "-reverse", "-key", "test",
+		"-listen", "127.0.0.1:0", "-peer", "127.0.0.1:1,127.0.0.1:2", "-pairing", "false", "-kernel-forward", "bad"}
+	for _, tc := range []struct{ yaml, flag, want string }{
+		{"adaptive", "", "bad -kernel-forward"},
+		{"replicate", "", "invalid -peer-mode"},
+		{"replicate", "balanced", "bad -kernel-forward"},
+		{"balanced", "unknown", "invalid -peer-mode"},
+	} {
+		if err := os.WriteFile(path, []byte("peer-mode: "+tc.yaml+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		argv := args
+		if tc.flag != "" {
+			argv = append(argv, "-peer-mode", tc.flag)
+		}
+		err := runTunnel(t.Context(), argv, tunnelRunOpts{daemonMode: true, logf: func(string, ...any) {}})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%+v: got %v", tc, err)
+		}
+	}
+}
+
+func TestSrcPoolBondSourceRoutes(t *testing.T) {
+	bases := []string{"udp", "h2c-rev", "tcp", "tls-rev", "gre-tcp"}
+	sources := []string{"192.0.2.1", "192.0.2.2", "2001:db8::1"}
+	peers := map[string]string{"udp": "192.0.2.10:44,[2001:db8::10]:44", "tcp": "192.0.2.11:45"}
+	peerFor := func(leg string) string {
+		if _, ok := peers[leg]; !ok {
+			t.Fatalf("unexpected expansion of %q", leg)
+		}
+		return peers[leg]
+	}
+	got := bondSourceRoutes(bases, sources, false, false, peerFor, "", "")
+	if len(got) != 2 || !slices.Equal(got["udp"], []sourceRoute{
+		{sources[0], "192.0.2.10:44"}, {sources[1], "192.0.2.10:44"}, {sources[2], "[2001:db8::10]:44"},
+	}) || !slices.Equal(got["tcp"], []sourceRoute{{sources[0], peers["tcp"]}, {sources[1], peers["tcp"]}}) {
+		t.Fatalf("routes %+v", got)
+	}
+	for _, tc := range []struct {
+		server, reverse bool
+		pool            []string
+	}{
+		{true, false, sources}, {false, true, sources}, {false, false, sources[:1]},
+	} {
+		if routes := bondSourceRoutes(bases, tc.pool, tc.server, tc.reverse, peerFor, "", ""); len(routes) > 0 {
+			t.Errorf("%+v: unexpected expansion %v", tc, routes)
+		}
+	}
+}
+
+func TestSrcPoolMixedBond(t *testing.T) {
+	budget := wat.HostProfile().DefaultPoolConns
+	for _, tc := range []struct {
+		carriers, pool, peerV6, labels string
+		conns                          int
+	}{
+		{"udp+h2c-rev+tls-rev", "127.0.0.1,::1", "[::1]:4443", "udp@127.0.0.1 + udp@::1 + h2c-rev + tls-rev", budget},
+		{"udp+h2c-rev+tls-rev", "::1,2001:db8::1", "", "udp + h2c-rev + tls-rev", budget},
+		{"tcp:up+h2c-rev", "127.0.0.1,::1", "[::1]:4443", "tcp@127.0.0.1:up + tcp@::1:up + h2c-rev", max(1, budget/2)},
+	} {
+		args := []string{"-mode", "client", "-carrier", tc.carriers, "-key", "test",
+			"-listen", "127.0.0.1:0", "-peer", "127.0.0.1:4443", "-peer-v6", tc.peerV6,
+			"-src-ip", "127.0.0.1", "-src-pool", tc.pool, "-sessions", "3", "-pairing", "false", "-map", "bad"}
+		var startup, labels string
+		err := runTunnel(t.Context(), args, tunnelRunOpts{daemonMode: true, logf: func(f string, a ...any) {
+			switch {
+			case strings.HasPrefix(f, "wattun %s up"):
+				startup = fmt.Sprintf(f, a...)
+			case strings.HasPrefix(f, "bonded carriers:"):
+				labels = fmt.Sprintf(f, a...)
+			}
+		}})
+		want := fmt.Sprintf("conns %d, sessions 1)", tc.conns)
+		if err == nil || !strings.Contains(err.Error(), "bad -map") || !strings.Contains(startup, want) || labels != "bonded carriers: "+tc.labels {
+			t.Fatalf("pool %q: startup %q labels %q err %v", tc.pool, startup, labels, err)
+		}
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -459,20 +460,64 @@ func SplitPeers(peer string) ([]string, error) {
 	return out, nil
 }
 
-// peerSet orders the addresses a pool slot tries: slot i starts at address i%n (so the slots spread evenly), then the
-// others in turn. An address that failed recently goes last, so a dead one costs a dial only when nothing else works;
-// a slot moves on to the next address right after a dial error and backs off only when every address failed.
+// peerSet shares dial health between slots. Balanced slots have different home
+// addresses. Ordered slots prefer the first available peer, even after recovery.
 type peerSet struct {
-	addrs []string
-	mu    sync.Mutex
-	fail  []time.Time // last failed dial per address
-	up    []int8      // 0 never tried, 1 last dial worked, -1 last dial failed
+	addrs     []string
+	mu        sync.Mutex
+	mode      string
+	now       func() time.Time
+	fail      []time.Time // last failure for balanced mode
+	failCount []int
+	until     []time.Time
+	up        []int8 // 0 never tried, 1 last dial worked, -1 last dial failed
 }
 
 const peerAvoid = 30 * time.Second
 
 func newPeerSet(addrs []string) *peerSet {
-	return &peerSet{addrs: addrs, fail: make([]time.Time, len(addrs)), up: make([]int8, len(addrs))}
+	n := len(addrs)
+	return &peerSet{addrs: addrs, now: time.Now, fail: make([]time.Time, n),
+		failCount: make([]int, n), until: make([]time.Time, n), up: make([]int8, n)}
+}
+
+func (p *peerSet) SetMode(mode string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch mode {
+	case "active-backup", "adaptive":
+		// Slot zero can finish its first dial before the caller sets the mode.
+		if !p.orderedLocked() {
+			for i, failed := range p.fail {
+				if !failed.IsZero() {
+					p.failCount[i], p.until[i] = 1, failed.Add(10*time.Second)
+				}
+			}
+		}
+		p.mode = mode
+	default:
+		p.mode = "balanced"
+	}
+}
+
+// orderedLocked requires p.mu.
+func (p *peerSet) orderedLocked() bool {
+	return p.mode == "active-backup" || p.mode == "adaptive"
+}
+
+func (p *peerSet) ordered() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.orderedLocked()
+}
+
+func (p *peerSet) primaryReady(curIdx int) bool {
+	if curIdx <= 0 || len(p.addrs) == 0 {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.orderedLocked() && (p.until[0].IsZero() || !p.now().Before(p.until[0]))
 }
 
 // order lists the address indexes slot should try, in order.
@@ -480,14 +525,25 @@ func (p *peerSet) order(slot int) []int {
 	n := len(p.addrs)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	now, ordered := p.now(), p.orderedLocked()
+	if ordered {
+		slot = 0
+	}
 	var good, bad []int
 	for k := 0; k < n; k++ {
 		i := (slot + k) % n
-		if !p.fail[i].IsZero() && time.Since(p.fail[i]) < peerAvoid {
+		avoid := !p.fail[i].IsZero() && now.Sub(p.fail[i]) < peerAvoid
+		if ordered {
+			avoid = now.Before(p.until[i])
+		}
+		if avoid {
 			bad = append(bad, i)
 		} else {
 			good = append(good, i)
 		}
+	}
+	if ordered {
+		slices.SortStableFunc(bad, func(a, b int) int { return p.until[a].Compare(p.until[b]) })
 	}
 	return append(good, bad...)
 }
@@ -497,8 +553,15 @@ func (p *peerSet) mark(i int, ok bool) {
 	defer p.mu.Unlock()
 	if ok {
 		p.up[i], p.fail[i] = 1, time.Time{}
-	} else {
-		p.up[i], p.fail[i] = -1, time.Now()
+		p.failCount[i], p.until[i] = 0, time.Time{}
+		return
+	}
+	now := p.now()
+	p.up[i], p.fail[i] = -1, now
+	if p.orderedLocked() {
+		p.failCount[i]++
+		delay := min(10*time.Second<<min(p.failCount[i]-1, 5), 5*time.Minute)
+		p.until[i] = now.Add(delay)
 	}
 }
 

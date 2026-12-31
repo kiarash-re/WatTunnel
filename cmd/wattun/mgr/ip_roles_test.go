@@ -94,11 +94,11 @@ func TestApplyTunnelIPConfigPathTraversalAndValidation(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name                             string
-		bind                             string
-		pool                             []string
-		mode, peerV4, peerV6             string
-		wantSubstr                       string
+		name                 string
+		bind                 string
+		pool                 []string
+		mode, peerV4, peerV6 string
+		wantSubstr           string
 	}{
 		{"bad bind", "not-an-ip", nil, "", "", "", "invalid bind"},
 		{"bad src-pool", "", []string{"192.0.2.1", "bad"}, "", "", "", "invalid source pool"},
@@ -183,5 +183,152 @@ func TestVBindAndCheckOptionMultiIP(t *testing.T) {
 	}
 	if got := Cfg("ir", "bind"); got != "10.0.0.5,2001:db8::1" {
 		t.Fatalf("normalized bind = %q, want 10.0.0.5,2001:db8::1", got)
+	}
+}
+
+func reverseSyncSetup(t *testing.T, config string) *[]map[string]any {
+	t.Helper()
+	writeTestYml(t, setTempConf(t), "ir", "mode: client\n"+config)
+	oldTwin, oldCall, oldIP := ipRolesTwin, ipRolesKharejCall, ipRolesOwnIP
+	t.Cleanup(func() {
+		ipRolesTwin, ipRolesKharejCall, ipRolesOwnIP = oldTwin, oldCall, oldIP
+	})
+	ipRolesTwin = func(name string, names []string) string {
+		if name != "ir" || names != nil {
+			t.Fatalf("unexpected twin lookup: %q, %v", name, names)
+		}
+		return "kh"
+	}
+	ipRolesOwnIP = func() string { return "192.0.2.99" }
+	var edits []map[string]any
+	ipRolesKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
+		if via != "ir" || cmd != "tunnel.edit" || args["name"] != "kh" {
+			t.Fatalf("unexpected call: %q %q %v", via, cmd, args)
+		}
+		edits = append(edits, args)
+		return nil, "", nil
+	}
+	return &edits
+}
+
+func TestSyncReverseSrcPool(t *testing.T) {
+	const reverse = "reverse: true\ncarrier: tls\nlisten: \":4443\"\n"
+	const pool = "src-pool: 2001:db8::2,192.0.2.1,192.0.2.9\n"
+	for _, tc := range []struct {
+		name, cfg string
+		set       map[string]string
+	}{
+		{"full", reverse + pool + "src-pool-mode: adaptive\n", map[string]string{
+			"peer": "[2001:db8::2]:4443,192.0.2.1:4443,192.0.2.9:4443", "peer-mode": "adaptive",
+		}},
+		{"bonded", "carrier: udp+h2c-rev+tls-rev\nlisten-h2c-rev: 0.0.0.0:20443\nlisten-tls-rev: [::]:20444\n" + pool, map[string]string{
+			"peer-h2c-rev": "[2001:db8::2]:20443,192.0.2.1:20443,192.0.2.9:20443",
+			"peer-tls-rev": "[2001:db8::2]:20444,192.0.2.1:20444,192.0.2.9:20444",
+			"peer-mode":    "active-backup",
+		}},
+		{"single", reverse + "src-ip: 192.0.2.7\n", map[string]string{"peer": "192.0.2.7:4443"}},
+		{"one pool member", reverse + "src-pool: 2001:db8::7\nsrc-ip: 192.0.2.7\n", map[string]string{"peer": "[2001:db8::7]:4443"}},
+		{"auto", reverse, map[string]string{"peer": "192.0.2.99:4443"}},
+		{"direct", "carrier: udp+tls\n" + pool, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edits := reverseSyncSetup(t, tc.cfg)
+			if note, err := SyncReverseSrcPool("ir"); err != nil || note != "" {
+				t.Fatalf("sync: %q, %v", note, err)
+			}
+			var want []map[string]any
+			if tc.set != nil {
+				args := map[string]any{"name": "kh", "set": tc.set}
+				if tc.set["peer-mode"] == "" {
+					args["drop"] = []string{"peer-mode"}
+				}
+				want = append(want, args)
+			}
+			if !reflect.DeepEqual(*edits, want) {
+				t.Fatalf("edits = %v, want %v", *edits, want)
+			}
+		})
+	}
+}
+
+func TestSyncReverseLegacyExit(t *testing.T) {
+	for _, tc := range []struct{ name, cfg, peer string }{
+		{"set", "src-pool: 2001:db8::1,192.0.2.7\n", "[2001:db8::1]:4443,192.0.2.7:4443"},
+		{"drop", "src-ip: 192.0.2.7\n", "192.0.2.7:4443"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edits := reverseSyncSetup(t, "reverse: true\nlisten: :4443\n"+tc.cfg)
+			record := ipRolesKharejCall
+			ipRolesKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
+				record(via, cmd, args)
+				if len(*edits) == 1 {
+					return map[string]any{"key": "peer-mode"}, "unknown config key", nil
+				}
+				return nil, "", nil
+			}
+			if note, err := SyncReverseSrcPool("ir"); err != nil || note == "" || len(*edits) != 2 {
+				t.Fatalf("sync: %q, %v, edits=%v", note, err, *edits)
+			}
+			first := (*edits)[0]
+			if tc.name == "set" && first["set"].(map[string]string)["peer-mode"] != "active-backup" || tc.name == "drop" && !reflect.DeepEqual(first["drop"], []string{"peer-mode"}) {
+				t.Fatalf("first edit = %v", first)
+			}
+			want := map[string]any{"name": "kh", "set": map[string]string{"peer": tc.peer}}
+			if !reflect.DeepEqual((*edits)[1], want) {
+				t.Fatalf("retry = %v, want %v", (*edits)[1], want)
+			}
+		})
+	}
+}
+
+func TestSyncReverseNoTwinOrInvalidListen(t *testing.T) {
+	edits := reverseSyncSetup(t, "carrier: tls+tcp-rev\nlisten-tcp-rev: :65536\n")
+	if _, err := SyncReverseSrcPool("ir"); err == nil {
+		t.Fatal("accepted invalid listen port")
+	}
+	ipRolesTwin = func(string, []string) string { return "" }
+	if note, err := SyncReverseSrcPool("ir"); err != nil || note != "" || len(*edits) != 0 {
+		t.Fatalf("unpaired: %q, %v, edits=%v", note, err, *edits)
+	}
+}
+
+func TestApplyTunnelIPConfigReverseOffline(t *testing.T) {
+	edits := reverseSyncSetup(t, "reverse: true\nlisten: :4443\n")
+	record := ipRolesKharejCall
+	ipRolesKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
+		record(via, cmd, args)
+		return nil, "", os.ErrDeadlineExceeded
+	}
+	if err := ApplyTunnelIPConfig("ir", "", []string{"2001:db8::7", "192.0.2.2"}, "balanced", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(*edits) != 1 || Cfg("ir", "src-pool") != "2001:db8::7,192.0.2.2" || Cfg("ir", "src-pool-mode") != "balanced" {
+		t.Fatalf("edits=%v, local=%+v", *edits, tunnelIPs("ir"))
+	}
+}
+
+func TestSyncReverseUnrelatedRefusal(t *testing.T) {
+	edits := reverseSyncSetup(t, "reverse: true\nlisten: :4443\nsrc-pool: 192.0.2.1,192.0.2.2\n")
+	record := ipRolesKharejCall
+	ipRolesKharejCall = func(via, cmd string, args map[string]any) (map[string]any, string, error) {
+		record(via, cmd, args)
+		return nil, "permission denied", nil
+	}
+	if _, err := SyncReverseSrcPool("ir"); err == nil || !strings.Contains(err.Error(), "permission denied") || len(*edits) != 1 {
+		t.Fatalf("refusal: %v, edits=%v", err, *edits)
+	}
+}
+
+func TestApplyTunnelIPConfigRestoreSingle(t *testing.T) {
+	edits := reverseSyncSetup(t, "reverse: true\nlisten: :4443\nsrc-pool: 192.0.2.1,192.0.2.2\nsrc-pool-mode: balanced\n")
+	v := tunnelIPs("ir")
+	single := "[2001:db8::8]"
+	v.SrcPool, v.SrcPoolMode, v.ReverseSrcIP = nil, "", &single
+	if err := applyTunnelIPConfig("ir", v); err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]any{{"name": "kh", "set": map[string]string{"peer": "[2001:db8::8]:4443"}, "drop": []string{"peer-mode"}}}
+	if !reflect.DeepEqual(*edits, want) || Cfg("ir", "src-ip") != "2001:db8::8" || Cfg("ir", "src-pool") != "" || Cfg("ir", "src-pool-mode") != "" {
+		t.Fatalf("unexpected single-IP revert: %v, local=%+v", *edits, tunnelIPs("ir"))
 	}
 }
