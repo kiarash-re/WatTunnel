@@ -1,5 +1,5 @@
 // Existing tunnels only. Pair and create still use the original test and picker.
-import {h,btn,ico,spin,pillOf,seg,pickOne,speedStr} from './ui.js';
+import {h,btn,ico,spin,pillOf,seg,pickOne,speedVal,rateUnit} from './ui.js';
 import {act,enc,tun} from './store.js';
 import {CAR,SHAPES,PRESETS,testPick,presetName} from './carriers.js';
 
@@ -12,11 +12,12 @@ const describe={
 };
 export function retestOptions(initial={}){
   let mode=initial.mode||'full',policy=initial.policy||'balanced';
-  const hint=h('p.hint',{'aria-live':'polite'},describe[mode]),pick=testPick({cur:PRESETS[initial.preset]?.[1]?initial.preset:'normal'});
+  const hint=h('p.hint',{'aria-live':'polite'},describe[mode]),pick=testPick({compact:true,cur:PRESETS[initial.preset]?.[1]?initial.preset:'normal'});
   const options=h('div.rt-options',null,
     h('div',null,h('span.fl',null,'Test mode'),seg(modes,mode,v=>{mode=v;hint.textContent=describe[v]},'Test mode')),
     h('div',null,h('span.fl',null,'Rank by'),pickOne(policies,policy,v=>{policy=v},'Rank by')));
-  const box=h('div.rt-form',null,options,hint,pick);
+  options.querySelector('[aria-pressed=true]')?.setAttribute('autofocus','');
+  const box=h('div.rt-form',null,options,hint,h('span.fl',null,'Carriers'),pick);
   box.value=()=>({...pick.value(),mode,policy});
   box.wrong=pick.wrong;
   return box;
@@ -44,6 +45,7 @@ export function orderedRows(p){
 export const REVCAP=new Set(['tcp','tls','ws','wss','h2','h2c','grpc']);
 const bondable=new Set([...REVCAP,'icmp','udp','gre','gre-plain','ipip']);
 const fixedCarriers=new Set([...CAR.map(c=>c[0]).filter(c=>c!=='udp-hop'),...SHAPES]);
+const matrixLabel=l=>l.includes('→')||l.includes(' · entry ');
 const reverse=l=>l.endsWith(' reverse');
 const base=l=>l.split(' ')[0];
 const legs=t=>(t.carrier||'').split('+').map(l=>l.split(':')[0]);
@@ -72,7 +74,7 @@ export function addLegCarrier(t,l){
   return current.length<8&&current.every(c=>bondable.has(c.replace(/-rev$/,'')))&&!current.includes(key)?base(l):'';
 }
 export function selectionAction(t,labels){
-  if(!t||!labels.length||labels.some(l=>l.includes('→')))return null;
+  if(!t||!labels.length||labels.some(matrixLabel))return null;
   if(t.auto){
     if(labels.length>1&&!canBuildBond(labels,t.paired))return null;
     return {path:'use',body:{labels},label:labels.length>1?'Build bond':'Switch'};
@@ -95,29 +97,54 @@ function apply(t,labels,leg=false){
 }
 const stateText=s=>s[0].toUpperCase()+s.slice(1);
 const status=r=>pillOf(r.state==='working'?'up':r.state==='skipped'?'off':r.ok?'slow':'down',stateText(r.state));
-function metrics(r){
-  const parts=[r.down>0?speedStr(r.down)+' down':'– down',r.up>0?speedStr(r.up)+' up':'– up'];
-  if(r.rtt>0)parts.push(r.rtt+' ms RTT');
-  if(r.loss!=null)parts.push(r.loss+'% loss');
-  if(r.jitter!=null&&r.rtt>0)parts.push(r.jitter+' ms jitter');
-  return h('div.rt-metrics.n',null,parts.map(v=>h('span',null,v)));
+function reportRow(l,r,applied,control,add,peak){
+  if(!r.ok)return h('div.rt-fail',null,h('b',null,l),status(r),h('span.mut',null,r.why));
+  const rate=v=>v>0?speedVal(v).toFixed(1):'–';
+  const facts=[r.loss!=null&&r.loss+'% loss',r.rtt>0&&r.jitter!=null&&r.jitter+' ms jitter',r.why].filter(Boolean);
+  const width=peak&&r.down>0?r.down/peak*100:0;
+  const label=l.replace(/ reverse$/,' rev').replace(/ via CDN$/,' CDN');
+  if(add){
+    add.setAttribute('aria-label',add.textContent.trim()+' · '+l);
+    add.setAttribute('title',add.textContent.trim()+' · '+l);
+  }
+  const summary=h('summary.rt-line.n',{title:l+' · '+stateText(r.state)},
+    h('b',null,applied?'✓ ':'',label),h('div.trk'+(width===100?'.g':''),{'aria-hidden':true},h('i',{css:{width:width+'%'}})),
+    h('span',null,rate(r.down)),h('span',null,rate(r.up)),h('span',null,r.rtt>0?Math.round(r.rtt):'–'),ico('chev'));
+  return h('div.rt-row',null,control,h('details',{'data-label':l},summary,
+    h('div.rt-extra',null,h('b',null,l),status(r),applied&&pillOf('up','In use'),facts.join(' · '))),add);
 }
-function reportRow(l,r,applied,control,add){
-  return h('div.rt-row',null,control,h('div.rt-info',null,
-    h('div.rt-name',null,h('b',null,l),status(r),applied&&pillOf('up','In use')),
-    r.ok&&metrics(r),r.why&&h('div.mut',null,r.why)),add);
+function progress(p,run){
+  const rows=[...p.rows],n=Math.max(p.plan||0,rows.length);
+  if(!n)return null;
+  // A large matrix can have more results than pixels in the dialog.
+  const size=Math.min(n,64),marks=Array.from({length:size},(_,i)=>{
+    const start=Math.floor(i*n/size),end=Math.floor((i+1)*n/size);
+    const group=rows.slice(start,end);
+    const state=run&&(group.some(([l])=>l===p.now)||!p.phase&&start<=rows.length&&end>rows.length)?'now':
+      group.some(([,r])=>!r.ok)?'bad':group.length?'ok':'';
+    return h('i',{class:state,title:group.map(([l,r])=>l+' · '+stateText(r.state)).join(', ')});
+  });
+  return h('div.pst.rt-progress',{'aria-hidden':true},marks);
 }
 
 // A completed report is rendered once, preserving keyboard focus and the
 // user's selection when the jobs list polls again.
 export function reportView(box){
-  let previous,previousState;
+  let previous;
   return (p,j)=>{
     if(!p||(!p.rows.size&&!p.plan&&!p.mode))return false;
-    if(previousState===j.state&&(previous===p||j.state==='running'&&previous?.lines.length===p.lines.length&&previous.lines.at(-1)===p.lines.at(-1)))return true;
-    previous=p;
-    previousState=j.state;
-    const run=j.state==='running',matrix=p.mode==='matrix'||[...p.rows.keys()].some(l=>l.includes('→')),t=tun(p.tun||j.tunnel);
+    const run=j.state==='running',matrix=p.mode==='matrix'||[...p.rows.keys()].some(matrixLabel),t=tun(p.tun||j.tunnel);
+    const key=JSON.stringify([j.state,p.lines??[...p.rows],p.mode,p.policy,p.rank,p.plan,p.now,p.phase,p.truncated,[...p.applied],
+      t?.name,t?.auto,t?.paired,t?.reverse,t?.carrier,rateUnit()]);
+    if(previous===key)return true;
+    previous=key;
+    const expanded=new Set();
+    let failuresOpen;
+    for(const d of box.querySelectorAll('details')){
+      const label=d.getAttribute('data-label');
+      if(label==null)failuresOpen=d.open;
+      else if(d.open)expanded.add(label);
+    }
     const confirmed=!matrix&&matchesSelection(t,[...p.applied]);
     const good=orderedRows(p),other=[...p.rows].filter(([,r])=>!r.ok);
     const info=[p.mode&&stateText(p.mode),p.policy&&('Rank by '+stateText(p.policy)),presetName(p.preset)].filter(Boolean);
@@ -125,7 +152,10 @@ export function reportView(box){
     const header=h('div.rt-head',null,h('b',null,good.length+' connected'),h('span.mut',null,[count,...info].join(' · ')));
     const note=h('div.rt-note.mut',{'aria-live':'polite'});
     const board=h('div.rt-board'),actions=h('div.pickb.rt-actions',{hidden:true});
-    box.replaceChildren(header,note,board,actions);
+    box.replaceChildren(header);
+    const strip=progress(p,run);
+    if(strip)box.append(strip);
+    box.append(note,board,actions);
     if(run)note.append(spin(),p.phase===2?' Confirming':p.phase?' Measuring':' Checking connectivity',p.now?' · '+p.now:'…');
     else if(matrix)note.textContent=describe.matrix;
     else if(!good.length)note.textContent=p.rows.size?'No confirmed connections.':'No carrier results were recorded.';
@@ -148,6 +178,9 @@ export function reportView(box){
       go.lastChild.textContent=action?.label||'Switch';
       say.textContent=same?'Already in use':sel.size?labels.join(' + '):'Select one carrier to switch, or up to eight compatible legs to build a bond.';
     }
+    const peak=good.reduce((max,[,r])=>Math.max(max,r.down||0),0);
+    if(good.length)board.append(h('div.rt-line.rt-columns.mut',null,
+      h('b',null,'Carrier'),h('span',null,'Download'),h('span',null,'↓ '+rateUnit()),h('span',null,'↑ '+rateUnit()),h('span',null,'ms')));
     for(const [l,r] of good){
       const inUse=confirmed&&p.applied.has(l);
       let control,add;
@@ -155,15 +188,20 @@ export function reportView(box){
         if(t.auto){
           control=h('button.ckb',{type:'button',role:'checkbox','aria-label':'Select '+l,onclick:()=>{sel.has(l)?sel.delete(l):sel.add(l);paint()}},ico('check'));
           checks.set(l,control);
-        }else if(selectionAction(t,[l]))add=btn('Switch','',()=>apply(t,[l]));
+        }else if(selectionAction(t,[l]))add=btn('Switch','',()=>apply(t,[l]),'swap');
         if(addLegCarrier(t,l))add=btn('Add as Leg','',()=>apply(t,[l],true),'plus');
       }
-      board.append(reportRow(l,r,inUse,control,add));
+      const row=reportRow(l,r,inUse,control,add,peak);
+      if(expanded.has(l))row.querySelector('details').open=true;
+      row.setAttribute('data-state',r.state);
+      if(inUse)row.setAttribute('data-current','');
+      board.append(row);
     }
+    if(checks.size)board.setAttribute('data-checks','');
     if(checks.size){actions.hidden=false;actions.append(say,go);paint()}
     if(other.length){
-      const details=h('details.mo',{open:!good.length},h('summary',null,'Failed or skipped ('+other.length+')'),
-        h('div.rt-board',null,other.map(([l,r])=>reportRow(l,r,false))));
+      const details=h('details.mo',{open:failuresOpen??!good.length},h('summary',null,'Failed or skipped ('+other.length+')'),
+        h('div.rt-failures',null,other.map(([l,r])=>reportRow(l,r,false))));
       box.append(details);
     }
     return true;

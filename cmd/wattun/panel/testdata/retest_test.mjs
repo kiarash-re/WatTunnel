@@ -76,7 +76,7 @@ class Element {
   contains(){return false}
   removeAttribute(k){delete this.attrs[k]}
   classList={remove(){}};
-  style={setProperty(){}};
+  style={setProperty(k,v){this[k]=v}};
 }
 document.createElement=tag=>new Element(tag);
 document.createElementNS=(_,tag)=>new Element(tag);
@@ -98,7 +98,31 @@ await runTest('east',{pick:'best'});
 await runTest('east',{mode:'quick',policy:'bond',carriers:['udp/d']});
 assert.deepEqual(posts.splice(0),[['api/tunnels/east/retest',{mode:'full',policy:'balanced'}],
   ['api/tunnels/east/retest',{mode:'quick',policy:'bond',carriers:['udp/d']}]]);
+const polling=new Element('div'),update=reportView(polling);
+update(p,{...j,state:'done'});
+const checkbox=button(polling,'Select tls');
+checkbox.fire('click');
+update(parse({log:[...log]}),{...j,state:'done'});
+assert.equal(button(polling,'Select tls'),checkbox);
+assert.equal(checkbox.getAttribute('aria-checked'),'true');
+S.ov.tunnels=[fixed];
+update(p,{...j,state:'done'});
+assert.ok(!button(polling,'Select tls'));
+S.ov.tunnels=[t];
+const liveBox=new Element('div'),refresh=reportView(liveBox);
+refresh(p,j);
+liveBox.querySelector('details').open=true;
+refresh(parse({log:[...log,'ATNOW=udp']}),j);
+assert.ok(liveBox.querySelector('details').open);
+assert.doesNotMatch(show(savedReport(t.name,{rows:['ok|tls|1|2|0|connected||0|0']})).textContent,/ms jitter/);
 const view=show(p);
+const tracks=view.querySelectorAll('div').filter(e=>e.className?.split(' ').includes('trk'));
+assert.equal(tracks.length,5);
+assert.equal(tracks[0].children[0].style.width,'60%');
+assert.equal(tracks[3].children[0].style.width,'100%');
+assert.equal(tracks[4].children[0].style.width,'0%');
+assert.equal(view.querySelectorAll('div').find(e=>e.className==='pst rt-progress').children.length,8);
+assert.equal(buttons(show(savedReport(t.name,{rows:['ok|tls reverse · entry ::1|2|3|4']}))).length,0);
 assert.doesNotMatch(view.textContent,/In use|NaN|\b0\.0 MB\/s up/);
 for(const label of ['Gaming','Partial','Connected','Working','Slow','Unstable','Unreachable','Error','Skipped','upload timeout','1.5 ms jitter','8% loss'])
   assert.ok(view.textContent.includes(label),label);

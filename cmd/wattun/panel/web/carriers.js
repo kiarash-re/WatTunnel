@@ -30,7 +30,7 @@ export function testPick(o={}){const ext=o.ext!==false;let cur=o.cur||'normal';c
     const col=(kind,l)=>h('button.lk',{type:'button','aria-label':'Tick or clear the column '+l,onclick:()=>{const ks=cells.map(c=>c[0]).filter(k=>k.split('/')[1]===kind),all=ks.every(k=>sel.has(k));ks.forEach(k=>all?sel.delete(k):sel.add(k));paint()}},l);
     const line=([k,n,d,,kinds])=>{const id=k==='udp-hop'?'udp/d/hop':k+'/d';return h('div.cpr',null,h('span',null,h('b',null,n),h('span.dim',null,d)),mk(id,n+' direct'),kinds.includes('r')&&o.rev!==false?mk(k+'/r',n+' reverse'):h('i'),kinds.includes('c')?mk(k+'/c',n+' through Cloudflare'):h('i'))};
     const rows=CAR.filter(c=>ext||!['ptcp','spray','gre-tcp','gre-tcp-plain','ipip-tcp'].includes(c[0])).map(line);if(ext)rows.push(h('div.cpr.cph',null,h('span.mut',null,'Disguises'),h('i'),h('i'),h('i')),...SHAPES.map(k=>line([k,k,'','','d'])));
-    paint();return h('div.cpl',null,h('div.cpr.cph.top',null,every,col('d','Direct'),o.rev===false?h('i'):col('r','Reverse'),col('c','Cloudflare')),h('div.cps',null,rows))}
+    paint();return h('div.cpl',null,h('div.cpr.cph.top',null,every,col('d','Direct'),o.rev===false?h('i'):col('r','Reverse'),col('c',o.compact?'CDN':'Cloudflare')),h('div.cps',null,rows))}
   cnt();box.value=()=>cur==='custom'?{carriers:[...sel]}:{test:cur};box.name=()=>cur;
   box.wrong=()=>cur==='custom'&&!sel.size?'Tick at least one carrier to test':'';box.needsDomain=()=>cur==='custom'&&[...sel].every(k=>k.endsWith('/c'));return box}
 /* carrierPick({rev, car, here, far, on(rev, car)}): the direction as two drawings, then the carriers by what they look like */
