@@ -287,6 +287,21 @@ func (j *jobs) ctl(id, line string) error {
 	return err
 }
 
+// A process signal can interrupt a carrier commit or rollback. The tunnel's
+// operation ID is the only safe way to request cancellation. The separate
+// skip/stop controls remain cooperative and stop can apply partial results.
+func (m jobMeta) carrierManaged() bool {
+	switch m.Kind {
+	case "retest", "use", "carrier", "matrix", "auto-optimize":
+		return true
+	case "tool":
+		// Older transient units can survive a panel upgrade.
+		return m.Title == "Re-test every auto tunnel now" ||
+			strings.HasPrefix(m.Title, "Find the best anti-censorship for ")
+	}
+	return false
+}
+
 // Claim cancellation under the same lock used by finish. A second request
 // must not signal a group again or race a unit's final status write.
 func (j *jobs) cancel(v JobView) error {
@@ -301,6 +316,12 @@ func (j *jobs) cancel(v JobView) error {
 		j.mu.Unlock()
 		cancel() // finish clears the flag when the callback actually returns
 		return nil
+	}
+	// A context callback is cooperative. Never send process signals to
+	// a carrier job, even when its original panel has restarted.
+	if v.carrierManaged() {
+		j.mu.Unlock()
+		return fmt.Errorf("use Carrier control on the tunnel page to request a safe cancellation")
 	}
 	pid, done := j.groups[id], j.reaped[id]
 	if v.Unit != "" {
@@ -431,7 +452,7 @@ func (j *jobs) get(id string) (JobView, bool) {
 		return v, true
 	}
 	mine := j.running[id]
-	cancellable := v.Unit != "" || j.groups[id] > 0 || j.cancels[id] != nil
+	cancellable := j.cancels[id] != nil || (!v.carrierManaged() && (v.Unit != "" || j.groups[id] > 0))
 	j.mu.Unlock()
 	rc, err := os.ReadFile(j.path(id, "rc"))
 	if err == nil && len(rc) != 0 {

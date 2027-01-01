@@ -1065,6 +1065,18 @@ func (mgrBackend) PairRotate(via []string) error {
 func (mgrBackend) PairForget(name string) error  { return mgr.PairForget(name) }
 func (mgrBackend) PanelFirewall(open, close int) { mgr.PanelFirewall(open, close) }
 
+func (mgrBackend) CarrierOperation(name string) map[string]any {
+	return mgr.CarrierOperation(name)
+}
+
+func (mgrBackend) CancelCarrierOperation(name, id string) error {
+	return mgr.CancelCarrierOperation(name, id)
+}
+
+func (mgrBackend) SetCarrierCooldown(name string, seconds int) error {
+	return mgr.SetCarrierCooldown(name, seconds)
+}
+
 func (mgrBackend) SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 	defer dropTunnels()
 	return mgr.SwitchCarrier(name, carrier, say)

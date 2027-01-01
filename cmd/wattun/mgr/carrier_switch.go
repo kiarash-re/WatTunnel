@@ -107,8 +107,12 @@ func exitResponds(vias []string) bool {
 // SwitchCarrier normally coordinates both ends. With an unreachable exit,
 // a down Auto tunnel can try a saved listener and roll back just the entry.
 func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
+	var op *carrierOp
 	logf := func(format string, a ...any) {
 		msg := fmt.Sprintf(format, a...)
+		if op != nil {
+			op.progress(msg)
+		}
 		if say != nil {
 			say("%s", msg)
 		} else {
@@ -118,6 +122,16 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 	if name == "" || !fileExists(filepath.Join(P.Conf, name+".yml")) {
 		return fmt.Errorf("no tunnel named '%s'", name)
 	}
+	if !IsValidSwitchCarrier(carrier) {
+		return fmt.Errorf("invalid carrier '%s': pick a valid non-auto carrier", carrier)
+	}
+	var lockErr error
+	op, lockErr = acquireManual(name, "manual-switch")
+	if lockErr != nil {
+		return lockErr
+	}
+	defer op.close()
+	op.progress("Checking carrier and exit routes")
 	if Role(name) != "Iran" || IsLink(name) {
 		return fmt.Errorf("'%s' is not an entry tunnel", name)
 	}
@@ -128,19 +142,13 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 	if strings.Contains(prevCarrier, "+") {
 		return fmt.Errorf("'%s' is a bonded tunnel (%s); atomic carrier switch is not supported on bonded tunnels", name, prevCarrier)
 	}
-	if !IsValidSwitchCarrier(carrier) {
-		return fmt.Errorf("invalid carrier '%s': pick a valid non-auto carrier", carrier)
-	}
 	if prevCarrier == carrier {
 		logf("%s already uses %s.", name, carrier)
-		return nil
+		if err := op.commit(); err != nil {
+			return err
+		}
+		return op.markManual()
 	}
-	unlock, ok := lockTest(name)
-	if !ok {
-		return fmt.Errorf("another operation is already running on %s", name)
-	}
-	defer unlock()
-
 	vias := switchCarrierVias(name)
 	if len(vias) == 0 {
 		return fmt.Errorf("'%s' has no live pairing to its exit server; cannot switch carrier on both ends", name)
@@ -165,7 +173,7 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 		}
 		ip6Tidy(name)
 		logf("Switched %s to %s — link is up.", name, target)
-		return nil
+		return op.markManual()
 	}
 	restoreEntry := func() string {
 		if err := scepterRestoreLocal(name, saved); err != nil {
@@ -178,6 +186,9 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 	if localParams, port, ok := offlineListener(name, carrier); ok && get(linkStats(name), "alive") == "false" && !exitResponds(vias) {
 		if get(linkStats(name), "alive") != "false" {
 			return fmt.Errorf("cannot confirm the link is still down; retry the switch")
+		}
+		if err := op.commit(); err != nil {
+			return err
 		}
 		logf("Exit management unavailable. Trying %s on the entry using the saved Auto plan. Exit unchanged.", carrier)
 		return applyEntry(carrier, localParams, port, func(reason string) error {
@@ -250,6 +261,9 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 		return lastVia, lastP, lastCode, lastErr
 	}
 
+	if err := op.commit(); err != nil {
+		return err
+	}
 	logf("Switching exit tunnel %s from %s to %s ...", twin, orStr(prevCarrier, "?"), carrier)
 	activeVia, resParams, code, err := callChange(vias, carrier, params)
 	if err != nil {

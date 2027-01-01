@@ -975,7 +975,7 @@ func healSpawn(stamp string, every time.Duration, unit string, extra []string, a
 
 func healRetest(n string) {
 	envLogger("wattun-heal", "tunnel "+n+" still down after restarts, testing the other connection types")
-	healSpawn(filepath.Join(P.Run, n+".retest"), 30*time.Minute, P.Prefix+"-autoretest-"+n, nil, "auto-retest", n, "--yes")
+	healSpawn(filepath.Join(P.Run, n+".retest"), 30*time.Minute, P.Prefix+"-autoretest-"+n, []string{"--setenv=WAT_AUTO_HEAL=1"}, "auto-retest", n, "--yes")
 }
 
 func healMatrix(n string) {
@@ -1087,6 +1087,9 @@ func heal() {
 		if Role(n) != "Iran" || !snapEnabled(n) {
 			continue
 		}
+		if _, left := carrierCooldown(n); left > 0 {
+			continue
+		}
 		f := filepath.Join(P.Run, n+".down")
 		cyc := filepath.Join(P.Run, n+".cycles")
 		bf := filepath.Join(P.Run, n+".sla_breach")
@@ -1119,8 +1122,18 @@ func heal() {
 		if cnt < 3 {
 			continue
 		}
+		op, err := acquireBackground(n, "auto-heal")
+		if err != nil {
+			continue
+		}
+		op.progress("Restarting unresponsive tunnel")
+		if err := op.commit(); err != nil {
+			op.close()
+			continue
+		}
 		envLogger("wattun-heal", fmt.Sprintf("tunnel %s down for %d checks, restarting", n, cnt))
 		_ = Systemctl("restart", Unit(n))
+		op.close()
 		_ = os.Remove(f)
 		c := readInt(cyc) + 1
 		writeInt(cyc, c)

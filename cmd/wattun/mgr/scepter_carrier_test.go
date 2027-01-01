@@ -145,6 +145,9 @@ func TestScepterParseAutoRows(t *testing.T) {
 // ---- the local follow: yml rewrite, save/restore, restart + revert ----
 
 func scepterCarrierTestConf(t *testing.T) string {
+	oldRun := P.Run
+	P.Run = t.TempDir()
+	t.Cleanup(func() { P.Run = oldRun })
 	t.Helper()
 	InitColor(false, 8)
 	dir := t.TempDir()

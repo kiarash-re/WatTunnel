@@ -578,7 +578,16 @@ func ipv6Cmd(n, what, arg string) error {
 	case what == "off":
 		return ipv6Off(n, "")
 	case what == "fallback":
-		err := ipv6Off(n, "Auto-heal went back to IPv4 on "+time.Now().Format("2 Jan 15:04")+": the link over IPv6 stopped working.")
+		op, err := acquireBackground(n, "auto-heal")
+		if err != nil {
+			return err
+		}
+		defer op.close()
+		op.progress("Restoring IPv4")
+		if err := op.commit(); err != nil {
+			return err
+		}
+		err = ipv6Off(n, "Auto-heal went back to IPv4 on "+time.Now().Format("2 Jan 15:04")+": the link over IPv6 stopped working.")
 		if err == nil {
 			envLogger("wattun-heal", n+" is back on IPv4: its IPv6 link stopped working")
 		}

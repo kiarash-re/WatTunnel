@@ -816,7 +816,11 @@ func (s *Server) apiTunnelTool(c *call) {
 		c.fail(http.StatusBadRequest, "That tool runs on an entry tunnel.")
 		return
 	}
-	id, err := s.jobs.run("tool", tool.title+t.Name, c.sess.User, s.be.ManagerArgv(tool.cmd, t.Name, "--yes"))
+	kind := "tool"
+	if in.Op == "acmatrix" {
+		kind = "matrix"
+	}
+	id, err := s.jobs.run(kind, tool.title+t.Name, c.sess.User, s.be.ManagerArgv(tool.cmd, t.Name, "--yes"))
 	s.jobReply(c, tool.cmd, t.Name, id, err)
 }
 
@@ -843,7 +847,11 @@ func (s *Server) apiServerTool(c *call) {
 		c.fail(http.StatusBadRequest, "unknown tool")
 		return
 	}
-	id, err := s.jobs.run("tool", tool.title, c.sess.User, s.be.ManagerArgv(tool.argv...))
+	kind := "tool"
+	if in.Op == "optimize" {
+		kind = "auto-optimize"
+	}
+	id, err := s.jobs.run(kind, tool.title, c.sess.User, s.be.ManagerArgv(tool.argv...))
 	s.jobReply(c, in.Op, "here", id, err)
 }
 

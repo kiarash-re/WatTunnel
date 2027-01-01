@@ -337,6 +337,9 @@ func TestSwitchCarrierRollbackOnRestartFailureAndDedupesRbVias(t *testing.T) {
 }
 
 func TestRunCommandSwitchCarrierDispatch(t *testing.T) {
+	oldRun := P.Run
+	P.Run = t.TempDir()
+	t.Cleanup(func() { P.Run = oldRun })
 	InitColor(false, 8)
 	setTempConf(t)
 	saveRegistry(t)

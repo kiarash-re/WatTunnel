@@ -104,9 +104,12 @@ func sweepAllExitTests() {
 			_ = os.Remove(f)
 			continue
 		}
-		if unlock, ok := lockTest(n); ok {
-			sweepExitTests(n)
-			unlock()
+		if op, err := acquireBackground(n, "auto-heal"); err == nil {
+			if op.commit() == nil {
+				op.progress("Cleaning up earlier probes")
+				sweepExitTests(n)
+			}
+			op.close()
 		}
 	}
 }

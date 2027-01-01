@@ -321,18 +321,18 @@ func atPrep(key string) (*matrixRun, error) {
 		return nil, err
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	if err := os.WriteFile(dir+"/key", []byte(key+"\n"), 0o600); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	return &matrixRun{dir: dir}, nil
 }
 
 func (m *matrixRun) cleanup() {
-	if m.pid != nil && m.pid.Process != nil {
-		_ = m.pid.Process.Kill()
-	}
+	m.atKill()
 	_ = os.RemoveAll(m.dir)
 }
 
@@ -410,8 +410,11 @@ func (m *matrixRun) atStart(i int, vs []variant, mp, dmap int, tPath, tIcmp stri
 	}
 	a = append(a, "-map", fmt.Sprintf("%d:1@127.0.0.1", dmap))
 	cmd := exec.Command(wattunBin(), a...)
-	cmd.Stdout, _ = os.Create(m.dir + fmt.Sprintf("/client.%d.log", i))
-	cmd.Stderr = cmd.Stdout
+	bindProbeLifetime(cmd)
+	if log, err := os.Create(m.dir + fmt.Sprintf("/client.%d.log", i)); err == nil {
+		defer log.Close()
+		cmd.Stdout, cmd.Stderr = log, log
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -430,7 +433,7 @@ func (m *matrixRun) atKill() {
 // at_wait(): poll alive until the deadline.
 func (m *matrixRun) atWait(mp int, secs int) bool {
 	end := time.Now().Add(time.Duration(secs) * time.Second)
-	for time.Now().Before(end) {
+	for time.Now().Before(end) && !testCancelled() {
 		if atAlive(mp) {
 			return true
 		}
@@ -447,7 +450,11 @@ func (m *matrixRun) atMeasure(mp, mb int) (result, string) {
 	var r result
 	for _, dir := range []string{"down", "up"} {
 		c := &http.Client{Timeout: time.Duration(max20(mb*2)) * time.Second}
-		resp, err := c.Get(speedtestURL(fmt.Sprintf("127.0.0.1:%d", mp), dir, mb))
+		req, err := http.NewRequestWithContext(atContext, http.MethodGet, speedtestURL(fmt.Sprintf("127.0.0.1:%d", mp), dir, mb), nil)
+		if err != nil {
+			return r, err.Error()
+		}
+		resp, err := c.Do(req)
 		if err != nil {
 			return r, "speed test failed/stalled"
 		}
@@ -582,6 +589,20 @@ func newProbeBoard(w io.Writer, n int, vs []variant, rs []result) *probeBoard {
 // the plan/rank/table path is pure so tests pin the order and layout.
 func MatrixCmd(name string, w io.Writer, startProbes bool) bool {
 	n := name
+	var op *carrierOp
+	if startProbes {
+		var err error
+		if os.Getenv("AC_FALLBACK") == "1" {
+			op, err = acquireBackground(n, "auto-heal-matrix")
+		} else {
+			op, err = acquireTest(n, "manual-matrix")
+		}
+		if err != nil {
+			errLine(w, err.Error())
+			return false
+		}
+		defer bindTestOperation(op)()
+	}
 	if roleName(n) != "Iran" {
 		errLine(w, fmt.Sprintf("'%s' is not an entry tunnel (the matrix runs client-side).", n))
 		return false
@@ -646,6 +667,11 @@ func MatrixCmd(name string, w io.Writer, startProbes bool) bool {
 			board = newProbeBoard(w, len(vs), vs, rs)
 		}
 		for i := range vs {
+			if testCancelled() {
+				errLine(w, errTestCancelled.Error())
+				return false
+			}
+			op.progress(fmt.Sprintf("Testing matrix (%d/%d)", i+1, len(vs)))
 			if board != nil && board.cur != i {
 				board.testing(i, vs, rs)
 			}
@@ -669,6 +695,11 @@ func MatrixCmd(name string, w io.Writer, startProbes bool) bool {
 		if len(top) > 0 {
 			secHdr(w, fmt.Sprintf("Confirming top %d", len(top)), "16 streams")
 			for _, i := range top {
+				if testCancelled() {
+					errLine(w, errTestCancelled.Error())
+					return false
+				}
+				op.progress("Confirming matrix candidates")
 				rate := rs[i].Down
 				if rs[i].Up > rate {
 					rate = rs[i].Up
@@ -708,7 +739,19 @@ func MatrixCmd(name string, w io.Writer, startProbes bool) bool {
 		okLine(w, "The running tunnel already uses this combination; nothing to change.")
 		return true
 	}
+	if op != nil && testCancelled() {
+		errLine(w, errTestCancelled.Error())
+		return false
+	}
 	if p1Confirm(fmt.Sprintf("Apply '%s' to '%s'? (restarts the tunnel, open connections drop)", vs[best].Label, n), true) {
+		if op == nil {
+			return false
+		}
+		if err := op.commit(); err != nil {
+			errLine(w, err.Error())
+			return false
+		}
+		op.progress("Applying matrix selection")
 		// ac_matrix_apply: the desync keys go through the config writer, the unit restarts
 		applyMatrixVariant(n, vs[best])
 		if strings.Contains(cr, "+") {

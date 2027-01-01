@@ -6,6 +6,7 @@ package mgr
 // preset_cmd. Screens draw in the ui.go look.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,7 +26,7 @@ func init() {
 	Register("auto_use", func(a ...string) int { return errRC(autoUse(arg(a, 0), arg(a, 1))) })
 	Register("ipv6_page", func(a ...string) int { ipv6Page(arg(a, 0)); return 0 })
 	Register("auto_watch", func(a ...string) int { autoWatch(arg(a, 0)); return 0 })
-	Register("auto_optimize_all", func(a ...string) int { autoOptimizeAll(); return 0 })
+	Register("auto_optimize_all", func(a ...string) int { return errRC(autoOptimizeAll()) })
 	Register("ac_matrix_cmd", func(a ...string) int { return b2i(MatrixCmd(arg(a, 0), Stdout, true)) })
 	Register("test_tunnel", func(a ...string) int { testTunnel(arg(a, 0)); return 0 })
 	Register("speed_test", func(a ...string) int {
@@ -95,16 +96,21 @@ func autoWatch(n string) {
 	}
 }
 
-func autoOptimizeAll() {
+func autoOptimizeAll() error {
+	var failures []error
 	for _, n := range Tunnels() {
 		if Role(n) == "Iran" && fileExists(filepath.Join(P.Conf, n+".auto")) {
 			envLogger("wattun-auto-optimize", "running scheduled off-peak optimization for "+n)
-			os.Setenv("AUTO_OPTIMIZE", "1")
-			if err := autoRetest(n); err != nil {
-				Err(err.Error())
+			if err := runRetest(n, "auto-optimize"); err != nil {
+				if errors.Is(err, errCarrierCooldown) {
+					Hint(err.Error())
+					continue
+				}
+				failures = append(failures, fmt.Errorf("%s: %w", n, err))
 			}
 		}
 	}
+	return errors.Join(failures...)
 }
 
 // testTunnel is the doctor (bash test_tunnel) with the live probes.

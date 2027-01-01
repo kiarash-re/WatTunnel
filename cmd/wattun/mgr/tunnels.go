@@ -1043,6 +1043,16 @@ func runDelete(n string) bool {
 		Warn("Not deleted.")
 		return false
 	}
+	op, err := acquireTest(n, "delete")
+	if err != nil {
+		Err(err.Error())
+		return false
+	}
+	defer op.close()
+	if err := op.commit(); err != nil {
+		Err(err.Error())
+		return false
+	}
 	deleteNow(n)
 	return true
 }
@@ -1076,14 +1086,14 @@ func deleteNow(n string) {
 	}
 	bondRetestDisable(n) // the bond-retest timer belongs to this tunnel
 	for _, u := range units {
-		for _, ext := range []string{".yml", ".ech", ".key", ".token", ".auto", ".autoext", ".atres", ".atuse"} {
+		for _, ext := range []string{".yml", ".ech", ".key", ".token", ".auto", ".autoext", ".atres", ".atuse", ".carrier-cooldown"} {
 			os.Remove(filepath.Join(P.Conf, u+ext))
 		}
 	}
 	for _, ext := range []string{".link", ".bondretest", ".bondretest.tmp", ".bondfail", ".bondfail.tmp", ".keepopen", ".finalized", ".trimmed", ".iranip", ".repaste", ".exittest", ".ip6", ".ip6off", ".raddr", ".raddr.moving"} {
 		os.Remove(filepath.Join(P.Conf, n+ext))
 	}
-	for _, ext := range []string{".down", ".cycles", ".retest", ".sla_triggered", ".autoprune", ".autoprune.done", ".autowiden", ".autowiden.down", ".abandoned"} {
+	for _, ext := range []string{".down", ".cycles", ".retest", ".sla_triggered", ".autoprune", ".autoprune.done", ".autowiden", ".autowiden.down", ".abandoned", ".test.manual"} {
 		os.Remove(filepath.Join(P.Run, n+ext))
 	}
 	for _, p := range ports {

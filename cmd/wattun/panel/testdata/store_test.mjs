@@ -71,7 +71,7 @@ assert.strictEqual(selectOverview(single, ''), single);
 assert.strictEqual(selectOverview(all, 'removed'), null);
 assert.equal(selectOverview(all, 'north').host.name, 'north');
 assert.equal(selectOverview(all, 'north').twofa, true);
-for (const path of ['jobs/123','tunnels/same/stop','new','kharej/host/delete','traffic.csv','bulk'])
+for (const path of ['jobs/123','tunnels/same/stop','tunnels/same/carrier-operation','tunnels/same/carrier-cancel','tunnels/same/carrier-cooldown','new','kharej/host/delete','traffic.csv','bulk'])
   assert.deepEqual(entryHeaders(path, 'north'), { 'X-Entry': 'north' });
 for (const path of ['me','overview','login','logout','settings/2fa/setup','entries/token','entries/rename','entries/update-all','entries/update-check'])
   assert.deepEqual(entryHeaders(path, 'north'), {});
@@ -365,6 +365,40 @@ for (const id of ['', 'north', 'south']) {
   if (id !== 'south') await checkUpdates();
 }
 assert.deepEqual(checks, [['POST', undefined], ['POST', 'north']]);
+// A delayed operation status must not put a peer's Cancel button on the Primary.
+const { carrierOperationCard } = await import('./tunnels.js');
+const operationText = [], cancelButtons = [];
+document.createElement = tag => {
+  const b={append(x){if(typeof x==='string')operationText.push(x)},setAttribute(){},addEventListener(){},replaceChildren(){}};
+  if(tag==='button')cancelButtons.push(b);
+  return b
+};
+const operation = {locked:true,kind:'auto-heal',progress:'Testing TLS',elapsed_s:12,cancellable:true,id:'peer-owner',cooldown_s:900};
+const operationChecks = [];
+let answer;
+globalThis.fetch = (url, opts) => {
+  operationChecks.push([url,opts.headers['X-Entry']]);
+  return new Promise(resolve=>{answer=op=>resolve(response(op))})
+};
+switchEntry('north');
+carrierOperationCard('same');
+switchEntry('');
+answer(operation);
+await new Promise(resolve=>setImmediate(resolve));
+assert.ok(!operationText.includes('Cancel'));
+ui.leave();
+for(const cancellable of [true,false]){
+  switchEntry('north');
+  carrierOperationCard('same');
+  answer({...operation,cancellable});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(operationText.includes('Auto-Heal · 12 s'));
+  assert.ok(operationText.includes('Testing TLS'));
+  assert.ok(operationText.includes('Cancel'));
+  assert.equal(cancelButtons.at(-2).disabled,!cancellable);
+  ui.leave();
+}
+assert.deepEqual(operationChecks,Array(3).fill(['api/tunnels/same/carrier-operation','north']));
 hooks.scopeChanged = scopeChanged;
 stopStore();
 assert.deepEqual(Object.keys(liveMod.boots()), []);

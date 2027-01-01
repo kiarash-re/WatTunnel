@@ -205,3 +205,41 @@ func TestCancelRunIntoProcessGroup(t *testing.T) {
 	}
 	checkJobCancelled(t, j, id)
 }
+
+func TestCarrierJobsRejectGenericCancel(t *testing.T) {
+	j := newJobs(t.TempDir())
+	marker := filepath.Join(j.dir, "signalled")
+	t.Setenv("SIGNAL_MARKER", marker)
+	stubJobCommand(t, "systemctl", `touch "$SIGNAL_MARKER"; exit 1`)
+	for _, tc := range []struct{ kind, title string }{
+		{"retest", "Carrier test"}, {"use", "Select carrier"}, {"carrier", "Switch"},
+		{"matrix", "Matrix test"}, {"auto-optimize", "Optimize"},
+		{"tool", "Re-test every auto tunnel now"}, {"tool", "Find the best anti-censorship for t1"},
+	} {
+		m := j.newMeta(tc.kind, tc.title, "owner")
+		m.Unit = "panel-job-" + m.ID
+		if err := j.writeMeta(m); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := j.get(m.ID); !ok || v.State != "running" || v.Cancellable {
+			t.Fatalf("unsafe cancellation advertised: %+v", v)
+		}
+		if err := j.ctl(m.ID, "cancel"); err == nil || !strings.Contains(err.Error(), "Carrier control") {
+			t.Fatalf("generic cancel for %s: %v", tc.title, err)
+		}
+		if tc.kind == "retest" {
+			if err := j.ctl(m.ID, "stop"); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(j.path(m.ID, "ctl")); err != nil || string(b) != "stop\n" {
+				t.Fatalf("cooperative stop %q %v", b, err)
+			}
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("invoked systemctl for carrier operation")
+	}
+	if (jobMeta{Kind: "tool", Title: "Reset the traffic counters of t1"}).carrierManaged() {
+		t.Fatal("unrelated tool incorrectly blocked")
+	}
+}

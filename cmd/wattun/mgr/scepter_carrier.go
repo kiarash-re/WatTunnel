@@ -393,21 +393,48 @@ func scepterRestartAndCheck(name string) bool {
 // pair's own host; anything else goes through the pick screen, which lists
 // only tunnels dialing that host and states it.
 func scepterFollowLocal(pair, remote, carrier string, params map[string]string, listenPort int) bool {
+	op, err := lockCarrierTwin(pair, remote)
+	if err != nil {
+		Err(err.Error())
+		return false
+	}
+	if op != nil {
+		defer op.close()
+	}
+	return followCarrierLocked(remote, carrier, params, listenPort, op)
+}
+
+// Resolve aliases before the remote write, so even a differently named
+// local follower is protected for the entire transaction.
+func lockCarrierTwin(pair, name string) (*carrierOp, error) {
 	host := PairHost(pair)
-	local := remote
-	if !fileExists(filepath.Join(P.Conf, local+".yml")) || Role(local) != "Iran" ||
-		(host != "" && PairHost(local) != host) {
-		// The cockpit may serve remote tunnels whose Iran side lives on another
-		// server or under another name: ask which local tunnel follows, esc = none.
-		local = pickTunnel("Follow the change locally",
-			"the local tunnel that dials "+orStr(host, "this pair's exit server")+" (now "+carrier+")",
+	if !cfgFileExists(name) || Role(name) != "Iran" || (host != "" && PairHost(name) != host) {
+		name = pickTunnel("Follow the change locally", "the local tunnel that dials "+orStr(host, "this pair's exit server"),
 			func(n string) bool { return Role(n) == "Iran" && (host == "" || PairHost(n) == host) })
-		if local == "" {
-			Warn("No local tunnel changed — the exit server's '" + remote + "' is on " + carrier + ".")
-			Hint("Its entry side lives elsewhere or under another name; point it at the new shape there.")
-			return true
+		if name == "" {
+			return nil, nil
 		}
 	}
+	op, err := acquireManual(name, "manual-switch")
+	if err != nil {
+		return nil, err
+	}
+	if err = op.commit(); err != nil {
+		op.close()
+		return nil, err
+	}
+	op.progress("Changing exit carrier")
+	return op, nil
+}
+
+func followCarrierLocked(remote, carrier string, params map[string]string, listenPort int, op *carrierOp) bool {
+	if op == nil {
+		Warn("No local tunnel changed — the exit server's '" + remote + "' is on " + carrier + ".")
+		Hint("Its entry side lives elsewhere or under another name; point it at the new shape there.")
+		return true
+	}
+	local := op.name
+	op.progress("Applying local carrier")
 	saved := scepterSaveLocal(local, scepterLocalKeys...)
 	if err := scepterApplyLocalCarrier(local, carrier, params, listenPort); err != nil {
 		Err("Rewriting " + local + ".yml failed: " + err.Error())
@@ -438,6 +465,10 @@ func scepterFollowLocal(pair, remote, carrier string, params map[string]string, 
 		return false
 	}
 	Ok("Link is up — " + local + " follows on " + carrier + ".")
+	if err := op.markManual(); err != nil {
+		Err(err.Error())
+		return false
+	}
 	scepterACVerdict(local)
 	return true
 }
@@ -810,6 +841,14 @@ func scepterRemoteCarrierChange(pair string, cl ScepterClient, caps ScepterCaps,
 		Warn("Cancelled.")
 		return false
 	}
+	op, err := lockCarrierTwin(pair, name)
+	if err != nil {
+		Err(err.Error())
+		return false
+	}
+	if op != nil {
+		defer op.close()
+	}
 	res, ok := scepterRun(cl, "carrier.change", func(seq uint64, id string) map[string]any {
 		return scepterCarrierChangeArgs(name, cr, params, seq, id)
 	}, baseSeq)
@@ -822,7 +861,7 @@ func scepterRemoteCarrierChange(pair string, cl ScepterClient, caps ScepterCaps,
 	}
 	lp := int(scepterU64(res.Params["listen"]))
 	Ok("Exit server switched '" + name + "' to " + newCar + " (its link check passed).")
-	return scepterFollowLocal(pair, name, newCar, params, lp)
+	return followCarrierLocked(name, newCar, params, lp, op)
 }
 
 // ======================================================================================
@@ -1025,6 +1064,14 @@ func scepterAutoApplyRow(pair string, cl ScepterClient, doc scepterDoc, r scepte
 	}
 	name := ReplyV
 	fmt.Fprintln(Stdout)
+	op, err := lockCarrierTwin(pair, name)
+	if err != nil {
+		Err(err.Error())
+		return
+	}
+	if op != nil {
+		defer op.close()
+	}
 	res, ok := scepterRun(cl, "auto.apply", func(seq uint64, id string) map[string]any {
 		return scepterAutoApplyArgs(name, r.Rank, seq, id)
 	}, doc.StateSeq)
@@ -1037,7 +1084,7 @@ func scepterAutoApplyRow(pair string, cl ScepterClient, doc scepterDoc, r scepte
 	}
 	lp := int(scepterU64(res.Params["listen"]))
 	Ok(fmt.Sprintf("Row %d applied on the exit server: '%s' is on %s (its link check passed).", r.Rank, name, carrier))
-	scepterFollowLocal(pair, name, carrier, nil, lp)
+	followCarrierLocked(name, carrier, nil, lp, op)
 }
 
 // scepterCarrierFromLocal is the local tunnel page's [c] Carrier row on a PAIRED

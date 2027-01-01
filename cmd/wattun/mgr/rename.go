@@ -25,6 +25,18 @@ func RenameTunnel(old, nw string) error {
 	case cfgFileExists(nw) || cfgFileExists(nw+"-r") || len(extListenerNames(nw)) > 0:
 		return fmt.Errorf("a tunnel called %s exists already", nw)
 	}
+	// Lock both names before stopping units. Never move a flock inode out
+	// from under a holder or a waiter.
+	for _, name := range []string{old, nw} {
+		op, err := acquireTest(name, "rename")
+		if err != nil {
+			return err
+		}
+		defer op.close()
+		if err := op.commit(); err != nil {
+			return err
+		}
+	}
 	units := []string{old}
 	if cfgFileExists(old + "-r") {
 		units = append(units, old+"-r")
@@ -46,6 +58,9 @@ func RenameTunnel(old, nw string) error {
 		for _, dir := range []string{P.Conf, P.Run} {
 			ms, _ := filepath.Glob(filepath.Join(dir, u+".*"))
 			for _, m := range ms {
+				if dir == P.Run && strings.HasPrefix(filepath.Base(m), u+".test.") && m != carrierPath(u, "manual") {
+					continue
+				}
 				dst := filepath.Join(dir, to(u)+strings.TrimPrefix(filepath.Base(m), u))
 				if err := os.Rename(m, dst); err != nil {
 					return fmt.Errorf("moving %s: %v (the tunnel is stopped; move it back by hand)", m, err)

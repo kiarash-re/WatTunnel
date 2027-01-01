@@ -176,7 +176,7 @@ func cdnHTTPSRecord(dom string) (ips []string, echB64 string) {
 		}
 	}
 	if _, err := exec.LookPath("dig"); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(atContext, 3*time.Second)
 		out, _ := exec.CommandContext(ctx, "dig", "+short", "+time=2", "+tries=1", "HTTPS", dom).Output()
 		cancel()
 		merge(string(out))
@@ -184,7 +184,7 @@ func cdnHTTPSRecord(dom string) (ips []string, echB64 string) {
 	if len(ips) > 0 && echB64 != "" {
 		return ips, echB64
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(atContext, 3*time.Second)
 	defer cancel()
 	ch := make(chan string, 2)
 	fetch := func(url string, tr *http.Transport) {
@@ -299,7 +299,13 @@ func cdnScan(dom, port, path, car string) (r cdnScanRes, ok bool) {
 	for _, ip := range hints {
 		addOwn(ip)
 	}
-	if ips, err := net.LookupIP(dom); err == nil {
+	lookup, cancelLookup := context.WithTimeout(atContext, 10*time.Second)
+	ips, lookupErr := net.DefaultResolver.LookupIP(lookup, "ip", dom)
+	cancelLookup()
+	if testCancelled() {
+		return r, false
+	}
+	if lookupErr == nil {
 		var s4, s6 []string
 		for _, ip := range ips {
 			if ip.To4() != nil {
@@ -379,11 +385,12 @@ func cdnScan(dom, port, path, car string) (r cdnScanRes, ok bool) {
 					}
 				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+			ctx, cancel := context.WithTimeout(atContext, 40*time.Second)
 			cmd := exec.CommandContext(ctx, engineBin(), a...)
+			bindProbeLifetime(cmd)
 			var up []string
 			if cmd.Start() == nil {
-				for t := 0; t < 12; t++ {
+				for t := 0; t < 12 && !testCancelled(); t++ {
 					sleep(time.Second)
 					if up = cdnParseEdges(p1FetchStats("127.0.0.1:" + strconv.Itoa(mp))); len(up) >= len(reach) {
 						break
@@ -703,33 +710,36 @@ func cdnTuneCmd(n string, full bool) bool {
 }
 
 // cdnRefreshEdges (auto-heal, unattended): rescan and replace edges that no longer serve the domain.
-func cdnRefreshEdges(n string) {
+func cdnRefreshEdges(n string) error {
 	if !cdnOK() {
-		return
+		return nil
 	}
 	car, peer, dom, path, key, ok := cdnLoad(n)
 	if !ok {
-		return
+		return nil
 	}
 	if h, _ := SplitHP(strings.Split(peer, ",")[0]); !ipOK(h) {
-		return // plain domain: Cloudflare DNS already hands out live edges
+		return nil // plain domain: Cloudflare DNS already hands out live edges
 	}
 	port := portOf(strings.Split(peer, ",")[0])
 	kd, err := atPrep(key)
 	if err != nil {
-		return
+		return nil
 	}
 	atKeyFile = kd.dir + "/key"
 	r, ok := cdnScan(dom, port, path, car)
 	atKeyFile = ""
 	kd.cleanup()
+	if testCancelled() {
+		return errTestCancelled
+	}
 	switch {
 	case !ok:
 		envLogger("wattun-heal", "cdn scan for "+n+": no Cloudflare edge to choose from")
-		return
+		return nil
 	case r.Fallback:
 		envLogger("wattun-heal", "cdn scan for "+n+": no edge served the domain over ECH right now, peer left as is")
-		return
+		return nil
 	}
 	live := map[string]bool{}
 	for _, ip := range r.Reach {
@@ -743,12 +753,19 @@ func cdnRefreshEdges(n string) {
 	}
 	if !bad {
 		envLogger("wattun-heal", "cdn scan for "+n+": all edges still serve the domain")
-		return
+		return nil
+	}
+	if atOperation != nil {
+		if err := atOperation.commit(); err != nil {
+			return err
+		}
 	}
 	nw := cdnPeerList(r.Edges, port)
 	envLogger("wattun-heal", "cdn scan for "+n+": replacing dead edges, peer is now "+nw)
-	SetValue(n, "peer", nw)
-	_ = Restart(Unit(n))
+	if err := SetValue(n, "peer", nw); err != nil {
+		return err
+	}
+	return Restart(Unit(n))
 }
 
 // cdnWizardTune: Iran wizard, token accepted: a CDN carrier with a domain gets its best edges and

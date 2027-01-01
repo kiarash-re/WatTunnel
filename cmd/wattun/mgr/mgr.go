@@ -329,22 +329,23 @@ func runCommand(cmd string, args []string) int {
 			return 1
 		}
 		return dispatch("tune_live", posNI(args, 0))
-	case "auto-use":
-		if !NeedTunnel(posNI(args, 0)) {
+	case "auto-use", "switch-carrier":
+		n := posNI(args, 0)
+		if !NeedTunnel(n) {
 			return 1
 		}
+		if cmd == "switch-carrier" && !IsValidSwitchCarrier(posNI(args, 1)) {
+			return errRC(fmt.Errorf("invalid carrier"))
+		}
+		reservation, err := reserveCarrierCLI(n)
+		if err != nil {
+			return errRC(err)
+		}
+		defer reservation.Close()
 		if !jobLock() {
 			return 1
 		}
-		return dispatch("auto_use", posNI(args, 0), posNI(args, 1))
-	case "switch-carrier":
-		if !NeedTunnel(posNI(args, 0)) {
-			return 1
-		}
-		if !jobLock() {
-			return 1
-		}
-		return dispatch("switch_carrier", posNI(args, 0), posNI(args, 1))
+		return dispatch(strings.ReplaceAll(cmd, "-", "_"), n, posNI(args, 1))
 	case "move-ports":
 		if !NeedTunnel(posNI(args, 0)) || !NeedTunnel(posNI(args, 1)) {
 			return 1

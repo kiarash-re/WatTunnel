@@ -13,7 +13,9 @@
 package mgr
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -2398,6 +2400,53 @@ var (
 	atRevName string
 )
 
+// The CLI runs one test engine at a time (av, ar, atTunnel). Bind the
+// operation to that run only. The watcher cancels blocking local HTTP probes;
+// only the test goroutine can apply a result or release the tunnel lock.
+var atOperation *carrierOp
+var atContext = context.Background()
+
+func bindTestOperation(op *carrierOp) func() {
+	prev, previousCtx := atOperation, atContext
+	ctx, cancel := context.WithCancel(context.Background())
+	atOperation, atContext = op, ctx
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if op.cancelled() {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+		atOperation, atContext = prev, previousCtx
+		op.close()
+	}
+}
+
+func testCancelled() bool {
+	return atContext.Err() != nil || (atOperation != nil && atOperation.cancelled())
+}
+
+func testProgress(stage string) {
+	if atOperation != nil {
+		atOperation.progress(stage)
+	}
+}
+
+var errTestCancelled = errors.New("carrier test cancelled or timed out")
+
 // atResetRunState clears every per-run control and accounting global before starting a carrier test so a
 // previous stopped/failed run within the same interactive wattun process can never poison the next run (4.6.3).
 func atResetRunState() {
@@ -2478,11 +2527,13 @@ func autoTest(tok Token) (done func()) {
 		atKeyFile, atTok = kd.dir+"/key", tok
 		done = func() { atKeyFile = ""; kd.cleanup() }
 	}
-	if rev, only := atWants("r"); rev && planPart(tok.Auto, "r") != "" {
+	if rev, only := atWants("r"); !testCancelled() && rev && planPart(tok.Auto, "r") != "" {
+		testProgress("Preparing reverse probes")
 		atKickReverse(tok, only)
 	}
 	csLast, ctSNI, ctFull = cdnScanRes{}, tok.SNI, false
-	if cdn, _ := atWants("c"); cdn {
+	if cdn, _ := atWants("c"); cdn && !testCancelled() {
+		testProgress("Preparing direct probes")
 		atScanEdges(tok)
 	}
 	autoVariants(tok)
@@ -2510,7 +2561,8 @@ func autoTest(tok Token) (done func()) {
 	bestRate := 0.0
 	fakeSNICapErr := "" // non-empty when the host lacks CAP_NET_RAW / Linux AF_PACKET for fake-sni probes
 	for i := 0; i < n; i++ {
-		if atStop {
+		if atStop || testCancelled() {
+			atStop = true
 			av, ar = av[:i], ar[:i] // at_truncate
 			break
 		}
@@ -2526,6 +2578,7 @@ func autoTest(tok Token) (done func()) {
 			}
 			continue
 		}
+		testProgress(fmt.Sprintf("Testing %s (%d/%d)", av[i].Car, i+1, n))
 		atNowEmit(i)
 		if h := atCtlPoll(av[i].Label); h != 0 { // a command that came between two probes
 			ar[i] = result{Why: "skipped"}
@@ -2746,7 +2799,7 @@ func atProbeConnect(i, waitSecs int) { atProbeRun(i, waitSecs, false) }
 
 func atProbeRun(i, waitSecs int, measure bool) {
 	ar[i] = result{}
-	if atStop {
+	if atStop || testCancelled() {
 		ar[i].Why = "skipped"
 		return
 	}
@@ -2859,6 +2912,9 @@ func atWakeReverseCompanion(tok Token) {
 		}
 	}
 	for _, k := range knocks {
+		if testCancelled() {
+			return
+		}
 		mp := envFreeMetricsPort()
 		dmap, ok := atFreePort(mp+1, map[int]bool{mp: true})
 		if !ok {
@@ -2998,6 +3054,9 @@ func atWaitAlive(mp, secs int) bool {
 func atWaitAliveProc(mp, secs int, proc clientProc) (alive, exited bool) {
 	pe, _ := proc.(procExited)
 	for t := 0; t < secs*2; t++ {
+		if testCancelled() {
+			return false, false
+		}
 		if strings.Contains(p1FetchStats("127.0.0.1:"+strconv.Itoa(mp)), `"alive":true`) {
 			return true, false
 		}
@@ -3059,7 +3118,10 @@ var p1Speedtest = func(mp int, dir string) (ok bool, mbps float64) { return fals
 // at_measure — speed test on a running client (down then up).
 func atMeasure(i, mp int) {
 	ar[i] = result{}
-	if ok, mb := p1Speedtest(mp, "down"); ok {
+	if testCancelled() {
+		return
+	}
+	if ok, mb := p1Speedtest(mp, "down"); ok && !testCancelled() {
 		ar[i].Down = mb
 		if ok, mb := p1Speedtest(mp, "up"); ok {
 			ar[i].Up = mb
@@ -3407,6 +3469,10 @@ func autoRefine(rank []int) []int {
 	atStreams = 16
 	kickedRev := false
 	for _, i := range top {
+		if testCancelled() {
+			break
+		}
+		testProgress("Confirming " + av[i].Car)
 		if av[i].Kind == "r" && !kickedRev {
 			kickedRev = true
 			atKickReverse(atTok, false)
@@ -3832,11 +3898,12 @@ func autoTestCmd(name string) error {
 	if Role(name) != "Iran" {
 		return fmt.Errorf("'%s' is not an entry tunnel: the carrier test runs on the entry side.", name)
 	}
-	unlock, ok := lockTest(name)
-	if !ok {
-		return fmt.Errorf("another carrier test of %s is still running: let it finish or end it, then test again", name)
+	op, err := acquireTest(name, "manual-test")
+	if err != nil {
+		return err
 	}
-	defer unlock()
+	defer bindTestOperation(op)()
+	op.progress("Preparing test")
 	var tok Token
 	var ft *fixedTest
 	if fileExists(filepath.Join(P.Conf, name+".auto")) {
@@ -3874,10 +3941,16 @@ func autoTestCmd(name string) error {
 	}
 	atPreset = preset
 	defer autoTest(tok)()
+	if testCancelled() {
+		return errTestCancelled
+	}
 	if ft == nil { // a fixed tunnel's live carrier is not a row of the test tunnel's plan
 		atProbeLiveTunnel(name, 8)
 	}
 	rank := autoRefine(atRank(av, ar, ""))
+	if testCancelled() {
+		return errTestCancelled
+	}
 	atSaveResults(name)
 	if len(rank) == 0 {
 		atNone()
@@ -3910,18 +3983,37 @@ func autoTestCmd(name string) error {
 		Warn("No change.")
 		return nil
 	}
+	if testCancelled() {
+		return errTestCancelled
+	}
+	op.progress("Tuning selection")
 	tune, tuneKeys, _ := atTune(sel)
 	atTuneExtra(&ch, tune)
-	if ft != nil {
-		return ft.adopt(ch, tuneKeys)
+	if err := op.commit(); err != nil {
+		return err
 	}
-	return autoApply(name, ch, tuneKeys)
+	op.progress("Applying test selection")
+	if ft != nil {
+		err = ft.adopt(ch, tuneKeys)
+	} else {
+		err = autoApply(name, ch, tuneKeys)
+	}
+	if err != nil {
+		return err
+	}
+	return op.markManual()
 }
 
 // autoUse applies tested variants by their result labels ("tcp :443", or several joined with "," for a bond)
 // without testing again: the variants come from the tunnel's auto plan, so the panel can switch to a row of a
 // finished test. No tuning pass; the engine's auto values apply.
 func autoUse(name, labels string) error {
+	op, err := acquireManual(name, "auto-use")
+	if err != nil {
+		return err
+	}
+	defer bindTestOperation(op)()
+	op.progress("Preparing selected carriers")
 	if Role(name) != "Iran" || !fileExists(filepath.Join(P.Conf, name+".auto")) {
 		return fmt.Errorf("'%s' is not an auto entry tunnel.", name)
 	}
@@ -3944,20 +4036,29 @@ func autoUse(name, labels string) error {
 		}
 	}
 	if len(dir) > 0 && len(rev) > 0 {
-		return autoUseMixed(name, dir, rev)
+		if err := op.commit(); err != nil {
+			return err
+		}
+		return autoUseMixed(name, dir, rev, op)
 	}
 	ch, terr := atToT(sel)
 	if terr != nil {
 		return terr
 	}
 	Ok("Switching " + name + " to " + ch.Label)
-	return autoApply(name, ch, nil)
+	if err := op.commit(); err != nil {
+		return err
+	}
+	if err := autoApply(name, ch, nil); err != nil {
+		return err
+	}
+	return op.markManual()
 }
 
 // autoUseMixed bonds direct rows DIR with reverse rows REV (4.5.1): the direct rows become the tunnel's bond as
 // usual, then each reverse row joins it as a -rev leg (bondAddReverse: the exit server dials this server through
 // the pairing). The engine's -rev legs exist for the pool carriers only, and the exit server must be paired.
-func autoUseMixed(name string, dir, rev []int) error {
+func autoUseMixed(name string, dir, rev []int, op *carrierOp) error {
 	for _, i := range rev {
 		if !slices.Contains(revLegBases, av[i].Car) {
 			return fmt.Errorf("%s cannot share a bond with direct carriers: a reverse leg next to direct ones can be %s", av[i].Label, strings.Join(revLegBases, ", "))
@@ -3988,6 +4089,10 @@ func autoUseMixed(name string, dir, rev []int) error {
 	}
 	atPicks = labels
 	atSaveUse(name)
+	// Direct legs have changed even if adding a reverse leg failed.
+	if err := op.markManual(); err != nil {
+		return err
+	}
 	if len(failed) > 0 {
 		return fmt.Errorf("%s runs on %s; these reverse legs did not come up and were left out: %s", name, Cfg(name, "carrier"), strings.Join(failed, ", "))
 	}
@@ -3999,10 +4104,28 @@ func autoUseMixed(name string, dir, rev []int) error {
 // switch only when the current variant no longer works (no flapping), unless optimize
 // or an SLA breach triggered it. 3.3.8+ lifecycle: no auto-narrow/prune.
 func autoRetest(name string) error {
+	if os.Getenv("WAT_AUTO_HEAL") == "1" {
+		return runRetest(name, "auto-heal")
+	}
+	return runRetest(name, "manual-retest")
+}
+
+func runRetest(name, kind string) error {
+	var op *carrierOp
+	var err error
+	if kind == "manual-retest" {
+		op, err = acquireTest(name, kind)
+	} else {
+		op, err = acquireBackground(name, kind)
+	}
+	if err != nil {
+		return err
+	}
+	defer bindTestOperation(op)()
+	op.progress("Preparing test")
 	if !fileExists(filepath.Join(P.Conf, name+".auto")) {
 		if cdnTunnelP(name) { // not an auto tunnel: a plain CDN tunnel only gets a fresh edge scan
-			cdnRefreshEdges(name)
-			return nil
+			return cdnRefreshEdges(name)
 		}
 		return fmt.Errorf("not an auto tunnel")
 	}
@@ -4010,11 +4133,6 @@ func autoRetest(name string) error {
 	if err != nil || tok.Auto == "" {
 		return fmt.Errorf("not an auto tunnel")
 	}
-	unlock, ok := lockTest(name)
-	if !ok {
-		return fmt.Errorf("another carrier test of %s is still running", name)
-	}
-	defer unlock()
 	savedTunnel, savedVerify := atTunnel, atVerify
 	defer func() {
 		atTunnel, atVerify = savedTunnel, savedVerify
@@ -4027,16 +4145,28 @@ func autoRetest(name string) error {
 	atSkip = atSkipReverseKeys(name)
 	atPreset = "normal"
 	defer autoTest(tok)()
+	if testCancelled() || atStop {
+		return errTestCancelled
+	}
 	atProbeLiveTunnel(name, atScreenMBStart)
+	if testCancelled() {
+		return errTestCancelled
+	}
+	op.progress("Ranking carriers")
 	rank := atRank(av, ar, "")
 	atSaveResults(name)
 	if len(rank) == 0 {
 		envLogger("wattun-heal", "retest of "+name+": no connection type works right now")
 		if _, v6 := ip6Pair(name); v6 != "" && !IsReverse(name) { // all of it was over IPv6: the next retest gets IPv4
-			_ = ipv6Off(name, "")
+			if err := op.commit(); err != nil {
+				return err
+			}
+			if err := ipv6Off(name, ""); err != nil {
+				return err
+			}
 			setIP6Pair(name, "", "", "Auto-heal went back to IPv4: no carrier worked over IPv6.")
 		}
-		return nil
+		return errors.New("no carrier connected during retest")
 	}
 	cur := autoCurrentKey(name)
 	winner := rank[0]
@@ -4047,18 +4177,18 @@ func autoRetest(name string) error {
 		envLogger("wattun-heal", "retest of "+name+": current variant "+cur+" is already the top-ranked carrier, no switch")
 		os.Remove(filepath.Join(P.Run, name+".sla_triggered"))
 		if cur == Cfg(name, "carrier")+"/c" { // same carrier through the CDN: replace dead edge IPs
-			cdnRefreshEdges(name)
+			return cdnRefreshEdges(name)
 		}
 		return nil
 	}
 	// If off-peak optimization or SLA breach triggered this, always upgrade to the winner!
 	// Otherwise (connection recovery), if the current variant still works, avoid flapping.
-	if os.Getenv("AUTO_OPTIMIZE") != "1" && !fileExists(filepath.Join(P.Run, name+".sla_triggered")) {
+	if kind != "auto-optimize" && !fileExists(filepath.Join(P.Run, name+".sla_triggered")) {
 		for _, best := range rank {
 			if avKey(av[best]) == cur {
 				envLogger("wattun-heal", "retest of "+name+": current variant "+cur+" still works, no switch")
 				if cur == Cfg(name, "carrier")+"/c" {
-					cdnRefreshEdges(name)
+					return cdnRefreshEdges(name)
 				}
 				return nil
 			}
@@ -4075,14 +4205,19 @@ func autoRetest(name string) error {
 	if terr != nil {
 		return terr
 	}
+	if err := op.commit(); err != nil {
+		return err
+	}
+	op.progress("Verifying " + ch.Carrier)
 	atVerify = true
-	if aerr := autoApply(name, ch, nil); aerr != nil {
+	aerr := autoApply(name, ch, nil)
+	if aerr != nil {
 		envLogger("wattun-heal", "switch of "+name+" from "+cur+" to "+ch.Key+" failed link check; restored previous config")
 	} else {
 		envLogger("wattun-heal", "switched "+name+" from "+cur+" to "+ch.Key)
 	}
 	os.Remove(filepath.Join(P.Run, name+".sla_triggered"))
-	return nil
+	return aerr
 }
 
 // =====================================================================================

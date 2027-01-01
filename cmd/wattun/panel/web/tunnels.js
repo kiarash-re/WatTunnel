@@ -372,11 +372,58 @@ export function tunnelsPage(a,b){if(entryID&&!S.ov.online)return[head('Tunnels',
 export const empty=()=>h('section.card.hero0',null,h('div.route0',{'aria-hidden':'true'},h('i'),h('span'),h('i')),h('h2',null,'No tunnel yet'),h('p.mut',null,'A tunnel carries your ports from this server to an exit server. Pick the exit server and the ports; the fastest carrier is found for you.'),h('div.wb',null,btn('New tunnel','pri',()=>newTunnel(),'plus')),h('ol.pstep',null,[['Add the exit server','Its token is on its own screen: run '+S.me.cli+' there and press t'],['Choose the ports','The ones your users connect to'],['Let it test','The fastest way through is found and used']].map(([x,y])=>h('li',null,h('div',null,h('b',null,x),h('p.mut',null,y))))));
 /* ================= one tunnel ================= */
 function thead(t,tab){const n=t.name,l=S.live[n]||{};return h('div.head',null,h('div.thd',null,ib('back','All tunnels',()=>go('tunnels')),h('div',null,h('h1',null,n,' ',pill(t)),h('p',null,(iran(t)?hereName()+' to '+placeOf(t):placeOf(t)+' to '+hereName())+' over '+carName(t)+(isUp(t)&&t.uptime?', up '+t.uptime:'')))),h('div.acts',null,seg([['live','Tunnel'],['settings','Settings']],tab,k=>go('tunnels/'+n+(k==='settings'?'/settings':'')),'View'),t.active||S.busy[n]?[btn('Restart','on-bg',()=>unit(n,'restart'),'restart'),btn('Stop','on-bg',()=>unit(n,'stop'),'stop')]:btn('Start','pri',()=>unit(n,'start'),'play'),ib('more','More for '+n,e=>tmenu(e.currentTarget,t))))}
+// Keep each poll scoped to the Entry that rendered this tunnel. The same
+// tunnel name may also exist on a different Entry.
+export function carrierOperationCard(n){
+  const scope=entryID,base=P(n)+'/carrier-',box=h('div'),view=card('','Carrier control',null,box);
+  const owners={'auto-heal':'Auto-Heal','auto-heal-matrix':'Auto-Heal route test','manual-matrix':'Route test','unknown':'Unknown operation','auto-optimize':'Auto-Optimize','manual-switch':'Manual switch','manual-test':'Carrier test','auto-use':'Manual selection'};
+  let left=false,reading=false,timer;
+  const active=()=>!left&&entryID===scope;
+  const cancel=async op=>{
+    if(!active()||!op.cancellable||op.cancelling||!op.id)return;
+    const r=await act(base+'cancel',{title:'Cancel carrier operation?',confirm:'Stop the current operation on '+n+' and wait for cleanup before another operation starts.',body:{id:op.id},ok:'Cancel operation'});
+    if(r)toast('Cancellation requested.');
+    poll()
+  };
+  const configure=async seconds=>{
+    if(!active())return;
+    const v=await ask('Manual carrier cooldown',{text:'How long should automatic carrier changes pause after a successful manual selection on '+n+'?',fields:[{k:'seconds',label:'Seconds',value:String(seconds),mode:'numeric',hint:'0 disables the pause. Maximum 86400 (one day).'}],ok:'Save'});
+    if(!v||!active())return;
+    if(!/^\d+$/.test(v.seconds)||Number(v.seconds)>86400)return toastErr('Enter 0 to 86400 seconds.');
+    if(await act(base+'cooldown',{method:'PUT',body:{seconds:Number(v.seconds)}}))toast('Cooldown saved.');
+    poll()
+  };
+  const poll=async()=>{
+    if(!active()||reading)return;
+    clearTimeout(timer);
+    reading=true;
+    const op=await get(base+'operation');
+    reading=false;
+    if(!active())return;
+    if(!op||op.kind==='unavailable')box.replaceChildren(h('p.mut',null,'Carrier status unavailable.'));
+    else {
+      const rows=[];
+      if(op.locked){
+        const stop=btn(op.cancelling?'Cancelling…':'Cancel','',()=>cancel(op));
+        stop.disabled=!op.cancellable||!op.id||!!op.cancelling;
+        const owner=Object.hasOwn(owners,op.kind)?owners[op.kind]:op.kind||'Carrier operation';
+        rows.push(row(op.kind==='unknown'?owner:owner+' · '+dur(op.elapsed_s),op.progress||'In progress',stop))
+      }
+      const cooldown=op.cooldown_s?dur(op.cooldown_s):'Off';
+      rows.push(row('Manual cooldown',op.remaining_s>0?cooldown+' · '+dur(op.remaining_s)+' left':cooldown,btn('Edit','',()=>configure(op.cooldown_s))));
+      box.replaceChildren(...rows)
+    }
+    timer=setTimeout(poll,op?.locked?2000:op?6000:15000)
+  };
+  onLeave(()=>{left=true;clearTimeout(timer)});
+  poll();
+  return view
+}
 function tunnelPage(t,tab){const n=t.name,bl=blockedOf(n),K=tkey(t),slow=Math.floor(Date.now()/300000),p=(id,key,f)=>part('p-'+n+id,key,f);if(tab==='settings')return[p('head2',K,()=>thead(t,'settings')),p('set',1,()=>settings(t)),p('boot',1,()=>bootView(n))];
   return[p('head',[K,S.busy[n]],()=>thead(t,'live')),bl&&h('div.note.warn.c12.mb',null,ico('warn'),h('div',null,h('b',null,'The exit server refuses port '+bl),h('p',null,'Users connect there and are cut at once. Allowing it needs no restart.')),btn('Allow it','pri',()=>allowPorts(t))),
    h('div.grid.tpg',null,p('three',[isUp(t),t.carrier,placeOf(t)],()=>h('div.c12.t4',null,iran(t)&&three(t),tool({icon:'pulse',t:n,kind:'diagnose',label:'Why slow?',sub:'checks both ends',desc:'Checks the link, loss, limits and the load of both servers.',run:()=>diagnose(t)}),!iran(t)&&[tool({icon:'gauge',label:'Limit a port',sub:'speed or quota',desc:'A cap or a quota for one port.',run:()=>limitPort(t)}),tool({icon:'key',label:'Show token',sub:'for the entry server',desc:'Paste it on the entry server to connect.',run:()=>showToken(t)})])),
     h('div.c8.stack',null,p('live',1,()=>h('section.card',null,liveCard([n],''))),p('ports',[t.ports,bl],()=>h('section.card',{id:'ports'},portsTable(t))),p('log',1,()=>logCard(n))),
-    h('div.c4.stack',null,p('link',[t.carrier,t.reverse,t.peer,t.src_pool,t.src_pool_mode,t.peer_pool,t.peer_pool_mode,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',['Uptime',small('last 24 h')],h('span.mut.n',null,w?w.ongoing_since?'down for '+dur(nowS()-w.ongoing_since):w.outages?w.outages+(w.outages>1?' outages':' outage'):'no outages':''),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
+    h('div.c4.stack',null,iran(t)&&p('carrier-op',entryID,()=>carrierOperationCard(n)),p('link',[t.carrier,t.reverse,t.peer,t.src_pool,t.src_pool_mode,t.peer_pool,t.peer_pool_mode,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',['Uptime',small('last 24 h')],h('span.mut.n',null,w?w.ongoing_since?'down for '+dur(nowS()-w.ongoing_since):w.outages?w.outages+(w.outages>1?' outages':' outage'):'no outages':''),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
     p('tools',[K],()=>card('c12','More tools',null,tiles(t)))),p('boot',1,()=>bootView(n))]}
 /* ---- ports ---- */
 function portsTable(t){const n=t.name,ir=iran(t),box=h('div'),tot=h('span.mut.n'),inp=h('input.in',{placeholder:ir?'443, 8443:443, 51820/udp':'443','aria-label':'New port',onkeydown:e=>{if(e.key==='Enter'){e.preventDefault();add()}}}),err=h('p.err',{role:'alert'});let all=false,key='';
