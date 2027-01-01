@@ -60,7 +60,7 @@ const switchCarrier=t=>{
   return act(P(t.name)+'/carrier',{
     title:'Switch carrier of '+t.name,
     fields:[{k:'carrier',label:'New carrier',cards:opts}],
-    confirm:t.name+' switches atomically on both servers (if paired) and rolls back automatically if the new carrier fails. Open connections drop for a few seconds.',
+    confirm:t.name+' will switch carriers. Open connections may drop. If the new link fails, the previous settings are restored.'+(t.auto?' If the tunnel and management link are down, the entry can try a direct listener from the saved Auto plan without changing the exit.':''),
     ok:'Switch carrier'
   });
 };

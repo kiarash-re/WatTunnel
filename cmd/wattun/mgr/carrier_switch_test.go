@@ -385,3 +385,105 @@ func TestVScepterTagCustomSuffix(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchCarrierOfflineAuto(t *testing.T) {
+	const plan = "d=gre,tls:8443,wss:9443;r=tls:24431"
+	for _, tc := range []struct {
+		name, plan, target, tokenHost, path           string
+		deny, lostReply, timeout, alive, missingStats bool
+		wantRestarts                                  string
+	}{
+		{name: "direct listener", plan: plan, target: "tls", wantRestarts: "tls"},
+		{name: "saved path", plan: plan, target: "wss", wantRestarts: "wss"},
+		{name: "link timeout restores entry", plan: plan, target: "tls", timeout: true, wantRestarts: "tls,gre"},
+		{name: "working tunnel with broken pairing", plan: plan, target: "tls", alive: true},
+		{name: "unknown health", plan: plan, target: "tls", missingStats: true},
+		{name: "invalid path", plan: plan, target: "wss", path: "/bad\npeer: other"},
+		{name: "implicit icmp", plan: plan, target: "icmp", wantRestarts: "icmp"},
+		{name: "reverse only", plan: "d=gre;r=tls:24431", target: "tls"},
+		{name: "no plan", target: "tls"},
+		{name: "wrong exit", plan: plan, target: "tls", tokenHost: "198.51.100.10"},
+		{name: "malformed plan", plan: "d", target: "tls"},
+		{name: "invalid listener port", plan: "d=gre,tls:65536", target: "tls"},
+		{name: "lost reply after write", plan: plan, target: "tls", lostReply: true},
+		{name: "explicit refusal", plan: plan, target: "tls", deny: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldStats := p1Stats
+			t.Cleanup(func() { p1Stats = oldStats })
+			p1Stats = func(string) (map[string]any, error) {
+				if tc.missingStats {
+					return nil, errors.New("metrics unavailable")
+				}
+				return map[string]any{"alive": tc.alive}, nil
+			}
+			wantWrite := tc.deny || tc.lostReply
+			wrote := false
+			switchTestEnv(t, func(via, cmd string, args map[string]any) (ScepterResult, error) {
+				if cmd == "carrier.change" {
+					wrote = true
+					if tc.lostReply {
+						return ScepterResult{}, errors.New("connection lost after carrier.change")
+					}
+					return ScepterResult{Code: scepterCodeDenied, Params: map[string]any{"need": "manage"}}, nil
+				}
+				return ScepterResult{Code: scepterCodeOK}, nil
+			})
+			if !wantWrite {
+				scepterDial = func(string) (ScepterClient, error) {
+					return nil, errors.New("the exit server did not answer the pairing hello")
+				}
+			}
+			const host = "198.51.100.9"
+			writeSwitchYml(t, "t", "mode: client\ncarrier: gre\npeer: "+host+"\npairing: true\n")
+			if tc.plan != "" {
+				token := MakeToken("auto", orStr(tc.tokenHost, host), "kk", orStr(tc.path, "/api/saved"), "", "", "", "", tc.plan)
+				if err := os.WriteFile(filepath.Join(P.Conf, "t.auto"), []byte(token+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var restarts []string
+			scepterRestartTunnel = func(name string) error {
+				restarts = append(restarts, Cfg(name, "carrier"))
+				return nil
+			}
+			checked := false
+			scepterWaitAlive = func(name string, secs int) bool {
+				if Cfg(name, "carrier") == tc.target {
+					checked = true
+					return !tc.timeout
+				}
+				return true
+			}
+			err := SwitchCarrier("t", tc.target, nil)
+			wantSuccess := tc.wantRestarts != "" && !tc.timeout
+			if (err == nil) != wantSuccess {
+				t.Fatalf("SwitchCarrier error = %v, want success = %v", err, wantSuccess)
+			}
+			if wrote != wantWrite {
+				t.Errorf("exit write attempted = %v, want %v", wrote, wantWrite)
+			}
+			if got := strings.Join(restarts, ","); got != tc.wantRestarts {
+				t.Errorf("restart sequence = %q, want %q", got, tc.wantRestarts)
+			}
+			if checked != (tc.wantRestarts != "") {
+				t.Errorf("new link checked = %v, expected restart sequence %q", checked, tc.wantRestarts)
+			}
+			want := map[string]string{"carrier": "gre", "peer": host, "path": ""}
+			if wantSuccess {
+				want["carrier"], want["peer"] = tc.target, host+":8443"
+				if tc.target == "icmp" {
+					want["peer"] = host
+				}
+				if tc.target == "wss" {
+					want["peer"], want["path"] = host+":9443", "/api/saved"
+				}
+			}
+			for key, value := range want {
+				if got := Cfg("t", key); got != value {
+					t.Errorf("%s = %q, want %q", key, got, value)
+				}
+			}
+		})
+	}
+}

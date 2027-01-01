@@ -3,6 +3,8 @@ package mgr
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/JohnWatsoon/WatTunnel/wat"
@@ -46,9 +48,64 @@ func switchCarrierVias(name string) []string {
 	return vias
 }
 
-// SwitchCarrier atomically changes an entry tunnel's carrier on both Exit (via Scepter carrier.change)
-// and Entry, restarts Entry, and waits up to 20s for link up. If the new carrier fails to come up,
-// both Exit and Entry are rolled back to the previous carrier and settings.
+// offlineListener resolves only direct listeners advertised by this peer.
+// The saved plan can be stale, so the restarted link must still prove itself.
+func offlineListener(name, carrier string) (map[string]string, int, bool) {
+	tok, err := readAutoTok(name)
+	if err != nil || tok.Carrier != "auto" || hostOf(tok.Peer) != scepterPeerHost(name) || hostOf(tok.Peer) == "" {
+		return nil, 0, false
+	}
+	var direct string
+	for _, part := range strings.Split(tok.Auto, ";") {
+		if d, ok := strings.CutPrefix(part, "d="); ok {
+			direct = d
+			break
+		}
+	}
+	// Auto always includes ICMP implicitly (see autoPlanLists).
+	if direct == "" || (carrier != "icmp" && !planHas(direct, carrier)) {
+		return nil, 0, false
+	}
+	port := 0
+	if !IsRawCarrier(carrier) {
+		raw := planPort(direct, carrier)
+		if !isPortStr(raw) || !slices.Contains(strings.Split(direct, ","), carrier+":"+raw) {
+			return nil, 0, false
+		}
+		port, err = strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, 0, false
+		}
+	}
+	params := map[string]string{}
+	if carrierUsesKey(carrier, "path") {
+		params["path"] = orStr(tok.Path, "/wat")
+		if !vPath(params["path"]) {
+			return nil, 0, false
+		}
+	}
+	if carrier == "icmp" && tok.Icmp != "" {
+		if !vIcmp(tok.Icmp) {
+			return nil, 0, false
+		}
+		params["icmp-type"] = tok.Icmp
+	}
+	return params, port, true
+}
+
+// Check reachability before sending any write. A lost write acknowledgement
+// leaves the exit state unknown and must never trigger a local-only retry.
+func exitResponds(vias []string) bool {
+	for _, via := range vias {
+		if _, _, err := kharejCall(via, "state.get", nil, false); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// SwitchCarrier normally coordinates both ends. With an unreachable exit,
+// a down Auto tunnel can try a saved listener and roll back just the entry.
 func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 	logf := func(format string, a ...any) {
 		msg := fmt.Sprintf(format, a...)
@@ -94,6 +151,43 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 	prevPath := Cfg(name, "path")
 	prevSNI := Cfg(name, "sni")
 	saved := scepterSaveLocal(name, scepterLocalKeys...)
+
+	applyEntry := func(target string, params map[string]string, port int, rollback func(string) error) error {
+		if err := scepterApplyLocalCarrier(name, target, params, port); err != nil {
+			return rollback("entry config update failed: " + err.Error())
+		}
+		if err := scepterRestartTunnel(name); err != nil {
+			return rollback("entry restart failed: " + err.Error())
+		}
+		logf("Waiting up to %ds for link up on %s ...", switchCarrierWait, target)
+		if !scepterWaitAlive(name, switchCarrierWait) {
+			return rollback(fmt.Sprintf("no link within %ds", switchCarrierWait))
+		}
+		ip6Tidy(name)
+		logf("Switched %s to %s — link is up.", name, target)
+		return nil
+	}
+	restoreEntry := func() string {
+		if err := scepterRestoreLocal(name, saved); err != nil {
+			return "entry config restore failed: " + err.Error()
+		} else if err := scepterRestartTunnel(name); err != nil {
+			return "entry restart failed: " + err.Error()
+		}
+		return ""
+	}
+	if localParams, port, ok := offlineListener(name, carrier); ok && get(linkStats(name), "alive") == "false" && !exitResponds(vias) {
+		if get(linkStats(name), "alive") != "false" {
+			return fmt.Errorf("cannot confirm the link is still down; retry the switch")
+		}
+		logf("Exit management unavailable. Trying %s on the entry using the saved Auto plan. Exit unchanged.", carrier)
+		return applyEntry(carrier, localParams, port, func(reason string) error {
+			logf("Restoring entry to %s ...", prevCarrier)
+			if note := restoreEntry(); note != "" {
+				return fmt.Errorf("offline switch failed (%s): %s", reason, note)
+			}
+			return fmt.Errorf("offline switch failed (%s); restored entry to %s. The exit may no longer listen on %s", reason, prevCarrier, carrier)
+		})
+	}
 
 	// Resolve the twin's name on the exit server.
 	twin := KharejTwin(name, nil)
@@ -207,10 +301,8 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 			rbNotes = append(rbNotes, "exit rollback refused: "+KharejRefusal(rbCode, rbP))
 		}
 		// 2. Roll back Entry config and restart.
-		if err := scepterRestoreLocal(name, saved); err != nil {
-			rbNotes = append(rbNotes, "entry config restore failed: "+err.Error())
-		} else if err := scepterRestartTunnel(name); err != nil {
-			rbNotes = append(rbNotes, "entry restart failed: "+err.Error())
+		if note := restoreEntry(); note != "" {
+			rbNotes = append(rbNotes, note)
 		} else if !scepterWaitAlive(name, 15) {
 			rbNotes = append(rbNotes, "restored link is still reconnecting")
 		}
@@ -221,17 +313,5 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 	}
 
 	logf("Exit switched to %s. Updating entry tunnel %s and restarting ...", newCarrier, name)
-	if err := scepterApplyLocalCarrier(name, newCarrier, params, listenPort); err != nil {
-		return rollback("entry config update failed: " + err.Error())
-	}
-	if err := scepterRestartTunnel(name); err != nil {
-		return rollback("entry restart failed: " + err.Error())
-	}
-	logf("Waiting up to %ds for link up on %s ...", switchCarrierWait, newCarrier)
-	if !scepterWaitAlive(name, switchCarrierWait) {
-		return rollback(fmt.Sprintf("no link within %ds", switchCarrierWait))
-	}
-	ip6Tidy(name)
-	logf("Switched %s to %s — link is up.", name, newCarrier)
-	return nil
+	return applyEntry(newCarrier, params, listenPort, rollback)
 }
