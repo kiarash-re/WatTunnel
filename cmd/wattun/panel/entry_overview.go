@@ -238,16 +238,16 @@ type exitRoute struct {
 	Tunnels []string `json:"tunnels"`
 }
 type sharedExit struct {
-	Label       string      `json:"label,omitempty"`
-	Host        string      `json:"host"`
-	Online      bool        `json:"online"`
-	Res         *Host       `json:"res,omitempty"`
-	Seen        int64       `json:"seen,omitempty"`
-	Routes      []exitRoute `json:"routes"`
-	Version     string      `json:"version,omitempty"`
-	CanUpdate   bool        `json:"can_update"`
-	updateVia   exitUpdateRoute
-	keys, hosts []string
+	Label        string      `json:"label,omitempty"`
+	Host         string      `json:"host"`
+	Online       bool        `json:"online"`
+	Res          *Host       `json:"res,omitempty"`
+	Seen         int64       `json:"seen,omitempty"`
+	Routes       []exitRoute `json:"routes"`
+	Version      string      `json:"version,omitempty"`
+	CanUpdate    bool        `json:"can_update"`
+	updateRoutes []exitUpdateRoute
+	keys, hosts  []string
 }
 
 func (x *sharedExit) applyLabel(labels map[string]string) {
@@ -436,8 +436,11 @@ func mergeExits(entries []entryView) []sharedExit {
 				// A stale route must not trigger a second install on an updated Exit.
 				x.Version = newestVersion(x.Version, k.Version)
 				// Prefer a known full pairing over a legacy, unadvertised capability.
-				if (k.Caps == "full" && !x.updateVia.full) || (k.Caps == "" && !x.CanUpdate) {
-					x.updateVia = exitUpdateRoute{entry: v.ID, host: k.Host, full: k.Caps == "full"}
+				if k.Caps == "full" || k.Caps == "" {
+					r := exitUpdateRoute{entry: v.ID, host: k.Host, full: k.Caps == "full"}
+					if !slices.Contains(x.updateRoutes, r) {
+						x.updateRoutes = append(x.updateRoutes, r)
+					}
 					x.CanUpdate = true
 				}
 			}
@@ -458,6 +461,17 @@ func mergeExits(entries []entryView) []sharedExit {
 				}
 			}
 		}
+	}
+	for i := range out {
+		slices.SortStableFunc(out[i].updateRoutes, func(a, b exitUpdateRoute) int {
+			if a.full == b.full {
+				return 0
+			}
+			if a.full {
+				return -1
+			}
+			return 1
+		})
 	}
 	return out
 }

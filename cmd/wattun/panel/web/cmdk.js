@@ -1,8 +1,9 @@
 // Global command palette (Cmd+K / Ctrl+K): fuzzy jump across entries, tunnels and quick actions.
-import {h,sv,ico,modal,toast,rateStr} from './ui.js';
-import {S,entryID,fleetScope,switchEntry,fleetRows,act,tunnels,khOf,exitLabel,cityOf,placeOf,hereName,statusOf,newer,loadOverview} from './store.js';
+import {h,sv,ico,modal,rateStr} from './ui.js';
+import {S,entryID,fleetScope,switchEntry,fleetRows,tunnels,khOf,exitLabel,cityOf,placeOf,hereName,statusOf} from './store.js';
 import {newTunnel} from './wizard.js';
 import {go} from './app.js';
+import {checkUpdates} from './servers.js';
 
 /* fuzzy matcher: scores exact / prefix / word-boundary / subsequence matches and returns matched indices in title */
 function fuzzyMatch(query,text){
@@ -82,20 +83,6 @@ function entryPlace(e,t){
   const k=a.find(x=>(x.via||[]).includes(t.name))||a.find(x=>t.peer&&(x.host===t.peer||t.peer.startsWith(x.host+':')));
   const host=k?k.host:t.peer;
   return exitLabel(host)||e.geo?.[host]?.city||cityOf(host)||host||'';
-}
-
-async function checkUpdates(){
-  if(S.rawOv?.entries){
-    const r=await act('entries/update-check');
-    if(!r)return;
-    await loadOverview();
-    toast('Latest known fleet version is '+r.latest+'.');
-    return;
-  }
-  const r=await act('update-check');
-  if(!r)return;
-  toast(newer(r.latest,r.here)?'Version '+r.latest+' is out':'Version '+r.latest+' is the newest, nothing to do');
-  loadOverview();
 }
 
 const PAGES=new Set(['overview','tunnels','servers','traffic','jobs','activity','settings']);
@@ -204,7 +191,7 @@ function buildItems(){
     {group:'Quick actions',title:'Tunnels',sub:'Manage tunnels and ports',keys:'list cards routes',icon:'route',run:()=>go('tunnels')},
     {group:'Quick actions',title:'Servers',sub:'Entries, exit servers, backups and updates',keys:'nodes hosts exits entries kharej',icon:'server',run:()=>go('servers')},
     {group:'Quick actions',title:'Settings',sub:'Account, panel address, TLS, alerts and look',keys:'config preferences theme units 2fa telegram',icon:'gear',run:()=>go('settings')},
-    {group:'Quick actions',title:'Check for updates',sub:'Check for newer releases across servers',keys:'version upgrade release update',icon:'restart',run:()=>checkUpdates()}
+    {group:'Quick actions',title:'Check for updates',sub:fleetScope?'Check for newer releases across servers':'Check for a newer release on this server',keys:'version upgrade release update',icon:'restart',run:()=>checkUpdates()}
   );
 
   return items;

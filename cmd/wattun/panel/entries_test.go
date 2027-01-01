@@ -467,6 +467,7 @@ func TestEntryUpdateRoutes(t *testing.T) {
 type fleetBE struct {
 	fakeBE
 	name, version string
+	downVia       string
 	log           *entryBE
 }
 
@@ -477,20 +478,33 @@ func (b fleetBE) ManagerArgv(args ...string) []string {
 }
 func (b fleetBE) KharejCall(via, cmd string, _ map[string]any) (map[string]any, string, error) {
 	b.log.record(b.name + " " + via + " " + cmd)
+	if via == b.downVia {
+		return nil, "", wat.ErrScepterNoHello
+	}
 	if cmd == "update.status" {
+		b.log.mu.Lock()
+		started := slices.Contains(b.log.calls, b.name+" "+via+" update.run")
+		b.log.mu.Unlock()
+		if !started {
+			return map[string]any{"ver": "9.0.1"}, "", nil
+		}
 		return map[string]any{"ver": "10.0.0", "update": map[string]any{"phase": "applied", "run": "new"}}, "", nil
 	}
 	return map[string]any{"to": "latest", "run": "new"}, "", nil
 }
 
 func TestFleetUpdateOrder(t *testing.T) {
+	t.Run("preferred route", func(t *testing.T) { testFleetUpdateOrder(t, "") })
+	t.Run("pairing hello failed", func(t *testing.T) { testFleetUpdateOrder(t, "a") })
+}
+func testFleetUpdateOrder(t *testing.T, down string) {
 	oldInit, oldPoll, oldMax := updateWaitInitial, updateWaitPoll, updateWaitMax
 	updateWaitInitial, updateWaitPoll, updateWaitMax = 0, time.Millisecond, time.Second
 	defer func() { updateWaitInitial, updateWaitPoll, updateWaitMax = oldInit, oldPoll, oldMax }()
 	log := &entryBE{}
 	s, _ := newTestServer(t, "")
 	peer, _ := newTestServer(t, "")
-	s.be = fleetBE{name: "primary", version: "v9.9.9", log: log}
+	s.be = fleetBE{name: "primary", version: "v9.9.9", log: log, downVia: down}
 	peer.be = fleetBE{name: "peer", version: "9.9.8", log: log}
 	exit := func(host, id, link, version, caps string) Kharej {
 		return Kharej{Host: host, Identity: id, Online: true, Link: link, Via: []string{link}, Version: version, Caps: caps}
@@ -537,7 +551,10 @@ func TestFleetUpdateOrder(t *testing.T) {
 	job, _ := s.jobs.get(res.Job)
 	log.mu.Lock()
 	defer log.mu.Unlock()
-	want := []string{"primary a update.run", "peer remote update.run", "primary a update.status", "peer remote update.status", "peer update", "primary update"}
+	want := []string{"primary a update.status", "primary a update.run", "peer remote update.run", "primary a update.status", "peer remote update.status", "peer update", "primary update"}
+	if down != "" {
+		want = []string{"primary a update.status", "peer alias update.status", "peer alias update.run", "peer remote update.run", "peer alias update.status", "peer remote update.status", "peer update", "primary update"}
+	}
 	if job.State != "done" || !slices.Equal(log.calls, want) || strings.Contains(strings.Join(job.Log, " "), "Offline") {
 		t.Fatalf("got %v, want %v, job %+v", log.calls, want, job)
 	}

@@ -143,6 +143,16 @@ func (s *Server) callExitUpdate(r exitUpdateRoute, check bool) (map[string]any, 
 	return out, err
 }
 
+// Status reads can safely fail over both before and after the install.
+func (s *Server) exitStatusVia(routes []exitUpdateRoute) (int, map[string]any) {
+	for i, r := range routes {
+		if p, err := s.callExitUpdate(r, true); err == nil && p != nil {
+			return i, p
+		}
+	}
+	return -1, nil
+}
+
 var fleetRetryWait = time.Sleep
 var transientUpdateRefusal = regexp.MustCompile(`\b(code 4|too many commands too fast|HTTP 409)\b`)
 
@@ -173,7 +183,7 @@ func (s *Server) updateFleet(views []entryView, user string, say func(string, ..
 	}
 	failed := 0
 	waiting := map[string]updateWaitTarget{}
-	routes := map[string]exitUpdateRoute{}
+	routes := map[string][]exitUpdateRoute{}
 	labels := map[string]string{}
 	for _, v := range views {
 		labels[v.ID] = v.Label
@@ -186,7 +196,26 @@ func (s *Server) updateFleet(views []entryView, user string, say func(string, ..
 			say("%s: no full pairing available. Update from its own console.", x.Host)
 			continue
 		}
-		r := x.updateVia
+		candidates := x.updateRoutes
+		// Probe shared routes before the first write. Never replay update.run
+		// on a different Entry if the original acknowledgement is lost.
+		if len(candidates) > 1 {
+			i, status := s.exitStatusVia(candidates)
+			if i < 0 {
+				say("%s: no reachable update route across %d entries.", x.Host, len(candidates))
+				failed++
+				continue
+			}
+			if ver, _ := status["ver"].(string); wat.ValidScepterTag(ver) && !behindFleet(latest, ver) {
+				say("%s: already on %s.", x.Host, ver)
+				continue
+			}
+			if i > 0 {
+				say("%s: switching update route from %s to %s.", x.Host, labels[candidates[0].entry], labels[candidates[i].entry])
+				candidates[0], candidates[i] = candidates[i], candidates[0]
+			}
+		}
+		r := candidates[0]
 		name := r.host + " via " + labels[r.entry]
 		p, err := retry(name, func() (map[string]any, error) {
 			return s.callExitUpdate(r, false)
@@ -204,11 +233,11 @@ func (s *Server) updateFleet(views []entryView, user string, say func(string, ..
 		}
 		say("%s: updating to %s.", name, target)
 		waiting[name] = updateWaitTarget{to: target, run: run}
-		routes[name] = r
+		routes[name] = candidates
 	}
 	if len(waiting) > 0 && updateWaitMax > 0 {
 		failed += waitExitUpdates(waiting, say, func(name string) map[string]any {
-			p, _ := s.callExitUpdate(routes[name], true)
+			_, p := s.exitStatusVia(routes[name])
 			return p
 		})
 		s.refreshKharej()

@@ -308,7 +308,7 @@ assert.ok(buttons.includes('Rename Primary'));
 assert.ok(buttons.includes('Rename North'));
 assert.ok(buttons.includes('Rename '+dial));
 S.ov = { ...single, latest:'5.0.1', label:'Central', exit_labels:{[dial]:'West coast'}, kharej:[{host:dial, via:[]}] };
-const { serversPage } = await import('./servers.js');
+const { serversPage, checkUpdates } = await import('./servers.js');
 serversPage();
 assert.ok(buttons.includes('Rename Central'));
 assert.ok(buttons.includes('Rename West coast'));
@@ -346,6 +346,26 @@ assert.deepEqual(mergedTr.days.map(d => d.day), ['2026-12-30', '2026-12-31']);
 assert.deepEqual(mergedTr.days[0].tunnels, { 'Primary / a': [100, 50], 'North / a': [200, 80] });
 assert.deepEqual(mergedTr.hours, [{ t: 1000, d: 30, u: 13 }, { t: 4600, d: 30, u: 10 }]);
 assert.deepEqual(Object.keys(mergedTr.totals).sort(), ['North / a', 'Primary / a']);
+// A known upgrade must not hide the manual check in an individual server view.
+const { switchEntry } = await import('./store.js');
+const scopeChanged = hooks.scopeChanged;
+hooks.scopeChanged = undefined;
+S.rawOv = {...fleetPrimary, kharej: []};
+const checks = [];
+globalThis.fetch = (url, opts) => {
+  if (url !== 'api/update-check') return new Promise(() => {});
+  checks.push([opts.method, opts.headers['X-Entry']]);
+  return Promise.resolve({ok:true, status:200, headers:new Headers(), json:async()=>({latest:'5.0.10',here:'5.0.9'})});
+};
+for (const id of ['', 'north', 'south']) {
+  switchEntry(id);
+  labels.length = 0;
+  serversPage('entry');
+  assert.equal(labels.includes('Check for updates'), id !== 'south', 'check button for ' + (id || 'primary'));
+  if (id !== 'south') await checkUpdates();
+}
+assert.deepEqual(checks, [['POST', undefined], ['POST', 'north']]);
+hooks.scopeChanged = scopeChanged;
 stopStore();
 assert.deepEqual(Object.keys(liveMod.boots()), []);
 process.exit(0);
