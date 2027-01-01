@@ -166,6 +166,9 @@ type CarrierStat struct {
 	Knocks  uint64  `json:"knocks,omitempty"` // Bifrost NAT knocks sent on this leg (":down" legs, client side only)
 	SrcIP   string  `json:"src_ip,omitempty"` // live local IP for reverse listener legs
 	Present bool    `json:"-"`
+
+	Quarantined    bool    `json:"quarantined,omitempty"`
+	QuarantineSecs float64 `json:"quarantine_secs,omitempty"` // seconds until the next dead-path probe, rounded up
 }
 
 // PathTimings tunes health and probing; the zero value is the production setting.
@@ -1282,6 +1285,10 @@ func (ps *pathSet) stats() []CarrierStat {
 		p := &ps.p[i]
 		cs := CarrierStat{Name: p.name, Alive: p.present && p.state == pLive && !p.muted, Muted: p.muted, SRTTms: float64(p.srtt) / 1e6,
 			Sent: p.sent, Acked: p.acked, Lost: p.lost, Present: p.present}
+		if p.present && !p.muted && p.state == pDead && p.nextProbe.After(now) && strings.Contains(p.name, "@") {
+			cs.Quarantined = true
+			cs.QuarantineSecs = math.Ceil(p.nextProbe.Sub(now).Seconds())
+		}
 		if ps.mode == "adaptive" { // one leg carries everything: the share says which (4.1.2)
 			if i == ps.active && ps.usableLocked(i) {
 				cs.Share = 1

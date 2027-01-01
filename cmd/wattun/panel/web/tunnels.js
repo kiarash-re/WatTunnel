@@ -474,7 +474,7 @@ function linkCard(t){
     const carRes=iran(t)?await loadLastCar():null;
     const hasCarRes=!!(carRes&&Array.isArray(carRes.rows)&&carRes.rows.some(r=>r.startsWith('ok|')));
     box.replaceChildren(
-      !ps.length?h('p.mut.pe',null,'The tunnel is not running, so there are no live numbers.'):
+      !ps.length?h('p.mut.pe',null,t.active?'The tunnel is running but has not reported any paths.':'The tunnel is not running, so there are no live numbers.'):
       h('div.legb',null,ps.map((p,i)=>w(p)>0&&tip(h('i',{css:{flex:w(p),background:shade(n,i)}}),()=>tb(isMultiCarrier?String(p.name||'').replace(/-rev(?:@.*)?$/,'').replace(/@.*$/,'')+(p.src_ip?' ('+p.src_ip+')':''):(p.src_ip||p.ip||p.name),(p.share||0)+' %',[{l:'Latency',v:fmtRtt(p.rtt)||'–'},{l:'Loss',v:fmtLoss(p.loss)}],'Share of this tunnel’s traffic.')))),
       ...ps.map((p,i)=>{
         const s=+(p.share||0),hl=pathHealth(p,i,mode,ps);

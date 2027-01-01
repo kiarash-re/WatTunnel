@@ -1272,7 +1272,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	tm.Mode = *bondMode
 	tm.SwitchAfter, tm.Cooldown = *bondSwitchAfter, *bondCooldown
 	tm.MtuAdapt = *mtuAdapt // Hornet-MTU (3.3.9): each end clamps its own send paths; off keeps every path as before
-	if len(names) == 1 && !sourceBond {
+	bonded := sourceBond || len(names) > 1
+	legNames := names
+	if !bonded {
 		var berr error
 		pio, raw, berr = build(bases[0], sourceRoute{})
 		if berr != nil {
@@ -1350,10 +1352,10 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			labels = append(labels, names[i])
 			lanesPer = append(lanesPer, nLanes)
 		}
-		names = labels
+		legNames = labels
 		if server {
-			raw = wat.NewMultiRaw(names, raws)
-		} else if pio, err = wat.NewBondIO(pios, wat.BondOptions{Names: labels, Lanes: lanesPer, Timings: tm, Mode: tm.Mode}); err != nil {
+			raw = wat.NewMultiRaw(legNames, raws)
+		} else if pio, err = wat.NewBondIO(pios, wat.BondOptions{Names: legNames, Lanes: lanesPer, Timings: tm, Mode: tm.Mode}); err != nil {
 			return err
 		}
 	}
@@ -1629,8 +1631,8 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	if tun != nil && len(tun.list) > 1 {
 		logf("%d sessions (new streams go to the least loaded live one)", len(tun.list))
 	}
-	if len(names) > 1 {
-		logf("bonded carriers: %s", strings.Join(names, " + "))
+	if bonded {
+		logf("bonded carriers: %s", strings.Join(legNames, " + "))
 	}
 
 	if *metrics != "" {
@@ -1694,14 +1696,14 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 						idx = n
 					}
 				} else if cName != "" {
-					for i, n := range names {
+					for i, n := range legNames {
 						if n == cName {
 							idx = i
 							break
 						}
 					}
 				}
-				if idx < 0 || idx >= len(names) {
+				if idx < 0 || idx >= len(legNames) {
 					http.Error(w, "invalid path or carrier", http.StatusBadRequest)
 					return
 				}
@@ -1715,7 +1717,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprintf(w, `{"path":%d,"carrier":%q,"muted":%t}`+"\n", idx, names[idx], muted)
+				fmt.Fprintf(w, `{"path":%d,"carrier":%q,"muted":%t}`+"\n", idx, legNames[idx], muted)
 			})
 			if tun != nil {
 				speedH := speedTestHandler(tun)
@@ -1805,9 +1807,9 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 				if len(edges) > 0 {
 					out["edges"] = edges
 				}
-				if len(names) > 1 {
+				if bonded {
 					out["carriers"] = carrierStats()
-				} else if len(names) == 1 {
+				} else {
 					if lip, ok := pio.(wat.LocalIPReporter); ok {
 						if ip := lip.ActiveLocalIP(); ip != "" {
 							out["active_local_ip"] = ip

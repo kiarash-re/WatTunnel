@@ -257,6 +257,8 @@ func boxBot(w io.Writer) { fmt.Fprintf(w, "  %s╰%s╯%s\n", GRY, rep("─", bo
 
 type carInfo struct {
 	Name, Alive, RTT, Loss, Share, Muted, SrcIP string
+	Quarantined                                 bool
+	QuarantineSecs                              float64
 }
 
 func parseCarriers(m map[string]any) []carInfo {
@@ -273,11 +275,14 @@ func parseCarriers(m map[string]any) []carInfo {
 			}
 			return def
 		}
+		secs := getF(c, "quarantine_secs")
 		out = append(out, carInfo{
 			Name: getc("name", "unknown"), Alive: getc("alive", "false"),
 			RTT: getc("srtt_ms", "0"), Loss: getc("loss", "0"),
 			Share: getc("share", "0"), Muted: getc("muted", "false"),
-			SrcIP: getc("src_ip", ""),
+			SrcIP:          getc("src_ip", ""),
+			Quarantined:    get(c, "quarantined") == "true" || secs > 0 || get(c, "state") == "quarantined",
+			QuarantineSecs: secs,
 		})
 	}
 	return out
@@ -406,7 +411,7 @@ func tinfo(name string) *tunnelInfo {
 // streams, dgram flows; the best RTT/loss over the helpers that are alive or
 // carry sessions; the state is up when any helper is alive, unknown when an
 // active helper's stats did not answer, else down. Carrier rows: the parent's
-// live/muted carriers, the companion's prefixed r:, each extended shape as one
+// pool and live/muted carriers, the companion's prefixed r:, each extended shape as one
 // synthetic alive row from its flat stats. TI_AUTO=1: never downgraded to
 // degraded (the bash guards the downgrade on TI_AUTO=0).
 func tinfoAutoKharej(name string) *tunnelInfo {
@@ -451,7 +456,25 @@ func tinfoAutoKharej(name string) *tunnelInfo {
 		sumStreams += getIFlat(m, "streams_total", "streams")
 		sumDF += getI(m, "dgram_flows")
 		alive := get(m, "alive") == "true"
-		if !alive && getI(m, "sessions") <= 0 {
+		inUse := alive || getI(m, "sessions") > 0
+		if u == name || u == name+"-r" {
+			for _, c := range parseCarriers(m) {
+				// Pool labels carry @source or @peer even without a session.
+				// A reverse listener's src_ip alone does not identify a pool.
+				pool := strings.Contains(c.Name, "@")
+				if !pool && (!inUse || (c.Alive != "true" && c.Muted != "true")) {
+					continue
+				}
+				if u != name {
+					c.Name = "r:" + c.Name
+				}
+				cars = append(cars, c)
+				if inUse && c.Alive == "true" && !strInList(live, c.Name) {
+					live = append(live, c.Name)
+				}
+			}
+		}
+		if !inUse {
 			continue
 		}
 		rtt := getF(m, "rtt_ms")
@@ -470,28 +493,7 @@ func tinfoAutoKharej(name string) *tunnelInfo {
 			bestRTT, bestMin, bestLoss = rtt, minRTT, loss
 			bestSet = true
 		}
-		switch {
-		case u == name: // the parent: live carriers for the pick, alive/muted rows for the deck
-			rowCars := parseCarriers(m)
-			for _, c := range rowCars {
-				if c.Alive == "true" && !strInList(live, c.Name) {
-					live = append(live, c.Name)
-				}
-				if c.Alive == "true" || c.Muted == "true" {
-					cars = append(cars, c)
-				}
-			}
-		case u == name+"-r": // the hidden reverse companion: rows and pick prefixed r:
-			for _, c := range parseCarriers(m) {
-				if c.Alive == "true" && !strInList(live, "r:"+c.Name) {
-					live = append(live, "r:"+c.Name)
-				}
-				if c.Alive == "true" || c.Muted == "true" {
-					c.Name = "r:" + c.Name
-					cars = append(cars, c)
-				}
-			}
-		default: // NAME-e-<shape>: one synthetic alive row, loss percent -> fraction
+		if u != name && u != name+"-r" { // NAME-e-<shape>: one synthetic alive row, loss percent -> fraction
 			shape := strings.TrimPrefix(u, name+"-e-")
 			if !strInList(live, shape) {
 				live = append(live, shape)
@@ -503,6 +505,7 @@ func tinfoAutoKharej(name string) *tunnelInfo {
 	if !on {
 		return ti
 	}
+	ti.Cars, ti.CarCount = cars, len(cars)
 	switch {
 	case anyUp:
 		ti.State = "up"
@@ -518,8 +521,6 @@ func tinfoAutoKharej(name string) *tunnelInfo {
 	ti.RTT, ti.MinRTT, ti.Loss = bestRTT, bestMin, bestLoss
 	ti.LivePick = strings.Join(live, "+")
 	ti.Live = orStr(ti.LivePick, fallbackCar)
-	ti.Cars = cars
-	ti.CarCount = len(cars)
 	return ti
 }
 

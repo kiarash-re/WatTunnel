@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -902,6 +903,30 @@ func (s *Server) apiBondMode(c *call) {
 	s.jobReply(c, "bond mode "+in.Mode, t.Name, id, err)
 }
 
+var poolLegRe = regexp.MustCompile(`^(r:)?[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$`)
+
+// Pool legs add @src, @peer or @src->peer before the direction suffix.
+// Keep this syntax local to mute, which forwards the entire path as one argument.
+func validMutePath(path string) bool {
+	if !strings.Contains(path, "@") {
+		return labelRe.MatchString(path)
+	}
+	base, _ := wat.LegDirection(path)
+	leg, peer, _ := strings.Cut(base, "@")
+	if !poolLegRe.MatchString(leg) {
+		return false
+	}
+	if src, dst, paired := strings.Cut(peer, "->"); paired {
+		if net.ParseIP(src) == nil {
+			return false
+		}
+		peer = dst
+	}
+	// The engine builds these labels from normalized pool IPs and endpoints.
+	endpoints, ok := NormalizePeerPool([]string{peer})
+	return ok && len(endpoints) == 1 && endpoints[0] == peer
+}
+
 // apiMute takes one leg of a bond out of use (or back); live, no restart.
 func (s *Server) apiMute(c *call) {
 	t, ok := s.tunnel(c.arg[0])
@@ -909,7 +934,7 @@ func (s *Server) apiMute(c *call) {
 		Path string
 		Mute bool
 	}
-	if !ok || c.json(&in) != nil || !labelRe.MatchString(in.Path) {
+	if !ok || c.json(&in) != nil || !validMutePath(in.Path) {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
 	}

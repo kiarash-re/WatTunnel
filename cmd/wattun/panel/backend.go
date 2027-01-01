@@ -183,13 +183,15 @@ type Host struct {
 
 // Path is one leg of a bonded tunnel.
 type Path struct {
-	Name  string `json:"name"`
-	Alive bool   `json:"alive"`
-	Muted bool   `json:"muted"`
-	RTT   string `json:"rtt,omitempty"`
-	Loss  string `json:"loss,omitempty"`
-	Share string `json:"share,omitempty"`
-	SrcIP string `json:"src_ip,omitempty"`
+	Quarantined    bool    `json:"quarantined,omitempty"`
+	QuarantineSecs float64 `json:"quarantine_secs,omitempty"`
+	Name           string  `json:"name"`
+	Alive          bool    `json:"alive"`
+	Muted          bool    `json:"muted"`
+	RTT            string  `json:"rtt,omitempty"`
+	Loss           string  `json:"loss,omitempty"`
+	Share          string  `json:"share,omitempty"`
+	SrcIP          string  `json:"src_ip,omitempty"`
 }
 
 type Tunnel struct {

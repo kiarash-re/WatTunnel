@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -253,11 +254,6 @@ func carrierToggle(want, n, p string) bool {
 	if !NeedTunnel(n) {
 		return false
 	}
-	m := Cfg(n, "metrics")
-	if m == "" {
-		Err("Tunnel '" + n + "' has no metrics endpoint in " + n + ".yml (muting talks to the metrics server).")
-		return false
-	}
 	ti := tinfo(n)
 	idx := -1
 	if isDigits(p) {
@@ -280,6 +276,19 @@ func carrierToggle(want, n, p string) bool {
 			return false
 		}
 	}
+	target, carrier := n, p
+	if strings.HasPrefix(p, "r:") {
+		if !ti.Auto || idx < 0 || CompanionOf(n+"-r") != n || p == "r:" {
+			Err("No reported reverse path '" + p + "' on tunnel '" + n + "'.")
+			return false
+		}
+		target, carrier = n+"-r", strings.TrimPrefix(p, "r:")
+	}
+	m := Cfg(target, "metrics")
+	if m == "" {
+		Err("Tunnel '" + target + "' has no metrics endpoint in " + target + ".yml (muting talks to the metrics server).")
+		return false
+	}
 	if idx >= 0 {
 		switch want + ":" + ti.Cars[idx].Muted {
 		case "mute:true":
@@ -292,7 +301,7 @@ func carrierToggle(want, n, p string) bool {
 			return true
 		}
 	}
-	q := "carrier=" + p
+	q := "carrier=" + url.QueryEscape(carrier)
 	if isDigits(p) {
 		q = "path=" + fmt.Sprint(atoi(p))
 	}

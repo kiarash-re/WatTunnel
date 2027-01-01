@@ -540,10 +540,11 @@ func LatestVersion() string {
 // PathInfo is one leg of a bonded tunnel as its /stats reports it.
 type PathInfo struct {
 	Name, RTT, Loss, Share, SrcIP string
-	Alive, Muted                  bool
+	Alive, Muted, Quarantined     bool
+	QuarantineSecs                float64
 }
 
-// BondPaths: the bond mode and the live legs of a tunnel (no legs when it is stopped or has one carrier).
+// BondPaths: the effective mode and reported legs, including inactive IP pool members.
 func BondPaths(n string) (mode string, out []PathInfo) {
 	for _, c := range tinfo(n).Cars {
 		// /stats gives share and loss as fractions; the panel shows percent
@@ -553,7 +554,9 @@ func BondPaths(n string) (mode string, out []PathInfo) {
 			}
 			return strconv.FormatFloat(parseF(v)*100, 'f', prec, 64)
 		}
-		out = append(out, PathInfo{Name: c.Name, RTT: c.RTT, Loss: pct(c.Loss, 1), Share: pct(c.Share, 0), SrcIP: c.SrcIP, Alive: c.Alive == "true", Muted: c.Muted == "true"})
+		out = append(out, PathInfo{Name: c.Name, RTT: c.RTT, Loss: pct(c.Loss, 1), Share: pct(c.Share, 0), SrcIP: c.SrcIP, Alive: c.Alive == "true", Muted: c.Muted == "true",
+			Quarantined: c.Quarantined, QuarantineSecs: c.QuarantineSecs,
+		})
 	}
 	if !strings.Contains(Cfg(n, "carrier"), "+") {
 		if strings.Contains(Cfg(n, "src-pool"), ",") {
