@@ -964,9 +964,9 @@ func (mgrBackend) MovePorts(from, to string, specs []string) error {
 	return mgr.MovePorts(from, to, specs)
 }
 
-func (mgrBackend) Carriers(name string) (int64, string, []string, []string) {
-	at, pr, rows := mgr.AutoResults(name)
-	return at, pr, rows, mgr.AutoInUse(name)
+func (mgrBackend) Carriers(name string) (int64, string, []string, []string, string, string) {
+	at, pr, rows, mode, policy := mgr.CarrierResults(name)
+	return at, pr, rows, mgr.AutoInUse(name), mode, policy
 }
 
 func (mgrBackend) ACPreset(name, preset string) ([]string, error) {

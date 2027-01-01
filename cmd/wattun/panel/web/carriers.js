@@ -7,7 +7,7 @@ export const CAR=[
   ['wss','WebSocket TLS','like a web app','Web','dcr'],['h2','HTTP/2','like a modern site','Web','dr'],['grpc','gRPC','like a mobile app','Web','dcr'],['ws','WebSocket','plain, without TLS','Web','dr'],['h2c','HTTP/2 plain','without TLS','Web','dr'],
   ['udp-hop','UDP hop','changes its port','Raw','d'],['ptcp','Raw TCP','TCP, no connection','Raw','d'],['spray','Spray','over many ports','Raw','d'],['gre','GRE','what routers use','Raw','d'],['gre-plain','GRE plain','unkeyed 4-byte GRE over IPv4 or IPv6','Raw','d'],['ipip','IPIP','IP inside IP','Raw','d'],
   ['gre-tcp','GRE + TCP','built by Linux, less CPU','Raw','d'],['gre-tcp-plain','GRE + TCP plain','unkeyed kernel GRE + TCP','Raw','d'],['ipip-tcp','IPIP + TCP','built by Linux, less CPU','Raw','d']];
-const SHAPES=['sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct'];
+export const SHAPES=['sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct'];
 const GROUPS=[['Everyday','the first ones to try'],['Web','looks like browsing'],['Raw','for routes that block ordinary traffic']];
 export const carLabel=k=>(CAR.find(c=>c[0]===k)||[k,k])[1];
 /* name, what is tested, how long */

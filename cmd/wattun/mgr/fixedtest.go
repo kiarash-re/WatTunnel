@@ -21,6 +21,7 @@ type fixedTest struct {
 	raw                    string // the test tunnel's token as Kharej gave it, kept as NAME.auto
 	tok                    Token
 	adopted                bool
+	restoreTarget          func()
 }
 
 // exitTest is one line of NAME.exittest: a tunnel this server still has to delete on the exit server. A test that
@@ -74,6 +75,7 @@ func deleteExitTest(name, tunnel string) error {
 
 // sweepExitTests deletes what earlier tests of NAME left on the exit server. The caller holds NAME's test lock.
 func sweepExitTests(name string) {
+	sweepProbeUFW(name)
 	left := exitTests(name)
 	if len(left) == 0 {
 		return
@@ -97,6 +99,7 @@ func sweepExitTests(name string) {
 
 // sweepAllExitTests is sweepExitTests for every tunnel without a running test (auto-heal, every 5 minutes).
 func sweepAllExitTests() {
+	sweepProbeUFW("")
 	fs, _ := filepath.Glob(filepath.Join(P.Conf, "*.exittest"))
 	for _, f := range fs {
 		n := strings.TrimSuffix(filepath.Base(f), ".exittest")
@@ -127,13 +130,36 @@ var autoTwinRe = regexp.MustCompile(`(-auto[0-9]+)?(-r)?$`)
 // plain pairing lists only its own tunnel: the names already taken there are not visible from here.
 func testTunnelName(twin string) string {
 	base := autoTwinRe.ReplaceAllString(twin, "")
+	// The exit resolves NAME-e-* to NAME before operating on a helper.
+	// A temporary tunnel must never be mistaken for that parent's helper.
+	base, _, _ = strings.Cut(base, "-e-")
 	if len(base) > 23 { // 32 is the longest name an exit server takes
 		base = base[:23]
 	}
+	base = strings.TrimSuffix(base, "-e")
 	return fmt.Sprintf("%s-auto%d", base, 1000+randU16()%9000)
 }
 
 func fixedTestOpen(name string) (*fixedTest, error) {
+	f, err := openTestExit(name)
+	if err == nil && atOperation != nil && atOperation.name == name {
+		// The fixed-carrier wizard can also adopt this exit. Its screening,
+		// tuning and final link check must all use the same companion.
+		f.restoreTarget = f.targetReverse()
+	}
+	return f, err
+}
+
+func (f *fixedTest) targetReverse() func() {
+	via, remote, skip := atRevVia, atRevName, atSkip
+	atRevVia, atRevName, atSkip = f.name, f.newTwin, ""
+	return func() { atRevVia, atRevName, atSkip = via, remote, skip }
+}
+
+func openTestExit(name string) (*fixedTest, error) {
+	if testCancelled() {
+		return nil, errTestCancelled
+	}
 	if !IsPaired(name) {
 		return nil, fmt.Errorf("%s was made with one carrier (%s) and is not paired with its exit server, so this server cannot ask the exit server to open the other carriers for a test. Pair it (exit servers, Add the exit server) and test again", name, orStr(Cfg(name, "carrier"), "?"))
 	}
@@ -161,6 +187,9 @@ func fixedTestOpen(name string) (*fixedTest, error) {
 	sweepExitTests(name)
 	f := &fixedTest{name: name, oldTwin: twin}
 	for try := 0; ; try++ {
+		if testCancelled() {
+			return nil, errTestCancelled
+		}
 		f.newTwin = testTunnelName(twin)
 		Hint("The exit server opens every carrier for " + name + " as " + f.newTwin + " (its own tunnel " + twin + " keeps running) ...")
 		if NonInteractive {
@@ -179,14 +208,20 @@ func fixedTestOpen(name string) (*fixedTest, error) {
 			if no.code == scepterCodeRate && no.params["resource"] == "create" {
 				dropExitTest(name, f.newTwin)
 				Hint("The exit server takes one new tunnel every 10 s, waiting ...")
-				timeSleep(11000)
+				for i := 0; i < 44 && !testCancelled(); i++ {
+					timeSleep(250)
+				}
 				continue
 			}
 		}
 		break
 	}
 	if err == nil {
-		if f.tok, err = ReadToken(f.raw); err == nil && f.tok.Auto != "" {
+		if testCancelled() {
+			f.close()
+			return nil, errTestCancelled
+		}
+		if f.tok, err = ReadToken(f.raw); err == nil && f.tok.Carrier == "auto" && f.tok.Auto != "" {
 			f.tok = ip6Tok(name, f.tok)
 			return f, nil
 		}
@@ -198,16 +233,23 @@ func fixedTestOpen(name string) (*fixedTest, error) {
 	} else {
 		f.close()
 	}
+	if testCancelled() {
+		return nil, errTestCancelled
+	}
 	return nil, fmt.Errorf("The exit server could not open the carriers for the test: %v", err)
 }
 
 // close removes the test tunnel on Kharej unless this tunnel moved onto it.
 func (f *fixedTest) close() {
+	if f.restoreTarget != nil {
+		f.restoreTarget()
+		f.restoreTarget = nil
+	}
 	if f.adopted {
 		return
 	}
 	err := deleteExitTest(f.name, f.newTwin)
-	if err != nil { // a failed switch has just restarted this tunnel: wait for its link
+	if err != nil && !testCancelled() { // a failed switch has just restarted this tunnel: wait for its link
 		if err = waitPaired(f.name, exitTestWait); err == nil {
 			err = deleteExitTest(f.name, f.newTwin)
 		}

@@ -55,6 +55,10 @@ func Run(args []string) int {
 	if len(args) > 0 {
 		cmd = args[0]
 	}
+	if err := validateReportCommand(args); err != nil {
+		Err(err.Error())
+		return 1
+	}
 	switch cmd {
 	case "kharej", "iran", "cdn-tune", "auto-test", "auto-use", "tune-live", "bond-mode", "delete", "uninstall", "matrix", "auto-retest", "bond-retest", "bond-add-rev", "bond-del-rev", "auto-prune",
 		"pair-token", "add-kharej", "remove-kharej", "ipv6", "switch-carrier", "boost":
@@ -76,6 +80,9 @@ func Run(args []string) int {
 		}
 	}
 
+	if cmd == "auto-test" && NI.ReportMode != "" {
+		NonInteractive = true
+	}
 	// colour / animation / tty gates (bash L146-161, L173-176)
 	InitTerm(os.Stdout)
 	ncol := colorTierFromEnv()
@@ -539,4 +546,17 @@ func arg(args []string, i int) string {
 		return args[i]
 	}
 	return ""
+}
+
+func validateReportCommand(args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	for _, arg := range args[1:] {
+		key, _, inline := strings.Cut(arg, "=")
+		if (key == "--report-mode" || key == "--rank-policy") && (args[0] != "auto-test" || inline) {
+			return fmt.Errorf("use auto-test NAME %s VALUE", key)
+		}
+	}
+	return nil
 }

@@ -245,7 +245,8 @@ func speedTestStreams(s string) int {
 	return n
 }
 
-// speedTestHandler serves /speedtest?dir=down|up&mb=N on the client's metrics address, one test at a time per tunnel.
+// speedTestHandler serves one test at a time per tunnel. The report's kib=64
+// selects a small fixed payload instead of the usual mb=N (default 10).
 func speedTestHandler(tun *tunnel) http.HandlerFunc {
 	var busy atomic.Bool
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -254,17 +255,22 @@ func speedTestHandler(tun *tunnel) http.HandlerFunc {
 			return
 		}
 		defer busy.Store(false)
-		dir := r.URL.Query().Get("dir")
+		q := r.URL.Query()
+		dir := q.Get("dir")
 		if dir != "up" {
 			dir = "down"
 		}
-		mb, err := strconv.Atoi(r.URL.Query().Get("mb"))
+		mb, err := strconv.Atoi(q.Get("mb"))
 		if err != nil || mb < 1 {
 			mb = 10
 		}
-		streams := speedTestStreams(r.URL.Query().Get("streams"))
+		streams := speedTestStreams(q.Get("streams"))
 		mb = min(mb, speedTestMaxMB*streams) // the server's cap is per stream, and mb is split between the streams
+		size := uint64(mb) << 20
+		if q.Get("kib") == "64" {
+			size = 64 << 10
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(runSpeedTest(tun, dir, uint64(mb)<<20, streams, r.Context().Done()))
+		json.NewEncoder(w).Encode(runSpeedTest(tun, dir, size, streams, r.Context().Done()))
 	}
 }

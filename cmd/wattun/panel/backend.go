@@ -102,7 +102,7 @@ type Backend interface {
 	SetBoot(name string, on bool) error
 	// Carriers: the last carrier test of an auto Iran tunnel (unix time, preset, ATROW bodies) and the result
 	// labels it runs on (4.0.2).
-	Carriers(name string) (at int64, preset string, rows, inUse []string)
+	Carriers(name string) (at int64, preset string, rows, inUse []string, mode, policy string)
 	ACPreset(name, preset string) (argv []string, err error) // argv: run here as a job; nil: done on Kharej
 }
 
@@ -146,11 +146,11 @@ type Host struct {
 	IP6     string   `json:"ip6,omitempty"` // 5.0.2; an older exit server does not tell
 	IPs     []string `json:"ips,omitempty"` // all public/NIC IPv4 & IPv6 addresses on this host
 	Version string   `json:"version"`
-	Uptime  int64   `json:"uptime_s"`
-	Load1   float64 `json:"load1"`
-	CPUs    int     `json:"cpus"`
-	MemPct  float64 `json:"mem_pct"`
-	DiskPct float64 `json:"disk_pct"`
+	Uptime  int64    `json:"uptime_s"`
+	Load1   float64  `json:"load1"`
+	CPUs    int      `json:"cpus"`
+	MemPct  float64  `json:"mem_pct"`
+	DiskPct float64  `json:"disk_pct"`
 	// 5.0.0: MemMB and SwapMB are totals; SwapPct -1 = no swap, or an exit server that does not send it. NetRx and
 	// NetTx are byte counters of the default interface (-1 = unknown).
 	MemMB    float64 `json:"mem_mb"`

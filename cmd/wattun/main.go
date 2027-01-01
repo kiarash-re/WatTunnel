@@ -1743,7 +1743,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 					poolConns = pool.Conns
 				}
 				out := map[string]any{
-					"bytes_in_total": inTot, "bytes_out_total": outTot,
+					"quick_test_kib": 64, "bytes_in_total": inTot, "bytes_out_total": outTot,
 					"pkts_out": st.PktsOut, "pkts_in": st.PktsIn, "bytes_out": st.BytesOut, "bytes_in": st.BytesIn,
 					"fec_sent": st.FecSent, "fec_recovered": st.FecRecovered, "fec_state": st.FecState, "repair_sent": st.RepairSent, "repair_recovered": st.RepairRecovered, "shape_data_bytes": st.PadBytes, "noise_sent": st.NoiseSent, "noise_bytes": st.NoiseBytes, "retrans": st.Retrans, "send_errors": st.Dropped, "ack_late": st.AckLate, "dup_recv": st.RxDup, "rx_too_old": st.RxTooOld, "rate_bps": st.RateBps,
 					"ceiling_bps": st.CeilingBps, "loss_pct": st.LossPct,

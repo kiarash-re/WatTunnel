@@ -5,22 +5,42 @@ import {S,entryHeaders,act,api,get,onJobs,running,jobDetail,jobTunnel,jobStarted
 import {dial} from './charts.js';
 import {go,redraw} from './app.js';
 import {newTunnel} from './wizard.js';
-import {testPick,presetName} from './carriers.js';
+import {presetName} from './carriers.js';
+import {readRow,REVCAP,reportView,retestOptions,matchesSelection} from './retest.js';
 export const KIND={speedtest:['gauge','Speed tests','speed'],retest:['swap','Carrier tests','test'],tune:['gear','Tuning','tune'],update:['down','','other'],backup:['box','','other'],restore:['up','','other'],create:['plus','','other'],pair:['server','','other'],delete:['trash','','other'],diagnose:['pulse','','other'],bond:['stack','','other'],preset:['eye','','other'],actest:['eye','','other'],use:['swap','','other'],rename:['pen','','other'],ipv6:['swap','','other']};
 const kind=j=>KIND[j.kind]||['bolt','','other'];
 /* ---- the log, read once per change ---- */
 const strip=l=>l.replace(/\x1b\[[0-9;]*m/g,'');
 export function parse(v){if(!v||!v.log)return null;if(v._n===v.log.length&&v._l===v.log[v.log.length-1]&&v._s===v.state)return v._p;
-  const L=v.log.map(strip),p={lines:L,say:L.filter(l=>l.trim()&&!/^[A-Z_]+=/.test(l)),plan:0,rows:new Map(),picks:new Set(),now:'',refine:[],rdone:new Set(),preset:'',tun:'',kh:'',down:null,up:null,dT:[],uT:[],dir:'',mb:0,tplan:[],tbase:null,tnow:null,tcur:{},tauto:{},trows:{},tleft:{},tkeep:{},tscore:{},tdone:null,car:''};const seen=new Set();let m;
+  const L=v.log.map(strip),p={lines:L,say:L.filter(l=>l.trim()&&!/^[A-Z_]+=/.test(l)),plan:0,rows:new Map(),picks:new Set(),applied:new Set(),mode:'',policy:'',rank:[],now:'',phase:0,refine:[],rdone:new Set(),preset:'',tun:'',kh:'',down:null,up:null,dT:[],uT:[],dir:'',mb:0,tplan:[],tbase:null,tnow:null,tcur:{},tauto:{},trows:{},tleft:{},tkeep:{},tscore:{},tdone:null,car:''};const seen=new Set(),pending=new Set();let m;
+  // Long matrices can push the opening markers out of the log tail.
+  // The job's result map retains them. In particular never lose Matrix mode.
+  if(v.result?.ATMODE&&!L.some(l=>l.startsWith('ATMODE='))){
+    p.truncated=true;
+    const keys=['TUNNEL','ATMODE','ATPOLICY','ATPRESET','ATPLAN','ATMISS'];
+    L.unshift(...keys.filter(k=>v.result[k]).map(k=>k+'='+v.result[k]));
+  }
   for(const l of L){
     if(m=/^PROG=(down|up)\|([\d.]+)\|([\d.]+)/.exec(l))(m[1]==='down'?p.dT:p.uT).push([+m[3],+m[2]]);
     else if(m=/^(down|up): ([\d.]+) MB\/s in ([\d.]+) s/.exec(l))p[m[1]]=[+m[2],+m[3]];
     else if(m=/: (\d+) MB (download|upload) \.\.\./.exec(l)){p.dir=m[2]==='download'?'down':'up';p.mb=+m[1]}
     else if(m=/^ATPLAN=(\d+)/.exec(l))p.plan=+m[1];else if(m=/^ATPRESET=(\w+)/.exec(l))p.preset=m[1];else if(m=/^ATMISS=(.+)$/.exec(l))p.miss=m[1];else if(m=/^ATPICK=(.+)$/.exec(l))p.picks.add(m[1].trim());
+    else if(m=/^ATMODE=(quick|full|matrix)$/.exec(l))p.mode=m[1];
+    else if(m=/^ATPOLICY=(balanced|gaming|download|upload|stability|bond)$/.exec(l))p.policy=m[1];
+    else if(m=/^APPLIED=(.+)$/.exec(l))p.applied.add(m[1].trim());
+    else if(m=/^ATRANK=(.+)$/.exec(l)){
+      try{const labels=JSON.parse(m[1]);if(Array.isArray(labels))p.rank=labels.filter(x=>typeof x==='string')}catch{} // incomplete log line
+    }
     else if(m=/^TUNNEL=(.+)$/.exec(l))p.tun=m[1].trim();else if(m=/^KHAREJ=(.+)$/.exec(l))p.kh=m[1].trim();
-    else if(m=/^ATNOW=(.+)$/.exec(l)){p.now=m[1].trim();if(p.refine.includes(p.now))seen.add(p.now)}
-    else if(m=/^ATREFINE=(.+)$/.exec(l))p.refine=m[1].split('|').map(x=>x.trim());
-    else if(m=/^ATROW=(ok|fail)\|([^|]*)\|(.*)$/.exec(l)){const f=m[3].split('|');p.rows.set(m[2],m[1]==='ok'?{ok:true,down:+f[0],up:+f[1],rtt:+f[2]}:{ok:false,why:f.join('|')});if(seen.has(m[2]))p.rdone.add(m[2]);if(m[2]===p.now)p.now=''}
+    else if(m=/^ATNOW=(.+)$/.exec(l)){p.now=m[1].trim();if(p.mode)pending.add(p.now);if(p.refine.includes(p.now))seen.add(p.now)}
+    else if(m=/^ATREFINE=(.+)$/.exec(l)){p.phase++;seen.clear();p.rdone.clear();p.refine=m[1].split('|').map(x=>x.trim())}
+    else if(m=/^ATROW=(ok|fail)\|([^|]+)\|(.*)$/.exec(l)){
+      const label=m[2].trim();
+      p.rows.set(label,readRow(m[1],m[3]));
+      if(seen.has(label))p.rdone.add(label);
+      pending.delete(label);
+      if(label===p.now)p.now=pending.values().next().value||'';
+    }
     else if(m=/^TUNEPLAN=([^|]*)\|(.*)$/.exec(l)){p.car=m[1];p.tplan=m[2].split(/\s+/).filter(Boolean).map(x=>{const [k,q]=x.split(':');return [k,(q||'').split(',')]})}
     else if(m=/^TUNEBASE=([\d.]+)/.exec(l)){p.tbase=+m[1];p.tnow=null}else if(m=/^TUNENOW=([^|]*)\|?(.*)$/.exec(l))p.tnow=[m[1],m[2]];else if(m=/^TUNECUR=([^|]*)\|([^|]*)\|?(.*)$/.exec(l)){p.tcur[m[1]]=m[2];p.tauto[m[1]]=m[3]}else if(m=/^TUNESTEP=(\d+)\/(\d+)/.exec(l))p.tstep=[+m[1],+m[2]];else if(m=/^TUNEGAIN=([\d.]+)/.exec(l))p.tgain=+m[1];
     else if(m=/^TUNEROW=([^|]*)\|([^|]*)\|(-?[\d.]+)/.exec(l)){(p.trows[m[1]]=p.trows[m[1]]||{})[m[2]]=+m[3];p.tnow=null}
@@ -30,12 +50,23 @@ export function parse(v){if(!v||!v.log)return null;if(v._n===v.log.length&&v._l=
 export function pct(j){const v=S.job[j.id],p=v&&parse(v);if(j.state!=='running')return 100;if(!p)return null;
   if(j.kind==='speedtest'){if(!p.mb)return 0;const f=a=>Math.min(1,a.length?a[a.length-1][0]/p.mb:0);return Math.round(p.down||p.dir==='up'?50+(p.up?50:f(p.uT)*50):f(p.dT)*50)}
   if(p.tplan.length)return p.tstep?Math.min(99,Math.round((p.tstep[0]-1)/p.tstep[1]*100)):0;
+  if(p.mode&&p.plan){
+    const first=p.mode==='quick'?100:50;
+    return Math.min(99,Math.round(!p.phase?first*p.rows.size/p.plan:p.phase===1?50+35*p.rdone.size/p.refine.length:85+15*p.rdone.size/p.refine.length));
+  }
   if(p.plan)return Math.min(99,Math.round(p.refine.length?75+p.rdone.size/p.refine.length*25:p.rows.size/p.plan*75));return null}
 const says=l=>speedText(l.trim()).replace(/^[·•\-*]\s*/,'');
 export function result(j){const v=S.job[j.id],r=j.result||(v&&v.result)||{};
   if(j.state==='running'){const p=pct(j),q=v&&parse(v);return p!=null?p+' %'+(q&&q.now?', '+q.now:''):q&&q.say.length?says(q.say[q.say.length-1]):'starting'}
   if(j.kind==='speedtest'&&r.RESULT){const [d,u]=r.RESULT.split('/');if(+d)return speedStr(+d)+' down, '+speedVal(+u||0).toFixed(1)+' up'}
   if(j.kind==='tune'&&r.TUNEDONE){const [n,k]=r.TUNEDONE.split('|'),g=+r.TUNEGAIN;return k?k+(g>1?', '+Math.round((g-1)*100)+' % faster':''):r.TUNELEFT?'settings kept, not every value was tested':'already at its fastest'}
+  if(j.kind==='retest'){
+    const p=v&&parse(v);
+    if(p?.applied.size)return 'Applied '+[...p.applied].join(' + ');
+    if(r.APPLIED)return 'Applied '+r.APPLIED;
+    if(p?.rows.size)return [...p.rows.values()].filter(r=>r.ok).length+' connected, '+p.rows.size+' results';
+    if(r.ATPICK)return 'Selection unconfirmed';
+  }
   if(r.ATPICK)return r.ATPICK+' chosen';
   const last=j.last||(v&&parse(v).say.slice(-1)[0])||'';return says(last)||{done:'finished',failed:'failed, code '+j.rc,lost:'ended without a result'}[j.state]}
 export const jpill=j=>pillOf({running:'slow',done:'up',failed:'down',lost:'down'}[j.state],{running:'Running',done:'Done',failed:'Failed',lost:'No result'}[j.state]);
@@ -56,7 +87,7 @@ export function speedView(b,j,o={}){const g=dial(),num=h('b.n'),unit=h('span.u',
     if(!run&&p.down){const x=us?Math.round((p.down[0]/us-1)*100):null;foot.textContent=x==null?'':Math.abs(x)<6?'About what '+nm()+' usually does.':Math.abs(x)+' % '+(x>0?'faster':'slower')+' than '+nm()+' usually is ('+speedStr(us)+').'}}}
 /* ================= the carrier test: a live board, sorted by speed, with the answer on top ================= */
 /* carriers that never join a bond; bondrule_test.go holds this list to the engine's */
-export const SOLO=new Set(['ptcp','spray','gre-tcp','gre-tcp-plain','ipip-tcp','sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct']),REVCAP=new Set(['tcp','tls','ws','wss','h2','h2c','grpc']);
+export const SOLO=new Set(['ptcp','spray','gre-tcp','gre-tcp-plain','ipip-tcp','sit','6to4','xfrm-ipsec','etherip','l2tpv3','fou-gre','gue-ipip','vxlan','geneve','dnscrypt-udp','ntp-direct','openvpn-dco','srtp-direct']);
 const rowKind=l=>/ reverse$/.test(l)?'reverse':/via CDN| · chrome\+ech/.test(l)?'CDN':'direct';
 const joinable=l=>rowKind(l)!=='direct'?!SOLO.has(l.split(' ')[0]):(/^[a-z0-9]+$/.test(l)&&!SOLO.has(l))||l==='udp hop';
 const side=l=>rowKind(l)==='reverse'?'r':'d';
@@ -86,8 +117,23 @@ function carrierView(b,j){const cnt=h('div.big.n'),sub=h('span.mut'),strip2=h('d
       goB.disabled=!sel.size||same();goB.lastChild.textContent=pair?'Make the tunnel':sel.size>1?'Bond these '+sel.size:'Switch';
       say.textContent=!sel.size?'Tick one carrier to switch to it, or several to bond them.':same()?'In use now: '+[...sel].join(' + ')+'. Tick more to bond them.':[...sel].join(' + ');bar2.title=blocked?'The grey ones cannot share a bond with what is ticked.':''};
     good.forEach(([x])=>{const e=els.get(x);e.cb=h('button.ckb',{type:'button',role:'checkbox','aria-label':'Use '+x},ico('check'));e.st.replaceChildren(e.cb);e.classList.add('pick');e.onclick=()=>{if(e.cb.disabled)return;sel.has(x)?sel.delete(x):sel.add(x);paint()}});paint()}}
-/* the saved results of a tunnel's last carrier test, with the same choices as right after it */
-export function lastResults(n,c){const id='last-'+n;S.job[id]={id,kind:'retest',state:'done',rc:0,started:c.at,log:['TUNNEL='+n,'ATPRESET='+(c.preset||''),...c.rows.map(x=>'ATROW='+x),...(c.use||[]).map(x=>'ATPICK='+x)]};const b=h('div.jv'),d=dlg('w.job',h('h2',null,'Carriers of '+n),h('p.mut.p6',null,'From the test of '+when(c.at)+'. Test again if the route has changed since.'),b,fx(btn('Test again','',()=>{d.close();askTest(n)},'restart'),btn('Close','pri',()=>d.close())));openD=d;carrierView(b,{id,kind:'retest',state:'done',started:c.at,tunnel:n,title:n})()}
+// Saved and streamed results use the same last-row-wins parser and renderer.
+// The saved use list is the manager's applied selection, never an ATPICK.
+export function savedReport(n,c){
+  const p=parse({log:['TUNNEL='+n,'ATPRESET='+(c.preset||''),'ATMODE='+(c.mode||''),'ATPOLICY='+(c.policy||''),
+    'ATRANK='+JSON.stringify(c.rank||[]),...(c.rows||[]).map(x=>'ATROW='+x)]});
+  const t=tun(n),use=c.use||[];
+  if(t?.auto&&p.mode!=='matrix'&&matchesSelection(t,use))p.applied=new Set(use);
+  return p;
+}
+export function lastResults(n,c){
+  const p=savedReport(n,c),b=h('div.jv');
+  const d=dlg('w.job',h('h2',null,'Carriers of '+n),h('p.mut.p6',null,(c.at?'Tested '+when(c.at)+'. ':'')+'Test again if the route has changed.'),b,
+    fx(btn('Test again','',()=>{d.close();askTest(n,p)},'restart'),btn('Close','pri',()=>d.close())));
+  openD=d;
+  d.addEventListener('close',()=>{if(openD===d)openD=null});
+  if(!reportView(b)(p,{state:'done',tunnel:n}))b.append(h('p.mut',null,'No carrier results were recorded.'));
+}
 /* ================= auto tune ================= */
 const KNOB={sessions:['Sessions','separate sessions side by side'],conns:['Connections','links in each session'],mtu:['Packet size','bytes in one packet'],'win-max':['Window','MB one stream may have on the way'],'udp-hop':['Port hopping','packets before a new source port'],batch:['Batching','many packets per system call']};
 function tuneView(b,j){const hd=h('div.big.n'),sub=h('span.mut'),gain=h('span.pill.up',{hidden:true}),g=h('div.kn'),note=h('p.mut.sm13');b.append(h('div.tnh',null,hd,h('div',null,sub,gain)),g,note);const K={};
@@ -104,7 +150,7 @@ export function tokenBox(tok,svg){const t=h('textarea.in',{rows:3,readonly:true,
 function jobBody(j){const bd=h('div.jv.k-'+j.kind,{'data-job':j.id}),lg=h('div.log'),bar=h('div.jbar',null,h('i')),pl=h('span'),inf=h('span.mut.n'),end=h('div.jend'),f1=h('details.mo',null,h('summary',null,'Full log'),lg);let st='',view=null,steps=null,nlog=-1;
   const up=()=>{const v=S.job[j.id],p=v&&parse(v);if(v)Object.assign(j,{state:v.state,ended:v.ended,rc:v.rc,result:v.result});const run=j.state==='running',c=pct(j),t=(run?nowS():j.ended||j.started)-j.started;
     if(j.kind==='speedtest'){view=view||speedView(bd,j);view()}
-    else if(v){if(!view)view=j.kind==='tune'?tuneView(bd,j):['use','bond','delete','rename'].includes(j.kind)?()=>false:carrierView(bd,j);const ok=view();if(ok){if(steps){steps.box.remove();steps=null}bd.classList.add('has')}else if(!bd.classList.contains('has')){if(!steps){const x=h('div');bd.append(x);steps={box:x,f:stepView(x)}}steps.f(p,j)}}
+    else if(v){if(!view)view=j.kind==='retest'?reportView(bd):j.kind==='tune'?tuneView(bd,j):['use','bond','delete','rename'].includes(j.kind)?()=>false:carrierView(bd,j);const ok=view(p,j);if(ok){if(steps){steps.box.remove();steps=null}bd.classList.add('has')}else if(!bd.classList.contains('has')){if(!steps){const x=h('div');bd.append(x);steps={box:x,f:stepView(x)}}steps.f(p,j)}}
     else if(!bd.childElementCount)bd.append(h('div.wait1',null,spin()));if(v)bd.querySelector(':scope>.wait1')?.remove();
     bar.className='jbar '+j.state+(run&&c==null?' ind':'');bar.firstChild.style.width=c==null?'':c+'%';inf.textContent=j.miss>3?'waiting for the panel to come back':run?dur(t)+(c!=null?', '+c+' %':''):when(j.started)+(j.ended?', took '+dur(Math.max(1,t)):'')+', by '+(j.user||'schedule');
     if(p&&p.lines.length!==nlog){nlog=p.lines.length;const at=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-8;lg.textContent=p.say.join('\n')||'nothing printed yet';if(at)lg.scrollTop=lg.scrollHeight}
@@ -116,11 +162,11 @@ function jobBody(j){const bd=h('div.jv.k-'+j.kind,{'data-job':j.id}),lg=h('div.l
       if(j.kind==='create'&&j.state==='done'&&r.TUNNEL&&tun(r.TUNNEL))end.append(h('div.wb',null,btn('Open '+r.TUNNEL,'pri',()=>{closeJobs();go('tunnels/'+r.TUNNEL)},'arrow')))}}};
   const el=h('div',null,h('div.jh',null,pl,inf),bar,bd,end,f1);el.up=up;up();if(!S.job[j.id])jobDetail(j.id).then(()=>{if(el.isConnected||el.up)up()});return el}
 let openD=null;const closeJobs=()=>{if(openD)openD.close()};
-const again=j=>{const n=jobTunnel(j);if(!n&&j.kind!=='backup')return null;return{speedtest:()=>runSpeed(n),retest:()=>{const q=(S.job[j.id]&&parse(S.job[j.id]).preset)||'';return q==='custom'?askTest(n):runTest(n,q?{test:q}:{})},tune:()=>runTune(n),diagnose:()=>act('tunnels/'+enc(n)+'/diagnose'),actest:()=>act('tunnels/'+enc(n)+'/ac-test'),backup:()=>act('backups')}[j.kind]||null};
+const again=j=>{const n=jobTunnel(j);if(!n&&j.kind!=='backup')return null;return{speedtest:()=>runSpeed(n),retest:()=>{const p=parse(S.job[j.id]);return !p||p.preset==='custom'?askTest(n,p||{}):runTest(n,{test:p.preset,mode:p.mode,policy:p.policy})},tune:()=>runTune(n),diagnose:()=>act('tunnels/'+enc(n)+'/diagnose'),actest:()=>act('tunnels/'+enc(n)+'/ac-test'),backup:()=>act('backups')}[j.kind]||null};
 export const cancelJob=j=>act('jobs/'+enc(j.id)+'/ctl',{body:{action:'cancel'},title:'Cancel '+j.title+'?',confirm:'This stops the job. Changes already made may remain.',danger:true,ok:'Cancel job'});
 const ctl=(j,cmd,label)=>act('jobs/'+j.id+'/ctl',{body:{cmd,label}});
 function foot(j,close){const a=h('div.fx');let k='';a.up=()=>{const v=S.job[j.id],p=v&&parse(v),run=j.state==='running',test=run&&p&&p.plan>0,key=j.state+test+!!(v||j).cancellable+(p?p.now:'');if(key===k)return;k=key;const g=!run&&again(j);
-    a.replaceChildren(...[run&&(v||j).cancellable&&btn('Cancel job','red',()=>cancelJob(j),'stop'),test&&btn('End the test','',()=>ctl(j,'stop',p.now),'stop'),test&&(()=>{const s=btn(p.now?'Skip '+p.now:'Skip','',()=>ctl(j,'skip',p.now),'skip');s.disabled=!p.now;return s})(),!run&&j.kind==='speedtest'&&sizePick(),g&&btn('Run again',close?'':'pri',()=>{if(close)close();return g()},'restart'),close&&btn(run?'Close, it keeps running':'Done',run?'':'pri',close)].filter(Boolean))};a.up();return a}
+    a.replaceChildren(...[run&&(v||j).cancellable&&btn('Cancel job','red',()=>cancelJob(j),'stop'),test&&btn('End the test','',()=>ctl(j,'stop',p.mode?'':p.now),'stop'),test&&(()=>{const s=btn(p.now?'Skip '+p.now:'Skip','',()=>ctl(j,'skip',p.now),'skip');s.disabled=!p.now;return s})(),!run&&j.kind==='speedtest'&&sizePick(),g&&btn('Run again',close?'':'pri',()=>{if(close)close();return g()},'restart'),close&&btn(run?'Close, it keeps running':'Done',run?'':'pri',close)].filter(Boolean))};a.up();return a}
 export function openJob(id){closeJobs();const j=S.jobs.find(x=>x.id===id)||{id,kind:'',title:'Starting',state:'running',started:nowS(),rc:0};const T=h('h2',null,j.title),hold=h('div');let v=null,a=null;const d=openD=dlg('w.job',T,hold);
   const build=()=>{v=jobBody(j);a=foot(j,()=>d.close());hold.replaceChildren(v,a)};const f=()=>{const x=S.jobs.find(q=>q.id===id);if(!j.kind){if(!x)return;Object.assign(j,x);T.textContent=j.title;build();return}if(x&&x!==j)Object.assign(j,{miss:x.miss});v.up();a.up()};
   if(j.kind)build();else hold.append(h('div.wait1',null,spin()));const off=onJobs(f);d.addEventListener('close',()=>{off();if(openD===d)openD=null});if(!j.kind){jobStarted(id);jobDetail(id).then(x=>{if(d.open&&x&&!j.kind){Object.assign(j,x);T.textContent=j.title;build()}})}}
@@ -132,9 +178,14 @@ export const sizeNow=()=>mbNow;
 const watch=(n,k)=>{const j=running().find(x=>jobTunnel(x)===n&&x.kind===k);if(j)openJob(j.id);return !!j};
 export const runSpeed=(n,quiet)=>watch(n,'speedtest')?null:act('tunnels/'+enc(n)+'/speedtest',{body:{mb:mbNow},quiet});
 export const runTune=async n=>{if(!watch(n,'tune')&&await ask('Auto tune '+n+'?',{text:'It restarts '+n+' for every value it tries, 10 to 30 times in 5 to 10 minutes. Everyone on it is cut off for a few seconds each time, so pick a quiet hour. If the tunnel stops working on the way, it puts the settings back and ends.',ok:'Start'}))act('tunnels/'+enc(n)+'/tune')};
-export const runTest=(n,body)=>watch(n,'retest')?null:act('tunnels/'+enc(n)+'/retest',{body:{...body,pick:'best'}});
-export function askTest(n){const p=testPick(),err=h('p.err',{role:'alert'});
-  const d=dlg('w',h('h2',null,'Test the carriers of '+n),h('p.mut.p6',null,'The fastest one is used when the test ends. Then you can switch to any other, or tick several to bond them, direct and reverse.'),p,err,fx(btn('Cancel','',()=>d.close()),btn('Start the test','pri',()=>{if(err.textContent=p.wrong())return;d.close();return runTest(n,p.value())})))}
+export const runTest=(n,{mode,policy,test,carriers}={})=>watch(n,'retest')?null:
+  act('tunnels/'+enc(n)+'/retest',{body:{mode:mode||'full',policy:policy||'balanced',test,carriers}});
+export function askTest(n,initial={}){
+  const p=retestOptions(initial),err=h('p.err',{role:'alert'});
+  const d=dlg('w',h('h2',null,'Test the carriers of '+n),
+    h('p.mut.p6',null,'Testing leaves the tunnel on its current carrier. Review the results before choosing any change.'),
+    p,err,fx(btn('Cancel','',()=>d.close()),btn('Start the test','pri',()=>{if(err.textContent=p.wrong())return;d.close();return runTest(n,p.value())})));
+}
 /* ---- a tool button: it shows its last result, fills up while it runs, and opens the running job ---- */
 export function tool(o){const l=h('b',null,o.label),s=h('span.n'),ic=h('span.ti2',null,ico(o.icon)),b=h('button.tool',{type:'button',disabled:!!o.off,onclick:()=>{const j=o.kind&&running().find(x=>jobTunnel(x)===o.t&&x.kind===o.kind);j?openJob(j.id):o.run()}},ic,h('span.tx',null,l,s));let on=null;
   const f=()=>{const j=o.kind&&running().find(x=>jobTunnel(x)===o.t&&x.kind===o.kind),p=j?pct(j):null,la=o.kind&&S.jobs.find(x=>x.state!=='running'&&x.kind===o.kind&&jobTunnel(x)===o.t);b.style.setProperty('--p',j?(p==null?8:p)+'%':'0%');b.classList.toggle('on',!!j);s.textContent=j?(p==null?'running, watch':p+' %, watch'):o.sub||(la?la.state==='done'?result(la).split(/ down,|, /)[0].replace(' chosen',''):'failed last time':'never run');if(on!==!!j){on=!!j;ic.replaceChildren(j?spin():ico(o.icon))}};f();if(o.kind)onLeave(onJobs(f));

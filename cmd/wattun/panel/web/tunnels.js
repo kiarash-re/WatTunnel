@@ -1,8 +1,9 @@
 // Tunnels: cards that do everything, the page of one tunnel, and every action on a tunnel or its ports.
 import {h,sv,$$,ico,btn,ib,tip,tb,card,small,row,seg,pickOne,toggle,menu,dlg,fx,info,ask,head,live,onLeave,part,odo,pillOf,bytes,dur,when,ago,toast,copy,modal,nowS,rate,rateVal,rateStr,speedStr,rateUnit,speedVal} from './ui.js';
-import {S,khOf,entryID,switchEntry,fleetRows,exitLabel,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs} from './store.js';
+import {S,khOf,entryID,switchEntry,fleetRows,exitLabel,act,get,enc,tunnels,tun,placeOf,cityOf,hereName,statusOf,isUp,blockedOf,colOf,portsOf,usedPorts,loadPorts,todayOf,loadOverview,stale,toastErr,askMe,onJobs,jobTunnel} from './store.js';
 import {liveCard,mini,ribbonOf,unit,bootView,wdOf} from './live.js';
-import {runSpeed,runTune,askTest,tool,jobsCard,tokenBox,useCarrier,lastResults} from './jobs.js';
+import {runSpeed,runTune,askTest,tool,jobsCard,tokenBox,savedReport,lastResults} from './jobs.js';
+import {orderedRows} from './retest.js';
 import {srcPoolPicker,exitIPPicker,exitIPs,bindIPPicker} from './srcpool.js';
 import {newTunnel} from './wizard.js';
 import {carLabel} from './carriers.js';
@@ -93,7 +94,7 @@ export const allTools=t=>{const d=dlg('w.job',h('h2.mb',null,'Tools for '+t.name
 export const tmenu=(b,t,open)=>{const ok=iran(t)&&isUp(t),T=Object.fromEntries(toolsOf(t).map(x=>[x[1],x]));const it=k=>T[k]&&[T[k][0],k,T[k][3],k==='Delete'];menu(b,[open&&['route','Open',()=>go('tunnels/'+t.name)],ok&&['gauge','Speed test',()=>runSpeed(t.name)],ok&&['swap','Test carriers',()=>askTest(t.name)],ok&&open&&['gear','Auto tune',()=>runTune(t.name)],it('Why is it slow?'),it('Add a port'),['gear','Settings',()=>go('tunnels/'+t.name+'/settings')],it('Show token'),it('Rename'),['bolt','All tools',()=>allTools(t)],null,it('Delete')].filter(x=>x!==undefined&&x!==false))};
 export const three=t=>{const off=!isUp(t),far=placeOf(t);return h('div.tools',null,
   tool({t:t.name,kind:'tune',icon:'gear',label:'Auto tune',off,desc:'Keeps '+carName(t)+' and finds its fastest settings, 5 to 10 minutes. The tunnel restarts once per try, so open connections drop for a few seconds each time.',run:()=>runTune(t.name)}),
-  tool({t:t.name,kind:'retest',icon:'swap',label:'Test carriers',desc:'Tries every way to '+far+' and puts the tunnel on the fastest. You pick which test.',run:()=>askTest(t.name)}),
+  tool({t:t.name,kind:'retest',icon:'swap',label:'Test carriers',desc:'Compare routes to '+far+' without changing this tunnel. Choose a test and ranking policy.',run:()=>askTest(t.name)}),
   tool({t:t.name,kind:'speedtest',icon:'gauge',label:'Speed test',off,desc:'Sends data down, then up, and shows the speed as it runs.',run:()=>runSpeed(t.name)}))};
 /* ================= pieces ================= */
 const portTip=(p,t)=>{const u=p.u;return tb('Port '+p.here+(p.udp?' UDP':''),u?rateStr(u.rate_down)+' now':'',[iran(t)&&{l:'Goes to',v:placeOf(t)+', '+p.exit},u&&{l:'Connections',v:u.conns},u&&{l:'Total',v:bytes(u.down+u.up)},u&&u.quota_limit>0&&{l:'Quota',v:bytes(u.quota_used)+' of '+bytes(u.quota_limit)},u&&u.rate_limit>0&&{l:'Speed limit',v:rateStr(u.rate_limit)}],blocked(p,t)?'The exit server refuses this port.':'')};
@@ -423,7 +424,7 @@ function tunnelPage(t,tab){const n=t.name,bl=blockedOf(n),K=tkey(t),slow=Math.fl
   return[p('head',[K,S.busy[n]],()=>thead(t,'live')),bl&&h('div.note.warn.c12.mb',null,ico('warn'),h('div',null,h('b',null,'The exit server refuses port '+bl),h('p',null,'Users connect there and are cut at once. Allowing it needs no restart.')),btn('Allow it','pri',()=>allowPorts(t))),
    h('div.grid.tpg',null,p('three',[isUp(t),t.carrier,placeOf(t)],()=>h('div.c12.t4',null,iran(t)&&three(t),tool({icon:'pulse',t:n,kind:'diagnose',label:'Why slow?',sub:'checks both ends',desc:'Checks the link, loss, limits and the load of both servers.',run:()=>diagnose(t)}),!iran(t)&&[tool({icon:'gauge',label:'Limit a port',sub:'speed or quota',desc:'A cap or a quota for one port.',run:()=>limitPort(t)}),tool({icon:'key',label:'Show token',sub:'for the entry server',desc:'Paste it on the entry server to connect.',run:()=>showToken(t)})])),
     h('div.c8.stack',null,p('live',1,()=>h('section.card',null,liveCard([n],''))),p('ports',[t.ports,bl],()=>h('section.card',{id:'ports'},portsTable(t))),p('log',1,()=>logCard(n))),
-    h('div.c4.stack',null,iran(t)&&p('carrier-op',entryID,()=>carrierOperationCard(n)),p('link',[t.carrier,t.reverse,t.peer,t.src_pool,t.src_pool_mode,t.peer_pool,t.peer_pool_mode,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',['Uptime',small('last 24 h')],h('span.mut.n',null,w?w.ongoing_since?'down for '+dur(nowS()-w.ongoing_since):w.outages?w.outages+(w.outages>1?' outages':' outage'):'no outages':''),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
+    h('div.c4.stack',null,iran(t)&&p('carrier-op',entryID,()=>carrierOperationCard(n)),p('link',[entryID,t.auto,t.carrier,t.reverse,t.peer,t.src_pool,t.src_pool_mode,t.peer_pool,t.peer_pool_mode,isUp(t),t.paired,placeOf(t)],()=>linkCard(t)),p('up',[wkey(n),slow,t.active],()=>{const w=wdOf(n);return card('',['Uptime',small('last 24 h')],h('span.mut.n',null,w?w.ongoing_since?'down for '+dur(nowS()-w.ongoing_since):w.outages?w.outages+(w.outages>1?' outages':' outage'):'no outages':''),ribbonOf(n,{big:true}))}),p('jobs',1,()=>jobsCard('',n))),
     p('tools',[K],()=>card('c12','More tools',null,tiles(t)))),p('boot',1,()=>bootView(n))]}
 /* ---- ports ---- */
 function portsTable(t){const n=t.name,ir=iran(t),box=h('div'),tot=h('span.mut.n'),inp=h('input.in',{placeholder:ir?'443, 8443:443, 51820/udp':'443','aria-label':'New port',onkeydown:e=>{if(e.key==='Enter'){e.preventDefault();add()}}}),err=h('p.err',{role:'alert'});let all=false,key='';
@@ -450,6 +451,19 @@ function pathHealth(p,i,mode,ps){
   }
   return{cls:'act',text:'#'+(i+1)+' Active'};
 }
+export function carrierHistory(t,c){
+  const n=t.name,p=c&&savedReport(n,c),rows=p?orderedRows(p):[];
+  const test=btn('Test carriers','',()=>askTest(n),'swap');
+  if(!p||(!c.at&&!p.rows.size))return h('div.blk2.none',null,
+    h('p.mut',null,c?'No carrier test on record.':'Could not load the last carrier test.'),
+    h('div.wb',null,test,!t.reverse&&legs(t)===1&&btn('Switch carrier','',()=>switchCarrier(t),'swap')));
+  return h('div.blk2',null,
+    h('div.flr',null,h('span.fl',null,p.mode==='matrix'?'Last matrix · diagnostics':'Last carrier test'),!!c.at&&h('span.dim.n',null,ago(c.at))),
+    rows.length?rows.slice(0,3).map(([label,r])=>h('div.rt-summary',null,
+      h('b',{title:label},label),h('span.mut',null,r.state),r.down>0&&h('span.n',null,speedStr(r.down)+' ↓'))):
+      h('p.mut',null,p.rows.size?'No confirmed connections.':'No carrier results were recorded.'),
+    h('div.wb.mt',null,btn('All results','',()=>lastResults(n,c)),test));
+}
 function linkCard(t){
   const n=t.name,box=h('div.lnkb'),titleEl=h('span');
   let multi=legs(t)>1,hasPool=false,exitOnly=false,poolList=[],poolMode='',poolTitle='';
@@ -463,16 +477,28 @@ function linkCard(t){
     titleEl.textContent=!t.reverse&&hasPool&&legs(t)===1?poolTitle:multi?'Carriers together':'Carrier';
   }
   readPools(t);
-  let lastCarData=null;
-  const loadLastCar=async()=>{if(!iran(t)||lastCarData!==null)return lastCarData;lastCarData=await get(P(n)+'/carriers')||{};return lastCarData};
+  // The carrier itself no longer changes after a test. Refresh this part
+  // independently when a job ends, including tests with only failures.
+  const history=h('div');
+  if(iran(t)){
+    let key,request=0;
+    const refresh=async()=>{
+      const next=S.jobs.filter(j=>['retest','use','carrier','tool'].includes(j.kind)&&j.state!=='running'&&jobTunnel(j)===n).map(j=>j.id).join();
+      if(key===next)return;
+      key=next;
+      const seq=++request,c=await get(P(n)+'/carriers');
+      if(seq!==request)return;
+      history.replaceChildren(carrierHistory(t,c));
+    };
+    refresh();
+    onLeave(onJobs(refresh));
+  }
   const renderMulti=async j=>{
     if(!j)return box.replaceChildren(h('p.mut',null,'Could not read the paths.'));
     const ps=j.paths||[],mode=j.mode||poolMode||'balanced',w=p=>p.alive&&!p.muted&&!p.quarantined?mode==='replicate'?1:+(p.share||0):0;
     const isMultiCarrier=legs(t)>1;
     const isPoolPaths=hasPool||ps.some(p=>p.src_ip||p.ip||p.quarantined||p.quarantine_secs>0||/@/.test(p.name||''));
     if(isPoolPaths&&!isMultiCarrier)titleEl.textContent=poolTitle;
-    const carRes=iran(t)?await loadLastCar():null;
-    const hasCarRes=!!(carRes&&Array.isArray(carRes.rows)&&carRes.rows.some(r=>r.startsWith('ok|')));
     box.replaceChildren(
       !ps.length?h('p.mut.pe',null,t.active?'The tunnel is running but has not reported any paths.':'The tunnel is not running, so there are no live numbers.'):
       h('div.legb',null,ps.map((p,i)=>w(p)>0&&tip(h('i',{css:{flex:w(p),background:shade(n,i)}}),()=>tb(isMultiCarrier?String(p.name||'').replace(/-rev(?:@.*)?$/,'').replace(/@.*$/,'')+(p.src_ip?' ('+p.src_ip+')':''):(p.src_ip||p.ip||p.name),(p.share||0)+' %',[{l:'Latency',v:fmtRtt(p.rtt)||'–'},{l:'Loss',v:fmtLoss(p.loss)}],'Share of this tunnel’s traffic.')))),
@@ -500,7 +526,7 @@ function linkCard(t){
           )
         );
       }),
-      !iran(t)?'':(()=>{const poolOnly=isPoolPaths&&!isMultiCarrier,choices=poolOnly?MODES.slice(0,3):MODES,curMode=poolOnly?(poolMode||j.mode||'active-backup'):mode;return h('div.blk2',null,h('span.fl',null,'How they share the work'),pickOne(choices,curMode,m=>{const title=choices.find(x=>x[0]===m)[1].split(':')[0]+' mode?',confirm=n+' restarts with it, so open connections drop for a few seconds.';const req=poolOnly?act(P(n)+'/settings',{method:'PUT',body:{set:{[exitOnly?'peer-pool-mode':'src-pool-mode']:m}},title,confirm,ok:'Switch'}):act(P(n)+'/bond-mode',{body:{mode:m},title,confirm,ok:'Switch'});req.then(r=>{if(r){loadOverview();setTimeout(draw,poolOnly?2500:4000)}else draw()})},'How they share the work'),h('div.wb.mt',null,btn('Switch carrier','',()=>switchCarrier(t),'swap'),hasCarRes&&h('button.lk',{type:'button',onclick:()=>lastResults(n,carRes)},'Last test results')))})()
+      !iran(t)?'':(()=>{const poolOnly=isPoolPaths&&!isMultiCarrier,choices=poolOnly?MODES.slice(0,3):MODES,curMode=poolOnly?(poolMode||j.mode||'active-backup'):mode;return h('div.blk2',null,h('span.fl',null,'How they share the work'),pickOne(choices,curMode,m=>{const title=choices.find(x=>x[0]===m)[1].split(':')[0]+' mode?',confirm=n+' restarts with it, so open connections drop for a few seconds.';const req=poolOnly?act(P(n)+'/settings',{method:'PUT',body:{set:{[exitOnly?'peer-pool-mode':'src-pool-mode']:m}},title,confirm,ok:'Switch'}):act(P(n)+'/bond-mode',{body:{mode:m},title,confirm,ok:'Switch'});req.then(r=>{if(r){loadOverview();setTimeout(draw,poolOnly?2500:4000)}else draw()})},'How they share the work'),h('div.wb.mt',null,btn('Switch carrier','',()=>switchCarrier(t),'swap')))})()
     );
   };
   const draw=async()=>{
@@ -517,16 +543,13 @@ function linkCard(t){
     const far=placeOf(t);box.replaceChildren(top,h('div.kv',null,h('span',null,'Direction'),h('span',null,(t.reverse===iran(t)?far:hereName())+' connects to '+(t.reverse===iran(t)?hereName():far))));if(t.peer)box.append(h('div.kv',null,h('span',null,iran(t)?'Exit server':'Address'),h('span.m',null,t.peer)));
     if(pj?.active_local_ip){const ip=pj.active_local_ip,fam=ip.includes(':')?'v6':'v4';box.append(h('div.kv',null,h('span',null,'Active IP'),h('span',{css:{display:'inline-flex','align-items':'center',gap:'6px'}},h('span.wt-sp-tag.'+fam,null,fam),h('span.wt-sp-ip',null,ip))))}
     if(t.reverse&&poolList.length>=2){box.append(h('div.kv',null,h('span',null,'Synced IP pool'),h('span.m',{css:{'text-align':'right','overflow-wrap':'anywhere'}},poolList.join(' → ')+' ('+(t.src_pool_mode||'active-backup')+')')))}
-    if(!iran(t))return;
-    const j=await get(P(n)+'/carriers'),rows=((j&&j.rows)||[]).map(r=>r.split('|')).filter(r=>r[0]==='ok').map(r=>({l:r[1],d:+r[2],u:+r[3],r:+r[4]})).sort((a,b)=>b.d-a.d),peak=Math.max(1,...rows.map(r=>r.d)),use=(j&&j.use)||[];
-    if(rows.length)box.append(h('div.blk2',null,h('div.flr',null,h('span.fl',null,'Other ways'),h('span.dim.n',null,'tested '+ago(j.at))),rows.filter(r=>!use.includes(r.l)).slice(0,4).map(r=>h('div.ow',null,h('b',{title:r.l},r.l),h('div.trk',null,h('i',{css:{width:r.d/peak*100+'%'}})),h('span.n',null,speedStr(r.d)),btn('Use','',()=>useCarrier(n,[r.l])))),btn('All results','mt',()=>lastResults(n,j))));
-    else box.append(h('div.blk2.none',null,h('p.mut',null,'No carrier test on record. A test shows how fast every way to '+far+' is.'),h('div.wb',null,btn('Test carriers','',()=>askTest(n),'swap'),btn('Switch carrier','',()=>switchCarrier(t),'swap'))))};
+  };
   // Older overviews omit the pool fields returned by settings.
   if(iran(t)&&!t.reverse&&legs(t)===1&&!hasPool&&t.peer_pool==null){
     get(P(n)+'/settings').then(config=>{if(config)readPools(config);draw()});
   }else draw();
   const iv=setInterval(()=>!modal()&&multi&&draw(),15000);onLeave(()=>clearInterval(iv));
-  return card('lnkc',titleEl,iran(t)&&t.paired&&!SHAPES.test(t.carrier||'')?btn(t.reverse?'Add a leg':'Add a reverse leg','',()=>addRev(t),'plus'):null,box,kernRow(n))}
+  return card('lnkc',titleEl,iran(t)&&t.paired&&!SHAPES.test(t.carrier||'')?btn(t.reverse?'Add a leg':'Add a reverse leg','',()=>addRev(t),'plus'):null,box,iran(t)&&history,kernRow(n))}
 /* Linux forwards the ports itself (a setting): only shown while the tunnel reports it */
 function kernRow(n){const v=h('span'),why=h('p.mut'),b=h('div.blk2',null,h('div.kv',null,h('span',null,'Linux forwarding'),v),why);live(()=>{const l=S.live[n]||{};b.hidden=!l.kf;v.textContent=l.kf||'';why.hidden=!l.kf_why;why.textContent=l.kf_why?l.kf_why[0].toUpperCase()+l.kf_why.slice(1)+'.':''});return b}
 /* ---- the log ---- */

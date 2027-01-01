@@ -19,6 +19,7 @@ type niOpts struct {
 	FakeSNI, FakeMode, FakeTTL, PoolRot, PoolBytes, Preset   string
 	Test, ECH, Governor, DNSListen, SrcIP                    string
 	Token, Map, Pick, Policy                                 string
+	ReportMode, RankPolicy                                   string // empty preserves the normal auto-test flow
 	Use                                                      string // --use LABELS: take these tested rows, no new test (4.5.1)
 	Bind                                                     string // no flag: the pairing link binds its dummy map to 127.0.0.1
 	Sessions, Conns, MTU, UDPHop                             int
@@ -31,6 +32,12 @@ type niOpts struct {
 var NI = niOpts{Pick: "best"}
 
 func niReset() { NI = niOpts{Pick: "best"} }
+
+func init() {
+	// Keep positional tunnel lookup working when report flags precede the name.
+	niValueFlags["--report-mode"] = true
+	niValueFlags["--rank-policy"] = true
+}
 
 // niParse validates and stores the unattended flags (bash ni_parse 10025).
 // The bash validators print their own errors, so the Go ones do the printing
@@ -181,6 +188,22 @@ func niParse(args []string) error {
 				return fmt.Errorf("bad --mtu %q", v)
 			}
 			NI.MTU = atoi(v)
+		case "--report-mode":
+			switch v {
+			case "quick", "full", "matrix":
+				NI.ReportMode = v
+			default:
+				Err("--report-mode: use quick, full or matrix")
+				return fmt.Errorf("bad --report-mode %q", v)
+			}
+		case "--rank-policy":
+			switch v {
+			case "balanced", "gaming", "download", "upload", "stability", "bond":
+				NI.RankPolicy = v
+			default:
+				Err("--rank-policy: use balanced, gaming, download, upload, stability or bond")
+				return fmt.Errorf("bad --rank-policy %q", v)
+			}
 		case "--policy":
 			switch v {
 			case "speed", "latency", "direct", "bond":
@@ -284,6 +307,13 @@ func niParse(args []string) error {
 		if err := set(f, v); err != nil {
 			return err
 		}
+	}
+	// Either report flag opts into report-only behavior.
+	if NI.RankPolicy != "" && NI.ReportMode == "" {
+		NI.ReportMode = "full"
+	}
+	if NI.ReportMode != "" && NI.RankPolicy == "" {
+		NI.RankPolicy = "balanced"
 	}
 	return nil
 }

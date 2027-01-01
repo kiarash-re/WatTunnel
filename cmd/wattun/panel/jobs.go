@@ -444,7 +444,11 @@ func (j *jobs) get(id string) (JobView, bool) {
 	if err != nil || json.Unmarshal(b, &v.jobMeta) != nil {
 		return v, false
 	}
-	v.Log, v.Result = tailLog(j.path(id, "log"), 400)
+	limit := 400
+	if v.Kind == "retest" {
+		limit = 16384
+	} // Matrix jobs emit multiple progress and measurement lines per path.
+	v.Log, v.Result = tailLog(j.path(id, "log"), limit)
 	j.mu.Lock()
 	if j.cancelling[id] {
 		j.mu.Unlock()

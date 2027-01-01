@@ -386,20 +386,37 @@ func (s *Server) apiRetest(c *call) {
 		return
 	}
 	var in struct {
-		Test, Pick string
-		Carriers   []string
+		Test, Pick, Mode, Policy string
+		Carriers                 []string
 	}
 	if c.json(&in) != nil || !testPresets[in.Test] || !picks[in.Pick] || !carrierKeysOK(in.Carriers) {
 		c.fail(http.StatusBadRequest, "bad request")
 		return
 	}
-	a := []string{"auto-test", t.Name, "--yes"}
+	a := []string{"auto-test", t.Name}
+	// Only older clients explicitly asking for a pick may apply the result.
+	legacyPick := in.Pick != "" && in.Mode == "" && in.Policy == ""
+	if legacyPick {
+		a = append(a, "--yes")
+	} else {
+		if in.Mode == "" {
+			in.Mode = "full"
+		}
+		if in.Policy == "" {
+			in.Policy = "balanced"
+		}
+		if !reportModes[in.Mode] || !rankPolicies[in.Policy] {
+			c.fail(http.StatusBadRequest, "unknown report mode or ranking policy")
+			return
+		}
+		a = append(a, "--report-mode", in.Mode, "--rank-policy", in.Policy)
+	}
 	if len(in.Carriers) > 0 {
 		a = append(a, "--carriers", strings.Join(in.Carriers, ","))
 	} else if in.Test != "" {
 		a = append(a, "--test", in.Test)
 	}
-	if in.Pick != "" {
+	if legacyPick {
 		a = append(a, "--pick", in.Pick)
 	}
 	id, err := s.jobs.run("retest", "Re-test the carriers of "+t.Name, c.sess.User, s.be.ManagerArgv(a...))
@@ -433,9 +450,11 @@ func (s *Server) apiTune(c *call) {
 }
 
 var (
-	testPresets = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "all": true, "extended": true, "direct": true}
-	picks       = map[string]bool{"": true, "best": true, "bond": true}
-	labelRe     = regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]{1,64}$`) // "l2tpv3 (shape only)", "wss · chrome+ech"
+	reportModes  = map[string]bool{"quick": true, "full": true, "matrix": true}
+	rankPolicies = map[string]bool{"balanced": true, "gaming": true, "download": true, "upload": true, "stability": true, "bond": true}
+	testPresets  = map[string]bool{"": true, "normal": true, "fast": true, "anti": true, "reverse": true, "all": true, "extended": true, "direct": true}
+	picks        = map[string]bool{"": true, "best": true, "bond": true}
+	labelRe      = regexp.MustCompile(`^[A-Za-z0-9 :./_+()·-]{1,64}$`) // "l2tpv3 (shape only)", "wss · chrome+ech"
 	// one row of a carrier test: carrier/kind, d direct, c through Cloudflare, r reverse (5.0.0)
 	carrierKeyRe = regexp.MustCompile(`^[a-z0-9-]{1,16}/(d|c|r|d/hop)$`)
 )
@@ -444,19 +463,46 @@ func carrierKeysOK(l []string) bool {
 	return len(l) <= 64 && !slices.ContainsFunc(l, func(k string) bool { return !carrierKeyRe.MatchString(k) })
 }
 
+const maxBondLegs = 8
+
+// Each carrier has one slot per direction. Variants like "udp hop" and
+// "udp/d/hop" occupy the same slot as plain UDP.
+func validTestedRows(labels []string) bool {
+	if len(labels) > maxBondLegs {
+		return false
+	}
+	seen := make(map[string]bool, len(labels))
+	for _, label := range labels {
+		if !labelRe.MatchString(label) {
+			return false
+		}
+		label = strings.ToLower(strings.TrimSpace(label))
+		car, _, _ := strings.Cut(label, " ")
+		car, kind, _ := strings.Cut(car, "/")
+		if car == "" {
+			return false
+		}
+		if car == "udp-hop" {
+			car = "udp"
+		}
+		if kind == "r" || strings.HasSuffix(label, " reverse") {
+			car += "-rev"
+		}
+		if seen[car] {
+			return false
+		}
+		seen[car] = true
+	}
+	return true
+}
+
 // apiUse switches an auto Iran tunnel to rows of a finished carrier test (two or more = a bond), no re-test.
 func (s *Server) apiUse(c *call) {
 	t, ok := s.tunnel(c.arg[0])
 	var in struct{ Labels []string }
-	if !ok || t.Role != "Iran" || c.json(&in) != nil || len(in.Labels) == 0 || len(in.Labels) > 8 {
-		c.fail(http.StatusBadRequest, "Pick one tested carrier, or several to bond them.")
+	if !ok || t.Role != "Iran" || c.json(&in) != nil || len(in.Labels) == 0 || !validTestedRows(in.Labels) {
+		c.fail(http.StatusBadRequest, "Pick up to 8 distinct tested carrier legs.")
 		return
-	}
-	for _, l := range in.Labels {
-		if !labelRe.MatchString(l) {
-			c.fail(http.StatusBadRequest, "bad carrier label")
-			return
-		}
 	}
 	what := strings.Join(in.Labels, " + ")
 	id, err := s.jobs.run("use", "Switch "+t.Name+" to "+what, c.sess.User, s.be.ManagerArgv("auto-use", t.Name, strings.Join(in.Labels, ","), "--yes"))
@@ -784,7 +830,16 @@ func (s *Server) apiTunnelTool(c *call) {
 			return
 		}
 		if in.Op == "addrev" {
-			for _, l := range strings.Split(t.Carrier, "+") {
+			legs := strings.Split(t.Carrier, "+")
+			if len(legs) >= maxBondLegs {
+				c.fail(http.StatusBadRequest, "A bond can have at most 8 legs.")
+				return
+			}
+			for _, l := range legs {
+				if (t.Reverse && l == base) || l == base+"-rev" {
+					c.fail(http.StatusBadRequest, "That reverse leg is already in the bond.")
+					return
+				}
 				lb := strings.TrimSuffix(l, "-rev")
 				if i := strings.LastIndexByte(lb, ':'); i > 0 {
 					lb = lb[:i]
@@ -863,11 +918,19 @@ func (s *Server) apiCarriers(c *call) {
 		c.fail(http.StatusNotFound, "no such the entry tunnel")
 		return
 	}
-	at, preset, rows, use := s.be.Carriers(t.Name)
+	at, preset, rows, use, mode, policy := s.be.Carriers(t.Name)
 	if rows == nil {
 		rows = []string{}
 	}
-	c.ok(map[string]any{"at": at, "preset": preset, "rows": rows, "use": use})
+	var rank []string
+	if mode != "" {
+		for _, row := range rows {
+			if f := strings.Split(row, "|"); len(f) >= 5 && f[0] == "ok" {
+				rank = append(rank, f[1])
+			}
+		}
+	}
+	c.ok(map[string]any{"at": at, "preset": preset, "rows": rows, "use": use, "mode": mode, "policy": policy, "rank": rank})
 }
 
 func (s *Server) apiPaths(c *call) {
@@ -1024,15 +1087,9 @@ func (s *Server) apiNew(c *call) {
 		c.fail(http.StatusBadRequest, "unknown test preset or pick")
 		return
 	}
-	if len(in.Use) > 8 || len(in.Use) > 0 && in.Carrier != "auto" {
-		c.fail(http.StatusBadRequest, "Tested carriers go with an automatic tunnel, up to 8.")
+	if len(in.Use) > 0 && (in.Carrier != "auto" || !validTestedRows(in.Use)) {
+		c.fail(http.StatusBadRequest, "Choose up to 8 distinct tested carrier legs for an automatic tunnel.")
 		return
-	}
-	for _, l := range in.Use {
-		if !labelRe.MatchString(l) || strings.Contains(l, ",") {
-			c.fail(http.StatusBadRequest, "bad carrier label")
-			return
-		}
 	}
 	in.Domain = strings.ToLower(strings.TrimSpace(in.Domain))
 	domainOK := in.Carrier == "auto" || in.Carrier == "wss" || in.Carrier == "grpc" || in.Carrier == "ws"

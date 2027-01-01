@@ -1086,12 +1086,8 @@ func companionCreate(name, ip string, noStart bool) error {
 	ip = strings.Trim(ip, "[]")
 	r := name + "-r"
 	f := filepath.Join(P.Conf, r+".yml")
-	noteReverseMove(name, strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".iranip"))), ip)
-	os.WriteFile(filepath.Join(P.Conf, name+".iranip"), []byte(ip+"\n"), 0o600)
-	if fileExists(f) && strings.TrimSpace(mustRead(filepath.Join(P.Conf, name+".iranip"))) == ip &&
-		(Cfg(r, "peer-icmp") == ip || strings.Contains(mustRead(f), "Iran "+ip+")")) {
-		return nil
-	}
+	ipFile := filepath.Join(P.Conf, name+".iranip")
+	oldIP := strings.TrimSpace(mustRead(ipFile))
 	tok, err := readTokFile(name)
 	if err != nil || tok.Auto == "" {
 		return fmt.Errorf("No auto token for '%s'.", name)
@@ -1105,8 +1101,21 @@ func companionCreate(name, ip string, noStart bool) error {
 	if isIPv4(ip) {
 		cars = "icmp"
 	}
+	peers := make(map[string]string)
 	for _, c := range strings.Split(rp, ",") {
-		cars = joinPlus(cars, strings.SplitN(c, ":", 2)[0])
+		cn, port, ok := strings.Cut(c, ":")
+		if !ok {
+			continue // icmp is implicit on IPv4 and never has a port
+		}
+		cars = joinPlus(cars, cn)
+		peers[cn] = JoinHP(ip, port)
+	}
+	path := orStr(tok.Path, "/wat")
+	// The address can stay the same when Kharej regenerates its plan.
+	// Keep an unchanged helper (including a configured source pool).
+	if oldIP == ip && Cfg(r, "carrier") == cars && Cfg(r, "path") == path &&
+		(!isIPv4(ip) || Cfg(r, "peer-icmp") == ip) && companionPeersMatch(r, peers) {
+		return nil
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# WatTunnel - Kharej reverse side of auto tunnel '%s' (Iran %s). Hidden; written by wattun-manager.\n", name, ip)
@@ -1117,16 +1126,13 @@ func companionCreate(name, ip string, noStart bool) error {
 	if isIPv4(ip) {
 		b.WriteString("peer-icmp: " + ip + "\n")
 	}
-	for _, c := range strings.Split(rp, ",") {
-		cn := strings.SplitN(c, ":", 2)[0]
-		fmt.Fprintf(&b, "peer-%s: %s\n", cn, JoinHP(ip, planEntryPort(c)))
-		if cn == "udp" {
-			b.WriteString("listen-udp: \":0\"\n") // ephemeral source port for reverse UDP punching (never collide with :4443)
+	for _, cn := range strings.Split(cars, "+") {
+		if peer, ok := peers[cn]; ok {
+			fmt.Fprintf(&b, "peer-%s: %s\n", cn, peer)
 		}
-	}
-	path := tok.Path
-	if path == "" {
-		path = "/wat"
+		if cn == "udp" {
+			b.WriteString("listen-udp: \":0\"\n") // ephemeral source port for reverse UDP punching
+		}
 	}
 	b.WriteString("path: " + path + "\n")
 	b.WriteString("pool-rotate: 30m\n")
@@ -1139,6 +1145,10 @@ func companionCreate(name, ip string, noStart bool) error {
 	if err := writeFile0600(f, b.String()); err != nil {
 		return err
 	}
+	if err := atomicWrite(ipFile, []byte(ip+"\n"), 0o600); err != nil {
+		return err
+	}
+	noteReverseMove(name, oldIP, ip)
 	autoSyncHelperSettings(name, r)
 	if !noStart {
 		_ = Enable(Unit(r))
@@ -2473,55 +2483,56 @@ func atResetRunState() {
 // backoff right before Iran starts reverse probing/linking (4.6.3). Skips when atTunnel is itself a live
 // reverse tunnel so its active companion is never disrupted; falls back to tunnel.restart for older Kharej,
 // and to atWakeReverseCompanion when no pairing channel exists.
-func atKickReverse(tok Token, allowKnock bool) {
-	if atTunnel != "" && IsReverse(atTunnel) && IsActive(Unit(atTunnel)) {
-		return
+func atKickReverse(tok Token, allowKnock bool) error {
+	if testCancelled() {
+		return nil
 	}
 	via, rname := atRevVia, atRevName
-	host := mainHost(hostOf(tok.Peer))
-	if via == "" && atTunnel != "" && IsPaired(atTunnel) {
-		via = atTunnel
-		rname = KharejTwin(atTunnel, nil)
-	}
-	if via == "" && host != "" {
-		if l := linkTo(host); l != "" && IsActive(Unit(l)) {
-			via = l
-		} else {
-			for _, n := range ManagedTunnels() {
-				if Role(n) == "Iran" && IsPaired(n) && PairHost(n) == host && IsActive(Unit(n)) {
-					via = n
-					break
-				}
-			}
+	if via == "" && atTunnel != "" {
+		// A temporary exit has an explicit target even when the channel
+		// used to create it is itself a live reverse route.
+		if (IsReverse(atTunnel) || strings.Contains(Cfg(atTunnel, "carrier"), "-rev")) && p1IsActive(Unit(atTunnel)) {
+			return nil
+		}
+		if IsPaired(atTunnel) {
+			via = atTunnel
+			rname = strings.TrimSuffix(KharejTwin(atTunnel, nil), "-r")
 		}
 	}
-	if via != "" {
-		if rname == "" && atTunnel != "" {
-			rname = KharejTwin(atTunnel, nil)
+	if via != "" && rname != "" && !testCancelled() {
+		args := map[string]any{"name": rname}
+		ip := publicIPNow()
+		if isIPv6(hostOf(tok.Peer)) { // a test over IPv6 has its reverse rows over IPv6 too
+			ip = orStr(ip6Here(), ip)
 		}
-		if rname != "" {
-			args := map[string]any{"name": rname}
-			ip := publicIPNow()
-			if isIPv6(hostOf(tok.Peer)) { // a test over IPv6 has its reverse rows over IPv6 too
-				ip = orStr(ip6Here(), ip)
+		if ip != "" {
+			args["iranip"] = ip
+		}
+		if testCancelled() {
+			return nil
+		}
+		p, code, err := kharejCall(via, "auto.reverse", args, false)
+		if err == nil && code == scepterCodeOK {
+			return nil
+		}
+		// Older exit servers (< 4.6.3) have no auto.reverse: restart NAME-r directly as fallback.
+		if err == nil && code == scepterCodeUnknownCmd && !testCancelled() {
+			p, code, err = kharejCall(via, "tunnel.restart", map[string]any{"name": rname + "-r"}, false)
+			if err == nil && code == scepterCodeOK {
+				return nil
 			}
-			if ip != "" {
-				args["iranip"] = ip
+		}
+		if !allowKnock {
+			if err != nil {
+				return fmt.Errorf("start reverse companion: %w", err)
 			}
-			_, refused, err := KharejCall(via, "auto.reverse", args)
-			if err == nil && refused == "" {
-				return
-			}
-			// Older exit servers (< 4.6.3) have no auto.reverse: restart NAME-r directly as fallback.
-			if err == nil && strings.Contains(strings.ToLower(refused), "unknown") {
-				_, _, _ = KharejCall(via, "tunnel.restart", map[string]any{"name": rname + "-r"})
-				return
-			}
+			return errors.New(KharejRefusal(code, p))
 		}
 	}
-	if allowKnock && atKeyFile != "" {
+	if allowKnock && atKeyFile != "" && !testCancelled() {
 		atWakeReverseCompanion(tok)
 	}
+	return nil
 }
 
 // It returns the cleanup of the probe key: callers defer it, since autoRefine and atTune probe again after the
@@ -2780,9 +2791,15 @@ func atSaveResults(name string) {
 
 // AutoResults reads tunnel NAME's last carrier test (atSaveResults): when it ran and its rows as ATROW bodies.
 func AutoResults(name string) (at int64, preset string, rows []string) {
+	at, preset, rows, _, _ = CarrierResults(name)
+	return
+}
+
+// CarrierResults returns the report metadata and rows from a single snapshot.
+func CarrierResults(name string) (at int64, preset string, rows []string, mode, policy string) {
 	b, err := os.ReadFile(filepath.Join(P.Conf, name+".atres"))
 	if err != nil {
-		return 0, "", nil
+		return
 	}
 	ls := strings.Split(strings.TrimSpace(string(b)), "\n")
 	for _, f := range strings.Fields(ls[0]) {
@@ -2790,11 +2807,15 @@ func AutoResults(name string) (at int64, preset string, rows []string) {
 		switch k {
 		case "t":
 			at, _ = strconv.ParseInt(v, 10, 64)
+		case "mode":
+			mode = v
+		case "policy":
+			policy = v
 		case "preset":
 			preset = v
 		}
 	}
-	return at, preset, ls[1:]
+	return at, preset, ls[1:], mode, policy
 }
 
 // at_probe — one throw-away client probe via the adapters (connect + speed test).
@@ -2802,6 +2823,21 @@ func atProbe(i, waitSecs int) { atProbeRun(i, waitSecs, true) }
 
 // atProbeConnect checks only whether variant i establishes a live link (no speed test; used by pairing).
 func atProbeConnect(i, waitSecs int) { atProbeRun(i, waitSecs, false) }
+
+func carrierProbeArgs(v variant) []string {
+	args := []string{"-mode", "client", "-carrier", v.Car, "-peer", v.Peer}
+	if atKeyFile != "" {
+		args = append(args, "-key-file", atKeyFile)
+	}
+	if hasHTTPLeg(v.Car) {
+		args = append(args, "-path", orStr(atTok.Path, "/wat"))
+	}
+	if atTok.Icmp != "" && strings.Contains("+"+v.Car+"+", "+icmp+") {
+		args = append(args, "-icmp-type", atTok.Icmp)
+	}
+	args = append(args, probeArgs(v)...)
+	return args
+}
 
 func atProbeRun(i, waitSecs int, measure bool) {
 	ar[i] = result{}
@@ -2823,17 +2859,7 @@ func atProbeRun(i, waitSecs int, measure bool) {
 		ar[i] = result{Why: "in use by this tunnel"}
 		return
 	}
-	args := []string{"-mode", "client", "-carrier", av[i].Car, "-peer", av[i].Peer}
-	if atKeyFile != "" {
-		args = append(args, "-key-file", atKeyFile)
-	}
-	if hasHTTPLeg(av[i].Car) {
-		args = append(args, "-path", orStr(atTok.Path, "/wat"))
-	}
-	if atTok.Icmp != "" && strings.Contains("+"+av[i].Car+"+", "+icmp+") {
-		args = append(args, "-icmp-type", atTok.Icmp)
-	}
-	args = append(args, probeArgs(av[i])...)
+	args := carrierProbeArgs(av[i])
 	if isDynamicECH(av[i].ECH) && csLast.ECH != "" && av[i].SNI != "" && binVerOK("2.2.3") {
 		if tmp := cdnTempECHCache(av[i].SNI, csLast.ECH); tmp != "" {
 			defer os.Remove(tmp)
@@ -2869,7 +2895,7 @@ func atProbeRun(i, waitSecs int, measure bool) {
 	}
 	proc, err := envSpawnClient(append(args, "-metrics", "127.0.0.1:"+strconv.Itoa(mp)), logPath)
 	if err != nil {
-		ar[i].Why = "no free test port"
+		ar[i].Why = "probe start: " + err.Error()
 		return
 	}
 	defer proc.Kill()
@@ -3687,16 +3713,13 @@ func intsJoin(v []int) string {
 
 // at_skip_reverse_keys — space-padded AT_SKIP of active reverse leg keys.
 func atSkipReverseKeys(name string) string {
-	if !IsReverse(name) {
+	// atProbeRun measures skipped keys on the live metrics socket. A
+	// bond's aggregate speed cannot represent any of its individual legs.
+	car := Cfg(name, "carrier")
+	if !IsReverse(name) || car == "" || strings.Contains(car, "+") || (atRevVia == name && atRevName != "") {
 		return ""
 	}
-	out := " "
-	for _, c := range strings.Split(Cfg(name, "carrier"), "+") {
-		if c != "" {
-			out += c + "/r "
-		}
-	}
-	return out
+	return " " + car + "/r "
 }
 
 // auto_apply — write the chosen variant into NAME.yml, restart, wait for the link.
@@ -3724,6 +3747,21 @@ func autoApply(name string, ch atChoice, tuneKeys []string) error {
 	var out []string
 	for _, l := range strings.Split(mustRead(f), "\n") {
 		k := yamlKey(l)
+		// Pool hosts belong to the route, not to the old carrier. Let each
+		// new direct leg supply its own listener port when switching.
+		if ch.Rev != "1" && ch.SNI == "" && (k == "peer-pool" || k == "peer-pool-mode" || k == "peer-v4" || k == "peer-v6") {
+			if k != "peer-pool-mode" && (Cfg(name, "carrier") != ch.Carrier || Cfg(name, "peer") != ch.Peer) {
+				endpoints := strings.Split(Cfg(name, k), ",")
+				for i, ep := range endpoints {
+					if h, p := SplitHP(ep); p != "" {
+						endpoints[i] = h
+					}
+				}
+				l = k + ": " + strings.Join(endpoints, ",")
+			}
+			out = append(out, l)
+			continue
+		}
 		if drop[k] || strings.HasPrefix(k, "peer-") || strings.HasPrefix(k, "listen-") {
 			continue
 		}
@@ -3946,6 +3984,9 @@ func autoTestCmd(name string) error {
 		return nil
 	}
 	atPreset = preset
+	if NI.ReportMode != "" {
+		return carrierReport(name, tok, ft)
+	}
 	defer autoTest(tok)()
 	if testCancelled() {
 		return errTestCancelled
@@ -4006,6 +4047,11 @@ func autoTestCmd(name string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if machineOut() {
+		for _, i := range sel {
+			fmt.Fprintf(Stdout, "APPLIED=%s\n", av[i].Label)
+		}
 	}
 	return op.markManual()
 }
@@ -4315,14 +4361,8 @@ var p1FetchStats = func(addr string) string {
 // probeArgs: the per-variant TLS / desync / tuning flags of a throw-away client (bash at_start).
 func probeArgs(v variant) []string {
 	var a []string
-	if v.Car == "gre-plain" && v.Kind == "d" && isIPv6(v.Peer) {
-		src := NI.SrcIP
-		if src == "" && atTunnel != "" {
-			src = Cfg(atTunnel, "src-ip")
-		}
-		if isIPv6(src) {
-			a = append(a, "-src-ip", strings.Trim(src, "[]"))
-		}
+	if src := carrierProbeSource(v); src != "" {
+		a = append(a, "-src-ip", src)
 	}
 	if v.SNI != "" {
 		a = append(a, "-sni", v.SNI, "-host", v.SNI)
@@ -4349,7 +4389,8 @@ func probeArgs(v variant) []string {
 // port was skipped in the screening (bash at_probe_live_tunnel). Without it the current
 // variant never ranks and every retest switches away from it.
 func atProbeLiveTunnel(n string, mb int) {
-	if !IsReverse(n) {
+	if want, _ := atWants("r"); !want || !IsReverse(n) || testCancelled() || atStop ||
+		(atRevVia == n && atRevName != "") || atPreset == "custom" && autoCurrentKey(n) == "bond/r" {
 		return
 	}
 	_, mp := SplitHP(Cfg(n, "metrics"))

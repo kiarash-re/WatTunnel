@@ -103,6 +103,7 @@ func atProbeMB(rate float64, minSecs float64, cap int) int {
 // ---- variants (av_add / av_key / av_anti) ----
 
 type variant struct {
+	Src                                                         string
 	Label, Car, Kind, Peer, Port, SNI, FP, ECH, Frag, FS, FM, X string
 }
 
@@ -131,7 +132,7 @@ func avKey(v variant) string {
 func matrixPlan(n, car, peer, sni, binVer string, cfg func(string) string, fallback bool) []variant {
 	var vs []variant
 	add := func(label, car, kind, peer, port, sni, fp, ech, frag, fs, fm string) {
-		vs = append(vs, variant{label, car, kind, peer, port, sni, fp, ech, frag, fs, fm, ""})
+		vs = append(vs, variant{"", label, car, kind, peer, port, sni, fp, ech, frag, fs, fm, ""})
 	}
 	legs := []string{car}
 	bond := false
@@ -234,6 +235,8 @@ func matrixPlan(n, car, peer, sni, binVer string, cfg func(string) string, fallb
 // ---- results (AR_*) and ranking (at_rank, speed policy + anti-censor 0.92 penalty) ----
 
 type result struct {
+	State         string
+	Loss, Jitter  float64
 	OK            bool
 	Down, Up, RTT float64
 	Why           string

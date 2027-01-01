@@ -402,4 +402,5 @@ assert.deepEqual(operationChecks,Array(3).fill(['api/tunnels/same/carrier-operat
 hooks.scopeChanged = scopeChanged;
 stopStore();
 assert.deepEqual(Object.keys(liveMod.boots()), []);
+await import("./retest_test.mjs");
 process.exit(0);
