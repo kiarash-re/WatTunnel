@@ -22,6 +22,7 @@ import (
 // method dead while gre/ipip passed at ~1.1 Gbit/s. Needs root and Linux, like icmp; both ends must be 3.2.0+.
 type RawIPIO struct {
 	c        *net.IPConn
+	ipv6     bool
 	gre      bool
 	noKey    bool
 	server   bool
@@ -49,7 +50,13 @@ func rawIPProfile(gre, noKey bool) Profile {
 	return Profile{MTU: 1400 - 28, InitBps: 8e6}
 }
 
-func (r *RawIPIO) Profile() Profile { return rawIPProfile(r.gre, r.noKey) }
+func (r *RawIPIO) Profile() Profile {
+	p := rawIPProfile(r.gre, r.noKey)
+	if r.ipv6 {
+		p.MTU -= 20 // IPv6 outer header is 40 bytes instead of 20.
+	}
+	return p
+}
 
 var rawIPBufs = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
 
@@ -101,11 +108,15 @@ func newRawIPIO(gre, noKey, server bool, peerIP, srcIP string, key []byte) (*Raw
 		}
 		dstIP = ip.To4()
 	}
+	return openRawIPIO(proto, bindIP, dstIP, gre, noKey, server, key)
+}
+
+func openRawIPIO(proto string, bindIP, dstIP net.IP, gre, noKey, server bool, key []byte) (*RawIPIO, error) {
 	c, err := net.ListenIP(proto, &net.IPAddr{IP: bindIP})
 	if err != nil {
 		return nil, err
 	}
-	r := &RawIPIO{c: c, gre: gre, noKey: noKey, server: server, rbuf: make([]byte, 2048), hdrBytes: 28}
+	r := &RawIPIO{c: c, ipv6: bindIP.To4() == nil, gre: gre, noKey: noKey, server: server, rbuf: make([]byte, 2048), hdrBytes: 28}
 	if gre {
 		if noKey {
 			r.hdrBytes = 32
@@ -119,7 +130,11 @@ func newRawIPIO(gre, noKey, server bool, peerIP, srcIP string, key []byte) (*Raw
 	}
 	c.SetReadBuffer(8 << 20)
 	c.SetWriteBuffer(8 << 20)
-	if err := attachFilter(c, rawIPFilter(gre, noKey, r.key, r.in[r.me()])); err != nil {
+	filter := rawIPFilter(gre, noKey, r.key, r.in[r.me()])
+	if r.ipv6 {
+		filter = rawIP6Filter(r.in[r.me()])
+	}
+	if err := attachFilter(c, filter); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -304,7 +319,11 @@ func (r *RawIPIO) recvBatch(dst []rxItem) (int, error) {
 }
 
 func (r *RawIPIO) unwrap(b []byte, src net.Addr) ([]byte, int, net.Addr) {
-	return r.unframe(ipPayload(b)), 0, src
+	// Linux recvmmsg includes the outer header only on IPv4 raw sockets.
+	if !r.ipv6 {
+		b = ipPayload(b)
+	}
+	return r.unframe(b), 0, src
 }
 
 // CopiesOnSend: WriteTo hands the datagram to the kernel, which copies it.

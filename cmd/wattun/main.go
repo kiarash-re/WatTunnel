@@ -160,7 +160,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 	mode := fs.String("mode", "", "client|server")
 	key := fs.String("key", "", "pre-shared key")
 	keyFile := fs.String("key-file", "", "read the key from a file")
-	peer := fs.String("peer", "", "client: server IP; the pool carriers (tcp|tls|ws|wss|h2|h2c|grpc) take host:port and may list several, comma separated, as can a reverse UDP server; the F19 shaped carriers take the same host:port form, with a bare host using the carrier's conventional port")
+	peer := fs.String("peer", "", "client: server IP (gre-plain accepts bare IPv4 or IPv6); the pool carriers (tcp|tls|ws|wss|h2|h2c|grpc) take host:port and may list several, comma separated, as can a reverse UDP server; the F19 shaped carriers take the same host:port form, with a bare host using the carrier's conventional port")
 	maps := fs.String("map", "", "client: listenPort:serverPort[,...]")
 	udpMaps := fs.String("udp", "", "client: UDP forwarding, PORT or listenPort:serverPort[@bind][,...] (both ends need wattun >= 1.2.0)")
 	udpIdle := fs.Duration("udp-idle", 180*time.Second, "UDP flows with no traffic for this long are closed (180s covers WireGuard's 120s rekey window without keepalive)")
@@ -886,7 +886,7 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 		}
 		src = normalized
 		if (route.src == "" || len(sources) == 0) && !server && !rev {
-			v4Only := rawIPCarrier[carrier] || kernTunCarrier[carrier] || hopCarrier[carrier]
+			v4Only := (rawIPCarrier[carrier] && carrier != "gre-plain") || kernTunCarrier[carrier] || hopCarrier[carrier]
 			if adj := matchSourceForCarrier(src, sources, peer, v4Only); adj != src {
 				if src != "" {
 					logf("%s carrier: ignoring incompatible source IP %s, using %s", carrier, src, orAuto(adj))
@@ -923,19 +923,19 @@ func runTunnel(ctx context.Context, args []string, opts tunnelRunOpts) error {
 			if rev {
 				return nil, nil, fmt.Errorf("%s carrier: -reverse is not supported (use icmp, udp or a pool carrier)", carrier)
 			}
-			var (
-				r   *wat.RawIPIO
-				err error
-			)
-			if carrier == "gre-plain" {
-				r, err = wat.NewRawIPIOUnkeyed(server, peer, src, k)
-			} else {
+			switch {
+			case carrier == "gre-plain" && server:
+				raw, err = wat.NewGREPlainServer(src, k)
+			case carrier == "gre-plain":
+				pio, err = wat.NewRawIPIOPlain(false, peer, src, k)
+			default:
+				var r *wat.RawIPIO
 				r, err = wat.NewRawIPIO(carrier == "gre", server, peer, src, k)
+				pio, raw = r, r
 			}
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s socket: %v", carrier, err)
 			}
-			pio, raw = r, r
 		case "gre-tcp", "gre-tcp-plain", "ipip-tcp":
 			if carrier == "gre-tcp-plain" {
 				if server {

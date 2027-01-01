@@ -18,8 +18,12 @@ import (
 // servers are told apart by address, so everything that asks which exit server a tunnel reaches still gets the IPv4 one.
 // On the exit server NAME.raddr holds the entry server's IPv4 address while a reverse tunnel dials its IPv6 one.
 
-// carrierIPv6: can carrier C cross IPv6? icmp, ptcp, spray and the raw IP carriers are IPv4 only.
+// carrierIPv6: can carrier C cross IPv6? Only direct gre-plain supports IPv6 among raw carriers.
 func carrierIPv6(c string) bool {
+	c = CarrierLegBase(c)
+	if c == "gre-plain" {
+		return true
+	}
 	c = strings.TrimSuffix(c, "-rev")
 	return c != "" && c != "ptcp" && c != "spray" && !IsRawCarrier(c)
 }
@@ -100,6 +104,7 @@ func swapHost(val, from, to string) string {
 func ip6Swap(n, from, to string) (int, error) {
 	keep, move := map[string]bool{}, map[string]bool{}
 	for _, c := range strings.Split(Cfg(n, "carrier"), "+") {
+		c = CarrierLegBase(c)
 		k := "peer-" + c
 		if Cfg(n, k) == "" {
 			k = "peer"

@@ -588,6 +588,9 @@ func wizardKharej() bool {
 	key := p2NewKey()
 	mp := p2FreeMetricsPort()
 	peer := JoinHP(addr, listen)
+	if cr == "gre-plain" {
+		peer = hostOf(addr)
+	}
 	p := kharejParams{
 		Name: name, Carrier: cr, Listen: listen, LisIP: lisip, Path: path, SNI: sni,
 		IcmpType: itype, Mbps: mbps, FEC: fec, UDPdns: udpdns, Rev: rev, IranIP: iranip,
@@ -696,13 +699,25 @@ func iranYML(p iranParams) string {
 	b.WriteString("mode: client\n")
 	b.WriteString("key-file: " + P.Conf + "/" + p.Name + ".key" + "\n")
 	b.WriteString("carrier: " + p.Carrier + "\n")
+	if p.Carrier == "gre-plain" && !p.Rev {
+		p.Peer = hostOf(p.Peer)
+		// With --ipv6 the first link can still be IPv4. ipv6On applies
+		// the requested IPv6 source once the exit address is known.
+		if ipOK(p.Peer) && isIPv6(p.SrcIP) != isIPv6(p.Peer) {
+			p.SrcIP = ""
+		}
+	}
 	b.WriteString("peer: " + p.Peer + "\n")
 	// M1: a bond token's per-leg endpoints (empty for a single carrier); each leg
 	// dials its own. A directional leg (:up/:down, 3.3.9) dials the same address as
 	// its base carrier, and the engine registers per-carrier flags under the base
 	// name, so the key loses the suffix.
 	for i, l := range p.LegC {
-		b.WriteString("peer-" + CarrierLegBase(l) + ": " + p.LegP[i] + "\n")
+		peer := p.LegP[i]
+		if CarrierLegBase(l) == "gre-plain" {
+			peer = hostOf(peer)
+		}
+		b.WriteString("peer-" + CarrierLegBase(l) + ": " + peer + "\n")
 	}
 	if p.Carrier == "udp" && p.Path == "dns" {
 		b.WriteString("udp-dns: true\n") // DNS-shaped udp: the token's path field carries "dns"

@@ -935,3 +935,35 @@ func TestToolFullReverseAddDelRev(t *testing.T) {
 		t.Fatalf("direct delrev title = %q, want %q", v.Title, "Remove the reverse leg tls-rev from d1")
 	}
 }
+
+func TestGREPlainIPv6Panel(t *testing.T) {
+	fakeCalls = nil
+	setFakeKharej([]Kharej{{Host: "1.2.3.4", Via: []string{"t1"}, Online: true}})
+	defer setFakeKharej(nil)
+	s, _ := newTestServer(t, "")
+	s.kh = fakeBE{}.Kharej()
+	ck := signIn(t, s, "")
+	for _, tc := range []struct{ path, body, want string }{
+		{"new", `{"where":"both","via":"1.2.3.4","carrier":"gre-plain","map":"443","ipv6":true,"src_ip":"[2001:db8::1]"}`, "--ipv6 --src-ip 2001:db8::1 --yes"},
+		{"tunnels/t1/ipv6", `{"on":true,"src_ip":"2001:db8::2"}`, "ipv6 t1 on --yes --src-ip 2001:db8::2"},
+	} {
+		w := do(s, "POST", api+tc.path, tc.body, xr, ck)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", tc.path, w.Code, w.Body)
+		}
+		var res struct{ Job string }
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		v := waitJobView(t, s.jobs, res.Job, func(v JobView) bool { return v.State != "running" })
+		if v.State != "done" {
+			t.Fatalf("%s: %+v", tc.path, v)
+		}
+		if !slices.ContainsFunc(fakeCalls, func(c string) bool { return strings.Contains(c, tc.want) }) {
+			t.Fatalf("want %q in %v", tc.want, fakeCalls)
+		}
+	}
+	if !slices.Contains(fakeCalls, "create gre-plain 443") {
+		t.Fatalf("wrong exit carrier: %v", fakeCalls)
+	}
+}

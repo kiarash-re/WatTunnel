@@ -104,6 +104,21 @@ func exitResponds(vias []string) bool {
 	return false
 }
 
+// Validate the local fallback before asking the exit to change its carrier.
+func checkSwitchPeer(name, carrier string) error {
+	if carrierIPv6(carrier) || IsReverse(name) {
+		return nil
+	}
+	host := hostOf(Cfg(name, "peer"))
+	if isIPv6(host) {
+		v4, v6 := ip6Pair(name)
+		if !isIPv4(v4) || v6 != host {
+			return fmt.Errorf("%s requires an IPv4 peer, but %s has no matching IPv4 fallback", carrier, name)
+		}
+	}
+	return nil
+}
+
 // SwitchCarrier normally coordinates both ends. With an unreachable exit,
 // a down Auto tunnel can try a saved listener and roll back just the entry.
 func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
@@ -148,6 +163,9 @@ func SwitchCarrier(name, carrier string, say func(string, ...any)) error {
 			return err
 		}
 		return op.markManual()
+	}
+	if err := checkSwitchPeer(name, carrier); err != nil {
+		return err
 	}
 	vias := switchCarrierVias(name)
 	if len(vias) == 0 {

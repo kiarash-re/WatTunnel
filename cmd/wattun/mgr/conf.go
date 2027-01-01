@@ -832,7 +832,7 @@ func cfgFileExists(name string) bool {
 	return fileExists(filepath.Join(P.Conf, name+".yml"))
 }
 
-// IsRawCarrier: the carriers with a bare IPv4 peer and no port: icmp/gre/gre-plain/ipip, gre-tcp/gre-tcp-plain/ipip-tcp and the raw shaped tier.
+// IsRawCarrier: the carriers with a bare IP peer and no port: icmp/gre/gre-plain/ipip, gre-tcp/gre-tcp-plain/ipip-tcp and the raw shaped tier.
 func IsRawCarrier(c string) bool {
 	return c == "icmp" || c == "gre" || c == "gre-plain" || c == "ipip" || isKernTun(c) || shapedRaw[c]
 }

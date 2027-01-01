@@ -1882,6 +1882,9 @@ var (
 )
 
 func avAdd(label, car, kind, peer, port, sni, fp, ech, frag, fs, fm, extra string) {
+	if car == "gre-plain" && kind == "d" {
+		peer = hostOf(peer)
+	}
 	av = append(av, variant{Label: label, Car: car, Kind: kind, Peer: peer, Port: port,
 		SNI: sni, FP: fp, ECH: ech, Frag: frag, FS: fs, FM: fm, X: extra})
 	ar = append(ar, result{}) // keeps AR_* as long as AV_* for variants added while testing
@@ -1940,9 +1943,12 @@ func autoVariantsFast(d string) {
 	}
 }
 
-// atCanDial: can this test's rows use carrier C? The raw ones need a bare IPv4 address, and ptcp and spray cannot cross
+// atCanDial: can this test's rows use carrier C? Raw carriers need an IP literal, and ptcp and spray cannot cross
 // IPv6. A new tunnel that will move to IPv6 leaves out what could not follow.
 func atCanDial(c string) bool {
+	if c == "gre-plain" {
+		return isIPv4(atAddr) || isIPv6(atAddr)
+	}
 	return carrierIPv6(c) || !NI.IPv6 && (isIPv4(atAddr) || !isIPv6(atAddr) && !IsRawCarrier(c))
 }
 
@@ -4309,6 +4315,15 @@ var p1FetchStats = func(addr string) string {
 // probeArgs: the per-variant TLS / desync / tuning flags of a throw-away client (bash at_start).
 func probeArgs(v variant) []string {
 	var a []string
+	if v.Car == "gre-plain" && v.Kind == "d" && isIPv6(v.Peer) {
+		src := NI.SrcIP
+		if src == "" && atTunnel != "" {
+			src = Cfg(atTunnel, "src-ip")
+		}
+		if isIPv6(src) {
+			a = append(a, "-src-ip", strings.Trim(src, "[]"))
+		}
+	}
 	if v.SNI != "" {
 		a = append(a, "-sni", v.SNI, "-host", v.SNI)
 	}

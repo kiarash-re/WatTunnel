@@ -102,7 +102,14 @@ func applyTunnelIPConfig(name string, v panel.TunnelIPConfig) error {
 	}
 	if v.PeerIP != "" && Cfg(name, "reverse") != "true" {
 		if curPeer := Cfg(name, "peer"); curPeer != "" {
-			if nextPeer := replacePeerHost(curPeer, v.PeerIP); nextPeer != "" && nextPeer != curPeer {
+			nextPeer := replacePeerHost(curPeer, v.PeerIP)
+			if Cfg(name, "carrier") == "gre-plain" {
+				nextPeer = v.PeerIP
+				if src := Cfg(name, "src-ip"); src != "" && isIPv6(src) != isIPv6(nextPeer) {
+					items = append(items, [2]string{"src-ip", ""})
+				}
+			}
+			if nextPeer != "" && nextPeer != curPeer {
 				items = append(items, [2]string{"peer", nextPeer})
 			}
 		}

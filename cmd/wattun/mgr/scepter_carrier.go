@@ -308,7 +308,13 @@ func scepterApplyLocalCarrier(name, carrier string, params map[string]string, li
 			}
 		}
 	}
-	if listenPort > 0 {
+	if carrier == "gre-plain" && !IsReverse(name) {
+		if host := hostOf(Cfg(name, "peer")); host != "" {
+			if err := SetValue(name, "peer", host); err != nil {
+				return err
+			}
+		}
+	} else if listenPort > 0 {
 		if host := scepterPeerHost(name); host != "" {
 			if err := SetValue(name, "peer", JoinHP(host, strconv.Itoa(listenPort))); err != nil {
 				return err
@@ -848,6 +854,10 @@ func scepterRemoteCarrierChange(pair string, cl ScepterClient, caps ScepterCaps,
 	}
 	if op != nil {
 		defer op.close()
+		if err := checkSwitchPeer(op.name, cr); err != nil {
+			Err(err.Error())
+			return false
+		}
 	}
 	res, ok := scepterRun(cl, "carrier.change", func(seq uint64, id string) map[string]any {
 		return scepterCarrierChangeArgs(name, cr, params, seq, id)

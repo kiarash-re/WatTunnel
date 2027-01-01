@@ -728,6 +728,11 @@ func changePeer(n string) bool {
 		}
 		v = JoinHP(h, strconv.Itoa(atoi(p)))
 	}
+	if cr == "gre-plain" && ipOK(h) {
+		if src := Cfg(n, "src-ip"); src != "" && isIPv6(src) != isIPv6(h) {
+			UnsetValue(n, "src-ip")
+		}
+	}
 	SetValue(n, "peer", v)
 	ip6Tidy(n)
 	return restart("")

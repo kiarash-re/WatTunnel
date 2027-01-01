@@ -161,13 +161,13 @@ func TestSwitchCarrierRawIPStripsPortAndCleansStaleKeys(t *testing.T) {
 	}
 }
 
-func TestSwitchCarrierIPv6ToIPv4OnlyAndRollback(t *testing.T) {
+func TestSwitchCarrierIPv6AndRollback(t *testing.T) {
 	t.Run("success clears src-ip swaps peer to v4 strips port and tidies ip6", func(t *testing.T) {
 		switchTestEnv(t, func(via, cmd string, args map[string]any) (ScepterResult, error) {
 			if cmd == "carrier.change" {
 				return ScepterResult{
 					Code:   scepterCodeOK,
-					Params: map[string]any{"carrier": "gre-plain", "listen": float64(0)},
+					Params: map[string]any{"carrier": "gre", "listen": float64(0)},
 				}, nil
 			}
 			return ScepterResult{Code: scepterCodeOK, Params: map[string]any{}}, nil
@@ -188,7 +188,7 @@ func TestSwitchCarrierIPv6ToIPv4OnlyAndRollback(t *testing.T) {
 		twinMu.Unlock()
 		t.Cleanup(func() { resetTwin("t") })
 
-		if err := SwitchCarrier("t", "gre-plain", nil); err != nil {
+		if err := SwitchCarrier("t", "gre", nil); err != nil {
 			t.Fatalf("SwitchCarrier: %v", err)
 		}
 		if got := Cfg("t", "peer"); got != "198.51.100.9" {
@@ -488,5 +488,40 @@ func TestSwitchCarrierOfflineAuto(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSwitchCarrierGREPlainKeepsIPv6(t *testing.T) {
+	switchTestEnv(t, func(via, cmd string, args map[string]any) (ScepterResult, error) {
+		return ScepterResult{Code: scepterCodeOK, Params: map[string]any{"carrier": "gre-plain", "listen": float64(0)}}, nil
+	})
+	writeSwitchYml(t, "t", "mode: client\ncarrier: wss\npeer: ["+x6+"]:8443\nsrc-ip: "+h6+"\npairing: true\n")
+	setIP6Pair("t", x4, x6, "")
+	twinMu.Lock()
+	twins["t"] = "t"
+	twinMu.Unlock()
+	t.Cleanup(func() { resetTwin("t") })
+	if err := SwitchCarrier("t", "gre-plain", nil); err != nil {
+		t.Fatal(err)
+	}
+	if v4, v6 := ip6Pair("t"); v4 != x4 || v6 != x6 || Cfg("t", "peer") != x6 || Cfg("t", "src-ip") != h6 || Cfg("t", "carrier") != "gre-plain" {
+		t.Fatalf("pair (%s,%s)\n%s", v4, v6, ymlOf("t"))
+	}
+}
+
+func TestSwitchCarrierNativeGREPlainIPv6NoFallback(t *testing.T) {
+	switchTestEnv(t, func(via, cmd string, args map[string]any) (ScepterResult, error) {
+		t.Fatalf("unexpected exit call %s", cmd)
+		return ScepterResult{}, nil
+	})
+	writeSwitchYml(t, "t", "mode: client\ncarrier: gre-plain\npeer: "+x6+"\npairing: true\n")
+	for _, fallback := range []string{"", "2001:db8::bad"} {
+		if fallback != "" {
+			setIP6Pair("t", x4, fallback, "")
+		}
+		err := SwitchCarrier("t", "gre", nil)
+		if err == nil || !strings.Contains(err.Error(), "IPv4 fallback") || Cfg("t", "carrier") != "gre-plain" || Cfg("t", "peer") != x6 {
+			t.Fatalf("unexpected switch result %v: %s", err, ymlOf("t"))
+		}
 	}
 }

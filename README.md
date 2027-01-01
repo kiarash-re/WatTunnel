@@ -29,7 +29,7 @@ All additions keep WatTunnel's single static Go binary, zero external dependenci
 - **AI Assistant / MCP Server (`wattun mcp`):** Zero-dependency read-only JSON-RPC 2.0 MCP server over SSH `stdio` (`status`, `stats`, `doctor`, `logs`, `exits`) with deterministic privacy masking by default (`--unmasked` opt-out) and ready-to-copy client config snippets in Web Panel **Settings → Assistant / MCP**.
 - **Optional BBRv3 (XanMod LTS) in `wattun boost`:** Interactive opt-in (`wattun boost --bbrv3` or TUI **Settings → Kernel boost**) with full pre-flight safety checks (virtualization/container guard, `x86-64-v2`/`v3` CPU check, 3-state Secure Boot check, atomic APT staging & rollback) plus live **`BBRv3`** badges in the Web Panel and TUI. `wattun boost auto` remains strictly reboot-free.
 - **Iran-Aware Telegram Alerts:** Outage, recovery, and threshold alerts routed **through paired Exit servers over Scepter** (`telegram.send`, SSRF-proof, multi-Exit failover + direct fallback, cooldown, bot token never passed in `argv`), configurable from Web Panel Settings or `wattun panel telegram`.
-- **Panel UX & Carriers:** Instant **`Mbps` ↔ `MB/s`** speed unit toggle (**Settings → This browser**), plus backward-compatible unkeyed 4-byte GRE carriers (`gre-plain`, `gre-tcp-plain`).
+- **Panel UX & Carriers:** Instant **`Mbps` ↔ `MB/s`** speed unit toggle (**Settings → This browser**), plus backward-compatible unkeyed 4-byte GRE carriers (`gre-plain`, `gre-tcp-plain`). On Linux, direct `gre-plain` accepts a bare IPv4 or IPv6 peer without a port. Upgrade both ends for IPv6 and allow IP protocol 47. Without a source address the server listens on both families when available. An explicit source selects one family. `gre-tcp-plain` remains IPv4-only.
 
 ---
 

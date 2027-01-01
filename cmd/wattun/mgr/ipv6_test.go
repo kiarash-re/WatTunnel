@@ -66,6 +66,7 @@ func ymlOf(n string) string { return mustRead(filepath.Join(P.Conf, n+".yml")) }
 // between it is still the same exit server for everything that tells servers apart by address.
 func TestIPv6OnOff(t *testing.T) {
 	for _, c := range []struct{ yml, on string }{
+		{"mode: client\ncarrier: gre-plain\npeer: " + x4 + "\n", "peer: " + x6},
 		{"mode: client\ncarrier: tls\npeer: " + x4 + ":443\nports:\n  - 1:2\n", "peer: [" + x6 + "]:443"},
 		{"mode: client\ncarrier: icmp+tls+udp\npeer: " + x4 + "\npeer-icmp: " + x4 + "\npeer-tls: " + x4 + ":443\npeer-udp: " + x4 + ":53\n",
 			"peer: " + x4 + "\npeer-icmp: " + x4 + "\npeer-tls: [" + x6 + "]:443\npeer-udp: [" + x6 + "]:53"},
@@ -150,7 +151,7 @@ func TestIPv6TestRows(t *testing.T) {
 	defer func() { atPreset, engineVer, NI = oldPre, oldVer, oldNI }()
 	engineVer = func() string { return "5.0.2" }
 	atPreset = "all"
-	tok := Token{Peer: x6, Auto: "d=udp:1001,tcp:1002,gre,gre-tcp,ptcp:1003,spray:1004,vxlan:1005,sit;r=tcp:1006,udp:1007"}
+	tok := Token{Peer: x6, Auto: "d=udp:1001,tcp:1002,gre,gre-plain,gre-tcp-plain,ipip,gre-tcp,ptcp:1003,spray:1004,vxlan:1005,sit;r=tcp:1006,udp:1007"}
 	rows := func() (out []string) {
 		autoVariants(tok)
 		for _, v := range av {
@@ -161,7 +162,7 @@ func TestIPv6TestRows(t *testing.T) {
 		}
 		return out
 	}
-	if r := strings.Join(rows(), ","); !strings.Contains(r, "vxlan") || !strings.Contains(r, "tcp reverse") {
+	if r := strings.Join(rows(), ","); !strings.Contains(r, "gre-plain") || !strings.Contains(r, "vxlan") || !strings.Contains(r, "tcp reverse") {
 		t.Fatalf("rows: %s", r)
 	}
 	tok.Peer, NI.IPv6 = x4, true // a new tunnel that moves right after its test
@@ -373,5 +374,86 @@ func TestIPv6TidyIgnoresPeerV4V6(t *testing.T) {
 	ip6Tidy("t")
 	if _, v6 := ip6Pair("t"); v6 != x6 {
 		t.Fatalf("ip6Tidy cleared .ip6 even though peer-tls still dials %s", x6)
+	}
+}
+
+func TestGREPlainIPv6SourceAndRollback(t *testing.T) {
+	oldNI, oldTunnel := NI, atTunnel
+	defer func() { NI, atTunnel = oldNI, oldTunnel }()
+	yml := "mode: client\ncarrier: gre-plain\npeer: " + x4 + "\nsrc-ip: " + h4 + "\n"
+	up, _ := ip6Env(t, yml, nil)
+	NI.SrcIP = h6
+	*up = false
+	if err := ipv6On("t", x6); err == nil || ymlOf("t") != yml || IPv6On("t") {
+		t.Fatalf("failed move did not roll back: %v\n%s", err, ymlOf("t"))
+	}
+	*up = true
+	if err := ipv6On("t", x6); err != nil {
+		t.Fatal(err)
+	}
+	if Cfg("t", "src-ip") != h6 || Cfg("t", "peer") != x6 {
+		t.Fatal(ymlOf("t"))
+	}
+	atTunnel, NI.SrcIP = "t", ""
+	v := variant{Car: "gre-plain", Kind: "d", Peer: x6}
+	if got := strings.Join(probeArgs(v), " "); got != "-src-ip "+h6 {
+		t.Fatalf("probe flags %q", got)
+	}
+	v.Peer = x4
+	if got := probeArgs(v); len(got) != 0 {
+		t.Fatalf("IPv4 probe inherited IPv6 source %v", got)
+	}
+	if err := ipv6Off("t", ""); err != nil {
+		t.Fatal(err)
+	}
+	if Cfg("t", "peer") != x4 || Cfg("t", "src-ip") != "" {
+		t.Fatal(ymlOf("t"))
+	}
+}
+
+func TestGREPlainDirectIPv6(t *testing.T) {
+	if initial := iranYML(iranParams{Name: "t", Carrier: "gre-plain", Peer: x4, SrcIP: h6}); strings.Contains(initial, "src-ip:") {
+		t.Fatalf("IPv4 bootstrap bound an IPv6 source: %s", initial)
+	}
+	yml := iranYML(iranParams{Name: "t", Carrier: "gre-plain", Peer: JoinHP(x6, "443"), SrcIP: h6})
+	ip6Env(t, yml, nil)
+	if !IPv6On("t") || tunnelIPs("t").PeerIP != x6 || Cfg("t", "peer") != x6 || Cfg("t", "src-ip") != h6 {
+		t.Fatal(yml)
+	}
+	v := tunnelIPs("t")
+	v.PeerIP = x4
+	if err := ApplyFullTunnelIPConfig("t", v); err != nil {
+		t.Fatal(err)
+	}
+	if Cfg("t", "peer") != x4 || Cfg("t", "src-ip") != "" {
+		t.Fatal(ymlOf("t"))
+	}
+	for _, c := range []string{"gre", "gre-tcp-plain", "ipip", "gre-plain-rev", "gre:up"} {
+		if carrierIPv6(c) {
+			t.Errorf("%s unexpectedly supports IPv6", c)
+		}
+	}
+}
+
+func TestGREPlainIPv6PeerSelection(t *testing.T) {
+	ip6Env(t, "mode: client\ncarrier: gre-plain\npeer: "+x6+"\n", nil)
+	oldAddr, oldNI := atAddr, NI
+	defer func() { atAddr, NI = oldAddr, oldNI }()
+	for _, addr := range []string{x4, x6, "exit.example.org"} {
+		atAddr = addr
+		for _, enabled := range []bool{false, true} {
+			NI.IPv6 = enabled
+			if atCanDial("gre-plain") != (addr == x4 || addr == x6) {
+				t.Fatalf("incorrect eligibility for %q with IPv6=%t", addr, NI.IPv6)
+			}
+		}
+	}
+	if addr := autoCreateAddr("t"); addr != x6 {
+		t.Fatalf("auto address %q", addr)
+	}
+	raw := scepterCreatedToken("t", map[string]any{"carrier": "gre-plain", "key": "test", "listen_port": float64(8443)}, nil)
+	tok, err := ReadToken(raw)
+	if err != nil || tok.Peer != x6 {
+		t.Fatalf("token peer %q, err %v", tok.Peer, err)
 	}
 }

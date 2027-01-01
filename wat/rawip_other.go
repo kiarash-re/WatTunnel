@@ -23,3 +23,11 @@ func (*RawIPIO) Recv() ([]byte, int, net.Addr, error) { return nil, 0, nil, net.
 func (*RawIPIO) SendTo([]byte, int, net.Addr) error   { return net.ErrClosed }
 func (*RawIPIO) SetPeer(net.Addr)                     {}
 func (*RawIPIO) Close() error                         { return nil }
+
+func NewRawIPIOPlain(server bool, peerIP, srcIP string, key []byte) (*RawIPIO, error) {
+	return nil, errors.New("the gre-plain carrier needs Linux")
+}
+
+func NewGREPlainServer(srcIP string, key []byte) (RawIO, error) {
+	return nil, errors.New("the gre-plain carrier needs Linux")
+}

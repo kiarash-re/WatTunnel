@@ -48,7 +48,7 @@ const SWITCH_CARS=[
   ['ws','ws','WebSocket'],
   ['icmp','icmp','ICMP ping tunnel (IPv4)'],
   ['gre','gre','Raw GRE (IPv4)'],
-  ['gre-plain','gre-plain','Unkeyed GRE (IPv4)'],
+  ['gre-plain','gre-plain','Unkeyed GRE (IPv4 or IPv6)'],
   ['ipip','ipip','Raw IPIP (IPv4)'],
   ['gre-tcp','gre-tcp','TCP inside GRE (IPv4)'],
   ['gre-tcp-plain','gre-tcp-plain','TCP inside unkeyed GRE'],

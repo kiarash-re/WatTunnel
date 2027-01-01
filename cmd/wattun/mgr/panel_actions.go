@@ -674,7 +674,18 @@ func autoCreateParams(via, name string, params map[string]string) {
 	if ip != "" {
 		params["iranip"] = ip
 	}
-	if h, _, err := net.SplitHostPort(Cfg(via, "peer")); err == nil && h != "" {
-		params["addr"] = mainHost(h)
+	if addr := autoCreateAddr(via); addr != "" {
+		params["addr"] = addr
 	}
+}
+
+func autoCreateAddr(via string) string {
+	peer := Cfg(via, "peer")
+	if h, _, err := net.SplitHostPort(peer); err == nil && h != "" {
+		return mainHost(h)
+	}
+	if Cfg(via, "carrier") == "gre-plain" && isIPv6(peer) && !IsReverse(via) {
+		return mainHost(hostOf(peer))
+	}
+	return ""
 }

@@ -59,7 +59,7 @@ function routeButton(e,t,fleet,read,wd,openTunnel){
   const dot=h('i'),txt=document.createTextNode(''),slaEl=hasSla(wd)?h('span',{css:{color:slaCol(sla24(wd))}},'\n'+sla24(wd).toFixed(1)+'%'):null;
   const stats=h('span',null,txt,slaEl),path='tunnels/'+t.name;
   const peer=(t.peer||'').split(',')[0],carrier=(t.carrier||'–').toUpperCase();
-  const badge=peer.split(':').length>2?carrier.replace(/^(UDP|TCP|GRE)$/,c=>c+'6'):carrier;
+  const badge=peer.split(':').length>2?carrier.replace(/^(UDP|TCP|GRE)(?=$|-PLAIN$)/,c=>c+'6'):carrier;
   const button=h('button',{type:'button',onclick:()=>openTunnel(e.id,path)},dot,h('b',null,badge),stats);
   const stateOf=r=>!fleet?statusOf(t):!e.online?['down','Unreachable']:
     !t.active?['down',t.enabled?'Down':'Stopped']:!r?['slow','Checking']:

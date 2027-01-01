@@ -1126,7 +1126,7 @@ func scepterCreatedTokenHost(pair string, p map[string]any, params map[string]st
 		return ""
 	}
 	peer := host
-	if port, ok := p["listen_port"].(float64); ok && port > 0 {
+	if port, ok := p["listen_port"].(float64); ok && port > 0 && cr != "gre-plain" {
 		peer = net.JoinHostPort(host, strconv.Itoa(int(port)))
 	} else if carrierWriteListen(cr) {
 		return ""

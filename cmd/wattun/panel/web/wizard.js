@@ -6,7 +6,7 @@ import {SOLO} from './jobs.js';
 import {carLabel,testPick,carrierPick} from './carriers.js';
 const CDN=new Set(['wss','grpc','ws']);
 /* carriers that cannot cross IPv6 */
-const V4=new Set(['icmp','ptcp','spray','gre','gre-plain','ipip','sit','6to4','xfrm-ipsec','etherip','l2tpv3','gre-tcp','gre-tcp-plain','ipip-tcp']);
+const V4=new Set(['icmp','ptcp','spray','gre','ipip','sit','6to4','xfrm-ipsec','etherip','l2tpv3','gre-tcp','gre-tcp-plain','ipip-tcp']);
 /* a wat1: token's fields (carrier|peer|key|path|sni|icmp-type|allowed-ports|reverse|auto-plan|pair): only what the dialog
    shows; the key never leaves this function */
 export function decodeTok(t){t=(t||'').trim();if(!/^wat1:\S+$/.test(t))return null;try{const f=atob(t.slice(5).replace(/-/g,'+').replace(/_/g,'/')).split('|');if(f.length<6)return null;const plan=f[8]||'',d=(/(?:^|;)d=([^;]*)/.exec(plan)||[])[1]||'';
@@ -57,7 +57,7 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
   let curSrcPicker=null,curExitPicker=null,curBindPicker=null;
   const showSrcIP=()=>st.where==='both'?(st.how!=='pick'||!st.rev):!(st.tok&&st.tok.reverse);
   function paintSrcIP(){
-    const via=vias.find(k=>k.host===st.via),target=via?.res?.ip6||'';
+    const via=st.where==='both'?vias.find(k=>k.host===st.via):null,target=st.where==='both'?via?.res?.ip6||'':st.tok?.peer||'';
     curExitPicker=null;
     if(!showSrcIP()){curSrcPicker=null;srcIPB.replaceChildren();paintSix();return}
     const defV4=via&&via.host&&!via.host.includes(':')?via.host:(st.tok?.peer&&!st.tok.peer.includes(':')?st.tok.peer:'');
@@ -81,7 +81,7 @@ export function newTunnel(pre={}){const entries=S.ov.entries,multi=!!(entries&&e
       peer_v6:st.peerV6||defV6,
       entry:st.entry,
       target,
-      test:st.v6&&st.localIPs.some(x=>x.family==='ipv6'),
+      test:(st.v6||st.where==='here'&&st.tok?.carrier==='gre-plain'&&target.includes(':'))&&st.localIPs.some(x=>x.family==='ipv6'),
       label:'Outbound IP',
       help:st.localIPs.length>1?'Single IP, priority failover, or load balance across outbound IPs of '+(multi?curHere():'this server')+'.':'Outbound local address for the carrier. Leave on Auto on single-IP servers.',
       onChange:v=>{const had=st.srcPool.length>=2;st.srcIP=v.src_ip;st.srcPool=v.src_pool;st.srcPoolMode=v.src_pool_mode;st.peerV4=v.peer_v4;st.peerV6=v.peer_v6;if((st.srcPool.length>=2)!==had)paintSix()}
